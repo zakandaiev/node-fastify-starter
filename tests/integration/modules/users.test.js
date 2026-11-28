@@ -2,10 +2,14 @@ import { SESSION_TRANSACTION } from '#core/auth/session.js';
 import { invalidateCacheTables } from '#core/cache/index.js';
 import { findUniqueViolation } from '#core/error/classify.js';
 import { toStorageKey } from '#core/storage/key.js';
+import { enqueueTask } from '#core/task/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
+import { LOCALE } from '#enums/locale.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { UNIQUE_INDEX } from '#enums/unique-index.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { listMembers } from '#modules/groups/groups.service.js';
@@ -56,7 +60,7 @@ import {
   verifiedProfileOf,
 } from '#root/tests/helper/session.js';
 import { mapSeries } from '#utils/async.js';
-import { nowUtc, parseStrictUtc } from '#utils/date.js';
+import { nowUtc, parseStrictUtc, TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import { normalizePersonName, PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
@@ -95,6 +99,8 @@ const ADMIN = Object.freeze({
 const ADMIN_ENV = Object.freeze({ APP_ADMIN_EMAILS: Object.values(ADMIN).join(', ') });
 
 const GOOGLE = 'google';
+const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
+const AVATAR_CHANGED = 'avatar-changed';
 const ROLLBACK_MESSAGE = 'The test rolls back the transaction around the call';
 
 const VERIFIED_AT = parseStrictUtc('2026-11-01T10:00:00.000Z');
@@ -121,6 +127,8 @@ const A_USER = 'a user';
 const THE_ACTOR = 'the actor';
 const A_NAME = 'a name of a person';
 const AN_EMAIL = 'an email';
+const A_LOCALE = 'one of en, uk';
+const A_TIME_ZONE = 'a time zone';
 const BODY_REFUSAL = 'buildPatch(body, { allowed }) requires body to be a plain object';
 const LIST_REFUSAL = 'buildFilter(schema, payload, { options, disabled }) requires payload to be a plain object, such as request.query';
 
@@ -162,6 +170,9 @@ const WRONG_EMAILS = Object.freeze([
   42,
   ['anna@example.test'],
 ]);
+// What the schema of PATCH /me refuses as a language and as a time zone.
+const WRONG_LOCALES = Object.freeze(['de', 'EN', 'uk-UA', '', 42, ['uk']]);
+const WRONG_TIME_ZONES = Object.freeze(['Mars/Base', ' Europe/Kyiv', '', 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1), 42, ['UTC']]);
 const WRONG_INPUTS = Object.freeze([undefined, null, 'Anna', 42, ['Anna']]);
 
 // Inputs that hold no field the call changes: a field of another kind, alone, or one left undefined.
@@ -172,6 +183,7 @@ const NO_MANAGED_FIELDS = Object.freeze([
   { emailVerifiedAt: VERIFIED_AT },
   { id: uuidv7() },
   { locale: 'uk', timezone: 'Europe/Kyiv' },
+  { locale: 'de', timezone: 'Mars/Base' },
 ]);
 const NO_PROFILE_FIELDS = Object.freeze([
   {},
@@ -182,12 +194,14 @@ const NO_PROFILE_FIELDS = Object.freeze([
   { emailVerifiedAt: VERIFIED_AT },
 ]);
 
-const USER_SQL = 'SELECT email, email_verified_at, first_name, last_name, avatar_key, status, updated_at FROM users WHERE id = :id';
+const USER_SQL = 'SELECT email, email_verified_at, first_name, last_name, locale, timezone, avatar_key, status, updated_at FROM users WHERE id = :id';
 const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 const RENAME_SQL = 'UPDATE users SET first_name = :firstName WHERE id = :id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
 const GRANTED_BY_SQL = 'SELECT granted_by FROM user_groups WHERE user_id = :userId';
 const SESSIONS_SQL = 'SELECT revoked_at FROM sessions WHERE user_id = :userId ORDER BY id';
+const TASKS_SQL = 'SELECT status, last_error FROM tasks WHERE user_id = :userId ORDER BY id';
+const CLAIM_SQL = 'UPDATE tasks SET status = :status, claim_token = :claimToken WHERE id = :id';
 const INSERT_AUDIT_SQL = 'INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (:actorId, :action, :entityType, :entityId)';
 const LEFT_SQL = `
   SELECT
@@ -283,6 +297,19 @@ function hasFile(file) {
   return fastify.storage.exists(file.key);
 }
 
+// A copy of the picture of a provider that the user waits for, as a new identity of theirs sets it.
+function enqueuePicture(userId) {
+  return runInTransaction(fastify, () => enqueueTask({
+    type: TASK_TYPE.USER_PROVIDER_PICTURE,
+    userId,
+    payload: { userId, providerId: GOOGLE, pictureUrl: PICTURE_URL },
+  }));
+}
+
+async function readTaskStates(userId) {
+  return (await testDb.readRows(TASKS_SQL, { userId })).map((task) => [task.status, task.last_error]);
+}
+
 // The four calls of a manager on one user, outside any context: the caller runs each in the context it tests.
 function listManagedCalls(id, actorId) {
   const request = TEST_REQUEST;
@@ -358,8 +385,11 @@ function listWrongInputCalls({ userId, actorId }) {
       own({ [field]: name }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, field, A_NAME)),
     ])),
     ...WRONG_EMAILS.map((email) => managed({ email }, fieldRefusal(SIGNATURE.UPDATE_USER, 'email', AN_EMAIL))),
+    ...WRONG_LOCALES.map((locale) => own({ locale }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'locale', A_LOCALE))),
+    ...WRONG_TIME_ZONES.map((timezone) => own({ timezone }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'timezone', A_TIME_ZONE))),
     managed({ firstName: 'Taras', lastName: 'Shevchenko', email: 'not-an-email' }, fieldRefusal(SIGNATURE.UPDATE_USER, 'email', AN_EMAIL)),
     own({ firstName: 'Taras', lastName: 'Dr. X' }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'lastName', A_NAME)),
+    own({ firstName: 'Taras', locale: LOCALE.UK, timezone: 'Mars/Base' }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'timezone', A_TIME_ZONE)),
     [() => listUsers('firstName=Anna'), LIST_REFUSAL],
   ];
 }
@@ -423,7 +453,7 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.deepEqual(await readState(testDb, STATE_TABLES), stateBefore);
     });
 
-    test('refuses with a TypeError an input that is no object and a name or an email the schema of the routes refuses, and with 409 NO_CHANGES an input with no field the call changes, before any statement: with the database down as with it up, where nothing is written', async (t) => {
+    test('refuses with a TypeError an input that is no object and a name, an email, a language or a time zone the schema of the routes refuses, and with 409 NO_CHANGES an input with no field the call changes, before any statement: with the database down as with it up, where nothing is written', async (t) => {
       const down = await createDownDb(t);
       const managerId = await createActor(testDb, [SCOPE.USERS_MANAGE]);
       const userId = await insertUser(testDb, { email: createEmail('kept'), firstName: 'Anna' });
@@ -559,6 +589,36 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.deepEqual(await readAudit(testDb, userId), []);
     });
 
+    test('updateOwnProfile stores a language of LOCALE and a time zone as they came, the old name Europe/Kiev never made Europe/Kyiv, beside a name or alone; null clears either, the values the user has already write nothing and keep updatedAt, and no record is written', async () => {
+      const userId = await insertUser(testDb, {
+        firstName: 'Anna',
+        locale: LOCALE.UK,
+        timezone: 'Europe/Kyiv',
+        updatedAt: VERIFIED_AT,
+      });
+      const rowBefore = await readUserRow(userId);
+      const same = await updateOwn(userId, { locale: LOCALE.UK, timezone: 'Europe/Kyiv' });
+      const sameRow = await readUserRow(userId);
+      const changed = await updateOwn(userId, { firstName: 'Olena', locale: LOCALE.EN, timezone: 'Europe/Kiev' });
+      const changedRow = await readUserRow(userId);
+      const zoned = await mapSeries(['America/New_York', 'UTC'], (timezone) => updateOwn(userId, { timezone }));
+      const cleared = await updateOwn(userId, { locale: null, timezone: null });
+      const clearedRow = await readUserRow(userId);
+      const again = await updateOwn(userId, { timezone: null, locale: null });
+
+      assert.deepEqual(pick(same, ['firstName', 'locale', 'timezone']), { firstName: 'Anna', locale: LOCALE.UK, timezone: 'Europe/Kyiv' });
+      assert.deepEqual(sameRow, rowBefore);
+      assert.deepEqual(pick(changed, ['firstName', 'locale', 'timezone']), { firstName: 'Olena', locale: LOCALE.EN, timezone: 'Europe/Kiev' });
+      assert.deepEqual([changedRow.first_name, changedRow.locale, changedRow.timezone], ['Olena', LOCALE.EN, 'Europe/Kiev']);
+      assert.ok(changedRow.updated_at > rowBefore.updated_at, inspect(changedRow.updated_at));
+      assert.deepEqual(zoned.map((user) => [user.locale, user.timezone]), [[LOCALE.EN, 'America/New_York'], [LOCALE.EN, 'UTC']]);
+      assert.deepEqual(pick(cleared, ['firstName', 'locale', 'timezone']), { firstName: 'Olena', locale: null, timezone: null });
+      assert.deepEqual([clearedRow.locale, clearedRow.timezone], [null, null]);
+      assert.deepEqual(again, cleared);
+      assert.deepEqual(await readUserRow(userId), clearedRow);
+      assert.deepEqual(await readAudit(testDb, userId), []);
+    });
+
     test('updateOwnProfile writes the key of the stored file it is given as the avatar, beside a name or alone, and removes the file of the avatar it replaces once it has committed; null in the input removes the avatar and its file, null again writes nothing, and no record is written', async () => {
       const userId = await insertUser(testDb, { firstName: 'Anna' });
       const [first, second] = await mapSeries(['first', 'second'], () => storeAvatar());
@@ -598,6 +658,29 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       errors.forEach((error, index) => assertTypeError(error, calls[index][2]));
       assert.deepEqual(await readState(testDb, STATE_TABLES), stateBefore);
       assert.deepEqual(await mapSeries([file, other], (stored) => hasFile(stored)), [true, true]);
+    });
+
+    test('updateOwnProfile cancels with "avatar-changed" the copies of the picture of a provider that the user still waits for, pending and processing, once it sets the avatar and once it removes it; a change of a name and a change its transaction rolls back leave them, and so does every change for the tasks of another user', async () => {
+      const [setFile, removedFile] = await mapSeries(['set', 'removed'], () => storeAvatar());
+      const userIds = await mapSeries([null, removedFile.key, null], (avatarKey) => insertUser(testDb, { avatarKey }));
+      const [setter, remover, other] = userIds;
+      const taskIds = await mapSeries([setter, setter, remover, other], (userId) => enqueuePicture(userId));
+
+      await testDb.readRows(CLAIM_SQL, { id: taskIds[1], status: OUTBOX_STATUS.PROCESSING, claimToken: uuidv7() });
+      await updateOwn(setter, { firstName: 'Olena' });
+      await runRolledBack(() => updateOwnProfile({ userId: setter, input: {}, avatar: setFile }), setter);
+
+      const kept = await readTaskStates(setter);
+
+      await updateOwn(setter, {}, setFile);
+      await updateOwn(remover, { avatar: null });
+
+      assert.deepEqual(kept, [[OUTBOX_STATUS.PENDING, null], [OUTBOX_STATUS.PROCESSING, null]]);
+      assert.deepEqual(await mapSeries(userIds, (userId) => readTaskStates(userId)), [
+        [[OUTBOX_STATUS.CANCELLED, AVATAR_CHANGED], [OUTBOX_STATUS.CANCELLED, AVATAR_CHANGED]],
+        [[OUTBOX_STATUS.CANCELLED, AVATAR_CHANGED]],
+        [[OUTBOX_STATUS.PENDING, null]],
+      ]);
     });
 
     test('updateOwnProfile that the transaction around it rolls back keeps the avatar of the row and its file: the file goes only after a commit', async () => {
@@ -673,6 +756,17 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
         [updateRecordOf(clearedId, managerId, ['email', 'firstName', 'emailVerifiedAt'])],
         [updateRecordOf(unmailedId, managerId, ['email'])],
       ]);
+    });
+
+    test('writes no language and no time zone, which only the user sets: beside a name only the name changes, and the record names it alone', async () => {
+      const managerId = await createActor(testDb, [SCOPE.USERS_MANAGE]);
+      const userId = await insertUser(testDb, { firstName: 'Anna', locale: LOCALE.UK, timezone: 'Europe/Kyiv' });
+      const changed = await update(userId, { firstName: 'Taras', locale: LOCALE.EN, timezone: 'UTC' }, managerId);
+      const row = await readUserRow(userId);
+
+      assert.deepEqual(pick(changed, ['firstName', 'locale', 'timezone']), { firstName: 'Taras', locale: LOCALE.UK, timezone: 'Europe/Kyiv' });
+      assert.deepEqual([row.first_name, row.locale, row.timezone], ['Taras', LOCALE.UK, 'Europe/Kyiv']);
+      assert.deepEqual(await readAudit(testDb, userId), [updateRecordOf(userId, managerId, ['firstName'])]);
     });
 
     test('refuses an email another user holds, in whatever case it is typed, with the unique violation of uq_users_email, and writes neither the email nor the names beside it', async () => {

@@ -4,6 +4,7 @@ import {
   deleteCache,
   invalidateCacheTables,
   readCache,
+  retryPendingCacheBumps,
   watchCacheOutage,
   wrapCache,
   writeCache,
@@ -275,6 +276,25 @@ describe('cache: without a cache Redis that is up', () => {
     assert.equal(await run(() => invalidateCacheTables(['users'])), false);
     assert.equal(redis.client.status, 'wait');
     assert.deepEqual(sink.lines.map((line) => line.msg), [UNSTARTED_MESSAGE]);
+  });
+
+  test('retryPendingCacheBumps() gives false without a cache Redis and for one whose bumps never failed, and needs a context only for its default', (t) => {
+    const { run } = openCache(t, { isRedis: false });
+    const { redis } = openCache(t);
+
+    assert.equal(run(() => retryPendingCacheBumps()), false);
+    assert.equal(retryPendingCacheBumps(null), false);
+    assert.equal(retryPendingCacheBumps(redis), false);
+    assert.throws(() => retryPendingCacheBumps(), /No active context/);
+  });
+
+  test('retryPendingCacheBumps() of a cache Redis that was never started tries the bumps that failed again and resolves false: they wait for the next try', async (t) => {
+    const { run, redis } = openCache(t);
+
+    assert.equal(await run(() => invalidateCacheTables(['users'])), false);
+    assert.equal(await retryPendingCacheBumps(redis), false);
+    assert.equal(await retryPendingCacheBumps(redis), false);
+    assert.equal(redis.client.status, 'wait');
   });
 
   test('gives back a copy of what fn returned, also without the cache: a hit and a miss have one shape', async (t) => {

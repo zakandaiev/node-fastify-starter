@@ -21,7 +21,7 @@ import * as userSchema from '#schemas/entity/user.js';
 const TAGS = Object.freeze(['Users']);
 
 const MANAGED_BODY_FIELDS = Object.freeze(['email', 'firstName', 'lastName']);
-const PROFILE_BODY_FIELDS = Object.freeze(['firstName', 'lastName']);
+const PROFILE_BODY_FIELDS = Object.freeze(['firstName', 'lastName', 'locale', 'timezone']);
 
 const MANAGER_RULE = 'Only one who holds users:manage and every scope the user holds, full access too, may change, block, unblock or delete them; one whose email is on the admin list of the server, or whose confirmed sign-in identity holds such an address while the user has none, counts as holding full access. The database judges what one holds, the token does not. Nobody does it to themselves here: one\'s own account has the routes of /me';
 const ADMIN_GROUP_RULE = 'The last active member of a group of the system with full access stays: 409 GROUP_PROTECTED';
@@ -147,7 +147,7 @@ export const patchMeSchema = createSchema(userSchema)
   .meta({
     tags: TAGS,
     summary: 'Change one\'s own profile',
-    description: 'The names and the avatar, as JSON or as multipart/form-data of the same fields. The avatar is a file of the form, an image the server encodes again without its metadata; null removes it, as the text null of a form does, and a body without the field leaves it. The file a change replaces is removed once the change is committed. The email is not changed here: an address nobody has confirmed would keep its owner out',
+    description: 'The names, the language, the time zone and the avatar, as JSON or as multipart/form-data of the same fields. The language is one the notifications are written in; the time zone, a name of the IANA database such as Europe/Kyiv, is stored as it was sent, its old name Europe/Kiev too, and null clears either. The avatar is a file of the form, an image the server encodes again without its metadata; null removes it, as the text null of a form does, and a body without the field leaves it. The file a change replaces is removed once the change is committed. The email is not changed here: an address nobody has confirmed would keep its owner out',
   })
   .body([...PROFILE_BODY_FIELDS], { isPatch: true })
   .response(HTTP_STATUS.OK, { data: [...USER_FIELDS] })

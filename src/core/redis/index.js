@@ -32,6 +32,9 @@ const SUBSCRIBER_SUFFIX = ' subscriber';
 const ERROR_KIND_SEPARATOR = ' ';
 const FAILURE_KEY_SEPARATOR = '\n';
 
+const MAIN_LABEL = 'Redis';
+const CACHE_LABEL = 'Cache Redis';
+
 const DURATION_KEYS = Object.freeze([
   'connectTimeout',
   'commandTimeout',
@@ -505,6 +508,22 @@ export function createRedis(config, options) {
   states.set(redis, state);
 
   return redis;
+}
+
+// The clients of a process, the app and the worker alike. Without a Redis of its own the cache lives in the main one:
+// both names hold the same client then.
+export function createRedisClients(config, { log } = {}) {
+  if (!isObject(config)) {
+    throw new TypeError('createRedisClients(config, { log }) requires the redis section of createConfig()');
+  }
+
+  const { cache, ...main } = config;
+  const redis = createRedis(main, { log, label: MAIN_LABEL });
+  const cacheRedis = cache
+    ? createRedis({ ...main, ...cache }, { log, label: CACHE_LABEL })
+    : redis;
+
+  return Object.freeze({ redis, cacheRedis });
 }
 
 // pipeline.exec() resolves also when commands fail: their errors stand in the tuples of the result.

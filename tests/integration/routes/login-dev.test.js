@@ -62,7 +62,8 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM users) AS users,
     (SELECT COUNT(*) FROM user_groups) AS memberships,
     (SELECT COUNT(*) FROM audit_logs) AS audits,
-    (SELECT COUNT(*) FROM sessions) AS sessions
+    (SELECT COUNT(*) FROM sessions) AS sessions,
+    (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 
 // The tables belong to the file, not to its first suite: a test that is run alone by its name needs them too.

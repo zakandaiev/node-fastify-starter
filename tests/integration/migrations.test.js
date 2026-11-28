@@ -1,6 +1,10 @@
 import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
 import { COLLATION } from '#enums/collation.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import {
@@ -10,6 +14,7 @@ import {
   REPOSITORY_SEEDS,
   REPOSITORY_TABLES,
 } from '#root/tests/helper/migration.js';
+import { mapSeries } from '#utils/async.js';
 import { parseStrictUtc } from '#utils/date.js';
 import { uuidv7, uuidVersion } from '#utils/id.js';
 import { pick } from '#utils/object.js';
@@ -44,6 +49,17 @@ const TEXT_COLLATIONS = Object.freeze({
   'sessions.refresh_token_hash': MACHINE,
   'sessions.user_agent': MACHINE,
   'sessions.ip': MACHINE,
+  'notifications.channel': MACHINE,
+  'notifications.type': MACHINE,
+  'notifications.payload': MACHINE,
+  'notifications.dedup_key': MACHINE,
+  'notifications.status': MACHINE,
+  'notifications.last_error': MACHINE,
+  'tasks.type': MACHINE,
+  'tasks.payload': MACHINE,
+  'tasks.dedup_key': MACHINE,
+  'tasks.status': MACHINE,
+  'tasks.last_error': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -70,6 +86,22 @@ const FAR_AWAY = '2099-01-01 00:00:00.000';
 const UNIQUE_EMAIL = Object.freeze({ kind: 'unique', constraint: 'uq_users_email' });
 const FAILED_CHECK = Object.freeze({ name: 'DbError', code: 'ER_CONSTRAINT_FAILED' });
 const UNKNOWN_PARENT = Object.freeze({ name: 'DbError', code: 'ER_NO_REFERENCED_ROW_2' });
+const NULL_REFUSED = Object.freeze({ name: 'DbError', code: 'ER_BAD_NULL_ERROR' });
+
+const {
+  PENDING, PROCESSING, SENT, DONE, FAILED, CANCELLED,
+} = OUTBOX_STATUS;
+
+const OUTBOX_PAYLOAD = Object.freeze({ firstName: 'Anna' });
+const UNIQUE_NOTIFICATION_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_notifications_dedup_key' });
+const UNIQUE_TASK_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_tasks_dedup_key' });
+
+const INSERT_NOTIFICATION_SQL = 'INSERT INTO notifications (id, user_id, channel, type, payload, dedup_key) VALUES (:id, :userId, :channel, :type, :payload, :dedupKey)';
+const INSERT_TASK_SQL = 'INSERT INTO tasks (id, user_id, type, payload, dedup_key) VALUES (:id, :userId, :type, :payload, :dedupKey)';
+const SET_STATUS_SQL = Object.freeze({
+  notifications: 'UPDATE notifications SET status = :status WHERE id = :id',
+  tasks: 'UPDATE tasks SET status = :status WHERE id = :id',
+});
 
 const ACTOR_MIGRATION = Object.freeze({ id: '0009_audit_logs_actor', name: 'audit_logs_actor' });
 const AVATAR_MIGRATION = Object.freeze({ id: '0010_users_avatar_key', name: 'users_avatar_key' });
@@ -132,6 +164,40 @@ async function createSession(userId, hash) {
 
 function deleteUser(id) {
   return testDb.readRows('DELETE FROM users WHERE id = :id', { id });
+}
+
+// "payload" is the text of the column, JSON for a row the code writes.
+async function createNotification(userId, { dedupKey = null, payload = JSON.stringify(OUTBOX_PAYLOAD) } = {}) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_NOTIFICATION_SQL, {
+    id,
+    userId,
+    channel: NOTIFICATION_CHANNEL.EMAIL,
+    type: NOTIFICATION_TYPE.USER_WELCOME,
+    payload,
+    dedupKey,
+  });
+
+  return id;
+}
+
+async function createTask(userId, { dedupKey = null, payload = JSON.stringify(OUTBOX_PAYLOAD) } = {}) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_TASK_SQL, {
+    id,
+    userId,
+    type: TASK_TYPE.USER_PROVIDER_PICTURE,
+    payload,
+    dedupKey,
+  });
+
+  return id;
+}
+
+function readIndexes({ indexes }) {
+  return Object.entries(indexes).map(([name, { columns }]) => [name, columns]).toSorted();
 }
 
 // A record of what a user did to their own account: its entity tells the record apart whatever its actor becomes.
@@ -414,6 +480,122 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       await testDb.readRows('SELECT (SELECT COUNT(*) FROM group_scopes) AS scopes, (SELECT COUNT(*) FROM user_groups) AS memberships, (SELECT COUNT(*) FROM users) AS users'),
       [{ scopes: 0, memberships: 0, users: 1 }],
     );
+  });
+
+  test('make a notification pending, due at once, never tried, held by no claim and neither sent nor read, and a task alike, not done and about no user when it names none', async () => {
+    const userId = await createUser();
+    const notificationId = await createNotification(userId);
+    const taskId = await createTask(null);
+    const [notification] = await testDb.readRows(
+      'SELECT payload, dedup_key, status, attempts, next_attempt_at, claim_token, sent_at, read_at, last_error, created_at FROM notifications WHERE id = :notificationId',
+      { notificationId },
+    );
+    const [task] = await testDb.readRows(
+      'SELECT user_id, payload, dedup_key, status, attempts, next_attempt_at, claim_token, done_at, last_error, created_at FROM tasks WHERE id = :taskId',
+      { taskId },
+    );
+
+    assert.ok(notification.created_at instanceof Date);
+    assert.ok(task.created_at instanceof Date);
+    assert.deepEqual(notification, {
+      payload: OUTBOX_PAYLOAD,
+      dedup_key: null,
+      status: PENDING,
+      attempts: 0,
+      next_attempt_at: notification.created_at,
+      claim_token: null,
+      sent_at: null,
+      read_at: null,
+      last_error: null,
+      created_at: notification.created_at,
+    });
+    assert.deepEqual(task, {
+      user_id: null,
+      payload: OUTBOX_PAYLOAD,
+      dedup_key: null,
+      status: PENDING,
+      attempts: 0,
+      next_attempt_at: task.created_at,
+      claim_token: null,
+      done_at: null,
+      last_error: null,
+      created_at: task.created_at,
+    });
+  });
+
+  test('take a status of a notification only as pending, processing, sent, failed or cancelled, and one of a task with done in place of sent, each spelled so', async () => {
+    const userId = await createUser();
+    const ids = { notifications: await createNotification(userId), tasks: await createTask(userId) };
+
+    function setStatus(table, status) {
+      return testDb.readRows(SET_STATUS_SQL[table], { id: ids[table], status });
+    }
+
+    await mapSeries([PROCESSING, SENT, FAILED, CANCELLED, PENDING], (status) => setStatus('notifications', status));
+    await mapSeries([PROCESSING, DONE, FAILED, CANCELLED, PENDING], (status) => setStatus('tasks', status));
+
+    await assert.rejects(setStatus('notifications', DONE), FAILED_CHECK);
+    await assert.rejects(setStatus('tasks', SENT), FAILED_CHECK);
+    await mapSeries(Object.keys(ids), (table) => mapSeries(['PENDING', 'pending ', 'queued'], (status) => assert.rejects(setStatus(table, status), FAILED_CHECK)));
+    assert.deepEqual(
+      await testDb.readRows('SELECT (SELECT status FROM notifications) AS notification, (SELECT status FROM tasks) AS task'),
+      [{ notification: PENDING, task: PENDING }],
+    );
+  });
+
+  test('keep one notification and one task for a key of dedup, and any number of rows without one: a notification and a task of the same key never meet', async () => {
+    const userId = await createUser();
+    const dedupKey = `welcome:${userId}:email`;
+
+    await createNotification(userId, { dedupKey });
+    await createTask(userId, { dedupKey });
+    await Promise.all([createNotification(userId), createNotification(userId), createTask(userId), createTask(null)]);
+
+    await assert.rejects(createNotification(userId, { dedupKey }), UNIQUE_NOTIFICATION_KEY);
+    await assert.rejects(createTask(null, { dedupKey }), UNIQUE_TASK_KEY);
+    assert.deepEqual(
+      await testDb.readRows('SELECT (SELECT COUNT(*) FROM notifications) AS notifications, (SELECT COUNT(*) FROM tasks) AS tasks'),
+      [{ notifications: 3, tasks: 3 }],
+    );
+  });
+
+  test('delete the notifications and the tasks of a user with the user, leave a task about no user and the rows of another, and take no row of a user who is not there', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+
+    await Promise.all([createNotification(deleted), createNotification(other), createTask(deleted), createTask(other), createTask(null)]);
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM notifications'), [{ user_id: other }]);
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM tasks ORDER BY user_id IS NULL'), [{ user_id: other }, { user_id: null }]);
+    await assert.rejects(createNotification(deleted), UNKNOWN_PARENT);
+    await assert.rejects(createTask(deleted), UNKNOWN_PARENT);
+    await assert.rejects(createNotification(null), NULL_REFUSED);
+  });
+
+  test('take a payload only as JSON: a text that is not JSON and NULL are refused', async () => {
+    const userId = await createUser();
+
+    await assert.rejects(createNotification(userId, { payload: '{"firstName":' }), FAILED_CHECK);
+    await assert.rejects(createTask(userId, { payload: 'not json' }), FAILED_CHECK);
+    await assert.rejects(createNotification(userId, { payload: null }), NULL_REFUSED);
+    await assert.rejects(createTask(userId, { payload: null }), NULL_REFUSED);
+  });
+
+  test('index the rows of the worker by their status and the moment they are due, a notification by its user and channel for the inbox and a task by its user for its foreign key, and each by its key of dedup', async () => {
+    const { tables } = await readOwnStructure();
+
+    assert.deepEqual(readIndexes(tables.notifications), [
+      ['PRIMARY', 'id'],
+      ['idx_notifications_inbox', 'user_id, channel, created_at'],
+      ['idx_notifications_ready', 'status, next_attempt_at'],
+      ['uq_notifications_dedup_key', 'dedup_key'],
+    ]);
+    assert.deepEqual(readIndexes(tables.tasks), [
+      ['PRIMARY', 'id'],
+      ['idx_tasks_ready', 'status, next_attempt_at'],
+      ['idx_tasks_user', 'user_id'],
+      ['uq_tasks_dedup_key', 'dedup_key'],
+    ]);
   });
 
   test('give a row written without an id a UUIDv7 and the moment of its writing, and move updated_at when the row changes', async () => {

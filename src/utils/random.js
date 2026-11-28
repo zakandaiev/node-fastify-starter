@@ -1,8 +1,14 @@
-import { isArray, isNonNegativeInteger, isString } from '#utils/type.js';
+import {
+  isArray,
+  isNonNegativeInteger,
+  isNumber,
+  isString,
+} from '#utils/type.js';
 import { randomBytes, randomInt as cryptoRandomInt } from 'node:crypto';
 
 const BYTE_VALUES = 256;
 const RANDOM_INT_MAX_RANGE = 2 ** 48 - 2;
+const SPREAD_STEPS = RANDOM_INT_MAX_RANGE / 2;
 const STRING_LENGTH = 16;
 const TOKEN_BYTES = 32;
 const TOKEN_MIN_BYTES = 16;
@@ -18,6 +24,14 @@ export function randomInt(min, max) {
   }
 
   return min + cryptoRandomInt(max - min + 1);
+}
+
+export function spread(value, ratio) {
+  if (!isNumber(value) || !isNumber(ratio) || ratio < 0 || ratio >= 1) {
+    throw new RangeError('spread(value, ratio) requires a finite value and a ratio of at least 0 and below 1');
+  }
+
+  return value * (1 + (ratio * randomInt(-SPREAD_STEPS, SPREAD_STEPS)) / SPREAD_STEPS);
 }
 
 function toSymbols(alphabet) {

@@ -4,4 +4,6 @@ export const MEDIA_TYPE = Object.freeze({
   JSON_UTF8: 'application/json; charset=utf-8',
   FORM_DATA: 'multipart/form-data',
   FORM_URLENCODED: 'application/x-www-form-urlencoded',
+  HTML: 'text/html',
+  HTML_UTF8: 'text/html; charset=utf-8',
 });

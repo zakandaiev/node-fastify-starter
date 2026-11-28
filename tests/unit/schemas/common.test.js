@@ -19,6 +19,7 @@ import {
   personName,
   pickFields,
   text,
+  timeZone,
   url,
   uuid,
   withDescription,
@@ -27,6 +28,7 @@ import {
 import { pagination } from '#schemas/common/pagination.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import { PRIMITIVE_TYPES, primitiveOrList, validation } from '#schemas/common/validation.js';
+import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { UUID_REGEXP, uuidv7 } from '#utils/id.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
@@ -50,6 +52,9 @@ const STATUSES = Object.freeze(['active', 'blocked']);
 const NAME_COLUMN_LENGTH = 100;
 const PERSON_NAMES = Object.freeze(["Мар'яна", 'Анна-Марія', 'Müller', "O'Connor", 'Ανδρέας', '山田', 'สมชาย', '지민']);
 const EMOJI = String.fromCodePoint(0x1F600);
+
+// The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
+const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
 
 const PERSON_FIELDS = freezeDeep({
   id: uuid('Person id'),
@@ -341,6 +346,38 @@ describe('isoDate', () => {
     assert.deepEqual(readFailures(missingDay), [['day', 'format']]);
     assert.deepEqual(readFailures(dotted), [['day', 'format']]);
     assert.deepEqual(readLimits(dateTime), [['day', 'maxLength', ISO_DAY.length]]);
+  });
+});
+
+describe('timeZone', () => {
+  test('describes a string in the time-zone format, as long as TIME_ZONE_MAX_LENGTH', () => {
+    assert.deepEqual(timeZone(), { type: 'string', maxLength: TIME_ZONE_MAX_LENGTH, format: SCHEMA_FORMAT.TIME_ZONE });
+  });
+
+  test('carries a description only when one is given', () => {
+    assert.equal(Object.hasOwn(timeZone(), 'description'), false);
+    assert.deepEqual(timeZone('Time zone'), { ...timeZone(), description: 'Time zone' });
+  });
+
+  test('takes in a request a time zone the engine knows, its old name and UTC among them, as it came, and null where it is nullable', async (t) => {
+    const payloads = [...TIME_ZONES.map((zone) => ({ zone, cleared: zone })), { zone: 'UTC', cleared: null }];
+    const responses = await postFields(t, { zone: timeZone(), cleared: nullable(timeZone()) }, payloads);
+
+    assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), payloads.map((payload) => [200, payload]));
+  });
+
+  test('refuses in a request a time zone the engine does not know and one with a space around it by the format, one over its maxLength by the length alone, and null unless it is nullable', async (t) => {
+    const [unknown, padded, tooLong, cleared] = await postFields(t, { zone: timeZone() }, [
+      { zone: 'Mars/Base' },
+      { zone: ' Europe/Kyiv' },
+      { zone: 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1) },
+      { zone: null },
+    ]);
+
+    assert.deepEqual(readFailures(unknown), [['zone', 'format']]);
+    assert.deepEqual(readFailures(padded), [['zone', 'format']]);
+    assert.deepEqual(readLimits(tooLong), [['zone', 'maxLength', TIME_ZONE_MAX_LENGTH]]);
+    assert.deepEqual(readFailures(cleared), [['zone', 'type']]);
   });
 });
 

@@ -6,6 +6,9 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { GROUP_SLUG } from '#enums/group.js';
 import { HEADER } from '#enums/header.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
@@ -60,12 +63,14 @@ const SESSIONS_SQL = 'SELECT is_dev FROM sessions WHERE user_id = :userId';
 const MEMBERSHIPS_SQL = 'SELECT g.slug FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = :userId';
 const SLUG_SQL = 'SELECT id FROM groups WHERE slug = :slug';
 const AUDIT_SQL = 'SELECT actor_id, action, entity_type, entity_id, meta, ip, request_id FROM audit_logs WHERE entity_id = :userId';
+const NOTIFICATIONS_SQL = 'SELECT channel, type, payload, dedup_key, status FROM notifications WHERE user_id = :userId';
 const COUNT_SQL = `
   SELECT
     (SELECT COUNT(*) FROM users) AS users,
     (SELECT COUNT(*) FROM user_groups) AS memberships,
     (SELECT COUNT(*) FROM audit_logs) AS audits,
-    (SELECT COUNT(*) FROM sessions) AS sessions
+    (SELECT COUNT(*) FROM sessions) AS sessions,
+    (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 
 // The state of a session that waits for a lock another session holds on a whole table, of either kind.
@@ -122,7 +127,7 @@ async function readAlerts(fastify, receiver) {
 }
 
 describe('signInForDev', { skip: testRedis.skip || testDb.skip }, () => {
-  test('makes a user by an email with the email verified, gives a session of dev mode, and tells the admins', async (t) => {
+  test('makes a user by an email with the email verified, gives a session of dev mode and a welcome in the inbox, and tells the admins', async (t) => {
     const { fastify, receiver } = await openApp(t);
     const issued = await signIn(fastify, ' Dev.User@Example.com ');
     const user = await readUser(fastify, 'dev.user@example.com');
@@ -131,6 +136,13 @@ describe('signInForDev', { skip: testRedis.skip || testDb.skip }, () => {
     assert.ok(user.email_verified_at instanceof Date);
     assert.deepEqual(await readAppRows(fastify, SESSIONS_SQL, { userId: issued.userId }), [{ is_dev: true }]);
     assert.deepEqual([issued.scopes, readClaims(issued.accessToken).sid], [[], issued.sid]);
+    assert.deepEqual(await readAppRows(fastify, NOTIFICATIONS_SQL, { userId: issued.userId }), [{
+      channel: NOTIFICATION_CHANNEL.WEB,
+      type: NOTIFICATION_TYPE.USER_WELCOME,
+      payload: { firstName: null },
+      dedup_key: `welcome:${issued.userId}:${NOTIFICATION_CHANNEL.WEB}`,
+      status: OUTBOX_STATUS.SENT,
+    }]);
 
     const [body] = await readAlerts(fastify, receiver);
 

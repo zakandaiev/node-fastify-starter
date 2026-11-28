@@ -14,6 +14,7 @@ import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { assertDurations, convertStringToMs } from '#utils/date.js';
 import {
   isBoolean,
+  isFunction,
   isNonEmptyString,
   isObject,
   isPositiveInteger,
@@ -28,6 +29,8 @@ const HELD_MESSAGE = 'Alert held back';
 const NOT_DELIVERED_MESSAGE = 'Alert not delivered';
 const CHANNEL_FAILED_MESSAGE = 'An alert channel failed';
 const FAILED_MESSAGE = 'Alert failed';
+const CHANNELS_MESSAGE = 'Alerts go to their channels';
+const NO_CHANNEL_MESSAGE = 'Alerts are off: no channel has its settings (APP_ALERT_*)';
 
 const WINDOW_SEPARATOR = ':';
 
@@ -355,6 +358,30 @@ export async function settleAlerts(redis) {
   await nextTurn();
 
   return settleAlerts(redis);
+}
+
+// For a process that closes its clients of createRedisClients(): an alert still on its way keeps its state in the main
+// Redis, so both close once it has settled. Whatever starts alerts, such as the timers of a worker, stops before.
+export async function closeRedisAfterAlerts({ redis, cacheRedis } = {}) {
+  if (!isFunction(redis?.close) || !isFunction(cacheRedis?.close)) {
+    throw new TypeError('closeRedisAfterAlerts({ redis, cacheRedis }) requires both clients of createRedisClients()');
+  }
+
+  await settleAlerts(redis);
+  await Promise.all([redis.close(), cacheRedis.close()]);
+
+  return true;
+}
+
+// For every process that sends alerts, once at its start: the names of the channels only, their settings hold tokens.
+export function logAlertChannels(alertConfig, log) {
+  const names = findEnabledChannels(alertConfig).map((channel) => channel.name);
+
+  log.info({ alert: { channels: names } }, names.length
+    ? CHANNELS_MESSAGE
+    : NO_CHANNEL_MESSAGE);
+
+  return names;
 }
 
 // For the plugin that starts the alerts: a duration nobody can read would show itself only once an alert is due.

@@ -6,10 +6,12 @@ import { createCorsConfig } from '#config/cors.js';
 import { createDbConfig } from '#config/db.js';
 import { createHttpConfig } from '#config/http.js';
 import { createLoggerConfig } from '#config/logger.js';
+import { createNotificationConfig } from '#config/notification.js';
 import { createOauthConfig } from '#config/oauth.js';
 import { createRateLimitConfig } from '#config/rate-limit.js';
 import { createRedisConfig } from '#config/redis.js';
 import { createUploadConfig } from '#config/upload.js';
+import { createWorkerConfig } from '#config/worker.js';
 
 export function createConfig(env) {
   if (!env?.APP_MODE) {
@@ -27,6 +29,8 @@ export function createConfig(env) {
     oauth: createOauthConfig(env),
     http: createHttpConfig(),
     upload: createUploadConfig(),
+    notification: createNotificationConfig(env),
+    worker: createWorkerConfig(env),
     alert: createAlertConfig(env),
     logger: createLoggerConfig(env),
   });

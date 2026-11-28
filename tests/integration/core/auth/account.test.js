@@ -5,10 +5,15 @@ import {
   signInWithProvider,
 } from '#core/auth/account.js';
 import { invalidateCacheTables } from '#core/cache/index.js';
+import { WAKE_CHANNEL } from '#core/outbox/index.js';
+import { publish } from '#core/redis/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { GROUP_SLUG } from '#enums/group.js';
 import { IDENTITY_LINK_REASON } from '#enums/identity-link-reason.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { USER_STATUS } from '#enums/user-status.js';
@@ -17,6 +22,7 @@ import {
   createDownDb,
   createTestDb,
   findSessionId,
+  killSession,
   REFUSED_CONNECTION_CODE,
   RETRY_MESSAGE,
   SMALL_POOL,
@@ -61,6 +67,20 @@ const { up } = bindMigrator(testDb);
 
 const GOOGLE = 'google';
 const TELEGRAM = 'telegram';
+const PROVIDER_NAMES = Object.freeze({ [GOOGLE]: 'Google', [TELEGRAM]: 'Telegram' });
+
+const { WEB, EMAIL } = NOTIFICATION_CHANNEL;
+const BOTH = Object.freeze([WEB, EMAIL]);
+const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
+const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
+const NOTIFICATION_STATUSES = Object.freeze({ [WEB]: OUTBOX_STATUS.SENT, [EMAIL]: OUTBOX_STATUS.PENDING });
+
+// The flows only write the rows of their notifications: nothing listens on this port, and nothing has to.
+const SMTP_ENV = Object.freeze({
+  APP_SMTP_HOST: '127.0.0.1',
+  APP_SMTP_PORT: '2525',
+  APP_SMTP_FROM: 'noreply@app.test',
+});
 
 // An address of its own for each test: the rows of the file stay for the tests after it.
 const ADMIN = Object.freeze({
@@ -103,6 +123,10 @@ const REPLACEMENT_CHARACTER = String.fromCharCode(0xFFFD);
 
 const AWAY_SLUG = 'admin-away';
 const UNKNOWN_PROVIDER = 'github';
+
+// Pictures on the hosts of the records: a new identity that brings one sets the task of its copy, which no test drains.
+const GOOGLE_PICTURE = 'https://lh3.googleusercontent.com/a/photo.png';
+const TELEGRAM_PICTURE = 'https://t.me/i/userpic/320/photo.jpg';
 const FULFILLED = 'fulfilled';
 const REJECTED = 'rejected';
 
@@ -122,6 +146,19 @@ const COMMIT_SQL = 'COMMIT';
 const IDENTITY_COLUMNS = 'user_id, provider, provider_user_id, email, is_email_verified, profile, last_login_at';
 const IDENTITIES_OF_USER_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE user_id = :userId ORDER BY created_at, id`;
 const IDENTITIES_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE provider = :provider AND provider_user_id = :subject`;
+const LINKED_IDENTITY_SQL = 'SELECT id, last_login_at FROM user_identities WHERE provider = :provider AND provider_user_id = :subject';
+
+// The email row of a notification first: the rows are ordered by channel.
+const NOTIFICATIONS_SQL = 'SELECT channel, type, payload, dedup_key, status FROM notifications WHERE user_id = :userId ORDER BY channel, id';
+
+// The statement of createSession() that waits while the keeper holds the table: the notifications are written by then.
+const SESSION_INSERT_MARK = 'INSERT INTO sessions';
+const QUERY_INTERRUPTED = 1317;
+
+// What a sign-in on its way has written, read from another session before its transaction ends. The keeper takes "?"
+// placeholders.
+const DIRTY_READS_SQL = 'SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED';
+const UNCOMMITTED_CHANNELS_SQL = 'SELECT n.channel FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.email = ? ORDER BY n.channel';
 
 const SESSIONS_SQL = 'SELECT is_dev FROM sessions WHERE user_id = :userId';
 const MEMBERSHIPS_SQL = 'SELECT g.slug, ug.granted_by FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = :userId';
@@ -133,7 +170,9 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM user_identities) AS identities,
     (SELECT COUNT(*) FROM user_groups) AS memberships,
     (SELECT COUNT(*) FROM audit_logs) AS audits,
-    (SELECT COUNT(*) FROM sessions) AS sessions
+    (SELECT COUNT(*) FROM sessions) AS sessions,
+    (SELECT COUNT(*) FROM tasks) AS tasks,
+    (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 const NOTHING_ADDED = Object.freeze({
   users: 0,
@@ -141,6 +180,8 @@ const NOTHING_ADDED = Object.freeze({
   memberships: 0,
   audits: 0,
   sessions: 0,
+  tasks: 0,
+  notifications: 0,
 });
 
 const TABLE_WAITS_SQL = `
@@ -164,8 +205,8 @@ function watchLog() {
   return (message) => findLogLines({ lines: sink.lines.slice(start) }, message);
 }
 
-function link(userId, providerId, profile) {
-  return runInApp(fastify, () => linkProvider({
+function link(userId, providerId, profile, app = fastify) {
+  return runInApp(app, () => linkProvider({
     userId,
     providerId,
     profile,
@@ -173,8 +214,8 @@ function link(userId, providerId, profile) {
   }));
 }
 
-function signInByEmail(email) {
-  return runInApp(fastify, () => signInWithEmail({ email, client: TEST_CLIENT, request: TEST_REQUEST }));
+function signInByEmail(email, app = fastify) {
+  return runInApp(app, () => signInWithEmail({ email, client: TEST_CLIENT, request: TEST_REQUEST }));
 }
 
 async function readUser(id) {
@@ -197,6 +238,42 @@ function readIdentities(provider, subject) {
 
 async function readEmailFlags(userId) {
   return (await readIdentitiesOf(userId)).map((identity) => [identity.email, identity.is_email_verified]);
+}
+
+async function readLinkedIdentity(provider, subject) {
+  const [identity] = await testDb.readRows(LINKED_IDENTITY_SQL, { provider, subject });
+
+  return identity;
+}
+
+function readNotifications(userId) {
+  return testDb.readRows(NOTIFICATIONS_SQL, { userId });
+}
+
+// The rows of one notification as readNotifications() gives them: the web row is written sent, the email row waits for
+// a worker.
+function notificationRowsOf(type, { payload, dedupKey, channels = [WEB] }) {
+  return channels.toSorted().map((channel) => ({
+    channel,
+    type,
+    payload,
+    dedup_key: `${dedupKey}:${channel}`,
+    status: NOTIFICATION_STATUSES[channel],
+  }));
+}
+
+function welcomeRowsOf(userId, firstName, channels) {
+  return notificationRowsOf(WELCOME, { payload: { firstName }, dedupKey: `welcome:${userId}`, channels });
+}
+
+// The provider by its name, the address of the request and the moment of the link, which the identity keeps as the time
+// of its last sign-in until the next one.
+function linkedRowsOf(identity, providerId, channels) {
+  return notificationRowsOf(LINKED, {
+    payload: { providerName: PROVIDER_NAMES[providerId], ip: TEST_REQUEST.ip, linkedAt: identity.last_login_at.toISOString() },
+    dedupKey: `identity-linked:${identity.id}`,
+    channels,
+  });
 }
 
 function readSessions(userId) {
@@ -296,6 +373,15 @@ function readUserIds(outcomes) {
   return unique(outcomes.map((outcome) => outcome.value?.userId));
 }
 
+// The keeper holds the table of sessions: the sign-in has written all the rest by the time it waits for it.
+async function waitForSessionInsert(running) {
+  const sessionId = await Promise.race([findSessionId(testDb, SESSION_INSERT_MARK), running]);
+
+  assert.ok(Number.isInteger(sessionId), 'The sign-in has ended before it waited for the table of sessions');
+
+  return sessionId;
+}
+
 // The sign-in by the email waits for the row of its owner, which the keeper holds and changes meanwhile.
 async function signInAroundChange(t, keeper, { email, ownerId, change: [sql, values] }) {
   await keeper.holdRow(TABLE.USERS, ownerId);
@@ -326,14 +412,21 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   after(() => fastify?.close());
 
   describe('signInWithProvider: a first sign-in', () => {
-    test('makes a user with the first word of a name and the email the provider verified, its identity and a session', async () => {
-      const profile = verifiedProfileOf(' Anna.K@Example.COM ', { firstName: 'Anna Maria', lastName: 'Kovalenko-Shevchenko' });
+    test('makes a user with the first word of a name and the email the provider verified, its identity, a session, the task of a copy of its picture and its welcome in the inbox', async () => {
+      const profile = verifiedProfileOf(' Anna.K@Example.COM ', { firstName: 'Anna Maria', lastName: 'Kovalenko-Shevchenko', pictureUrl: GOOGLE_PICTURE });
       const counted = await countRows();
       const issued = await signInByProvider(fastify, GOOGLE, profile);
       const user = await readUser(issued.userId);
       const [identity, ...others] = await readIdentitiesOf(issued.userId);
 
-      assert.deepEqual(countAdded(counted, await countRows()), addedOf({ users: 1, identities: 1, sessions: 1 }));
+      assert.deepEqual(countAdded(counted, await countRows()), addedOf({
+        users: 1,
+        identities: 1,
+        sessions: 1,
+        tasks: 1,
+        notifications: 1,
+      }));
+      assert.deepEqual(await readNotifications(issued.userId), welcomeRowsOf(issued.userId, 'Anna'));
       assert.deepEqual(user, {
         id: issued.userId,
         email: 'anna.k@example.com',
@@ -412,7 +505,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   });
 
   describe('signInWithProvider: a sign-in of an identity it knows', () => {
-    test('signs in to its user with a session more, updates the identity and fills only what is empty', async () => {
+    test('signs in to its user with a session more, updates the identity, fills only what is empty, and sets no copy of a picture and no notification', async () => {
       const profile = profileOf({ firstName: 'Olha' });
       const first = await signInByProvider(fastify, GOOGLE, profile);
       const counted = await countRows();
@@ -421,6 +514,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
         email: 'Olha.S@Example.com',
         firstName: 'Anna',
         lastName: 'Shevchenko',
+        pictureUrl: GOOGLE_PICTURE,
         claims: { sub: profile.subject, locale: 'uk' },
       });
       const [identity] = await readIdentitiesOf(first.userId);
@@ -528,7 +622,12 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       const identitiesBefore = await readIdentitiesOf(userId);
 
       await block(userId);
-      await assertWritesNothing(() => signInByProvider(fastify, GOOGLE, { ...profile, email: 'blocked@example.com', firstName: 'Anna' }), FORBIDDEN);
+      await assertWritesNothing(() => signInByProvider(fastify, GOOGLE, {
+        ...profile,
+        email: 'blocked@example.com',
+        firstName: 'Anna',
+        pictureUrl: GOOGLE_PICTURE,
+      }), FORBIDDEN);
 
       assert.deepEqual(await readIdentitiesOf(userId), identitiesBefore);
       assert.equal((await readUser(userId)).first_name, null);
@@ -537,23 +636,34 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   });
 
   describe('signInWithProvider: an email another user holds', () => {
-    test('is merged into when both sides have verified it: an identity more, a record of the link, the empty fields filled', async () => {
+    test('is merged into when both sides have verified it: an identity more, a record of the link and its notice in the inbox, the task of a copy of its picture, the empty fields filled', async () => {
       const first = await signInByProvider(fastify, GOOGLE, verifiedProfileOf('merge@example.com', { lastName: 'Kovalenko' }));
       const counted = await countRows();
-      const issued = await signInByProvider(fastify, TELEGRAM, verifiedProfileOf('Merge@Example.com', { firstName: 'Anna', lastName: 'Other' }));
+      const profile = verifiedProfileOf('Merge@Example.com', { firstName: 'Anna', lastName: 'Other', pictureUrl: TELEGRAM_PICTURE });
+      const issued = await signInByProvider(fastify, TELEGRAM, profile);
       const merged = await readUser(first.userId);
 
       assert.equal(issued.userId, first.userId);
-      assert.deepEqual(countAdded(counted, await countRows()), addedOf({ identities: 1, audits: 1, sessions: 1 }));
+      assert.deepEqual(countAdded(counted, await countRows()), addedOf({
+        identities: 1,
+        audits: 1,
+        sessions: 1,
+        tasks: 1,
+        notifications: 1,
+      }));
       assert.deepEqual((await readIdentitiesOf(first.userId)).map((identity) => identity.provider), [GOOGLE, TELEGRAM]);
       assert.deepEqual(await readAudit(testDb, first.userId), [linkRecordOf(first.userId, TELEGRAM, IDENTITY_LINK_REASON.EMAIL)]);
+      assert.deepEqual(await readNotifications(first.userId), [
+        ...welcomeRowsOf(first.userId, null),
+        ...linkedRowsOf(await readLinkedIdentity(TELEGRAM, profile.subject), TELEGRAM),
+      ]);
       assert.deepEqual([merged.first_name, merged.last_name], ['Anna', 'Kovalenko']);
     });
 
     test('refuses with CONTACT_TAKEN and writes nothing when that user holds it unverified', async () => {
       const holder = await insertUser(testDb, { email: 'pending@example.com' });
 
-      await assertWritesNothing(() => signInByProvider(fastify, GOOGLE, verifiedProfileOf('Pending@Example.com')), CONTACT_TAKEN);
+      await assertWritesNothing(() => signInByProvider(fastify, GOOGLE, verifiedProfileOf('Pending@Example.com', { pictureUrl: GOOGLE_PICTURE })), CONTACT_TAKEN);
 
       assert.deepEqual(pickEmail(await readUser(holder)), { email: 'pending@example.com', email_verified_at: null });
     });
@@ -561,7 +671,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
     test('refuses with AUTHORIZATION_ERROR and writes nothing when that user is blocked', async () => {
       await insertUser(testDb, { email: 'blocked.holder@example.com', emailVerifiedAt: nowUtc(), status: USER_STATUS.BLOCKED });
 
-      await assertWritesNothing(() => signInByProvider(fastify, TELEGRAM, verifiedProfileOf('blocked.holder@example.com')), FORBIDDEN);
+      await assertWritesNothing(() => signInByProvider(fastify, TELEGRAM, verifiedProfileOf('blocked.holder@example.com', { pictureUrl: TELEGRAM_PICTURE })), FORBIDDEN);
     });
   });
 
@@ -804,20 +914,22 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   });
 
   describe('linkProvider', () => {
-    test('links a new identity to the user with a record of the link, and fills what is empty', async () => {
+    test('links a new identity to the user with a record of the link and its notice in the inbox, and fills what is empty', async () => {
       const userId = await insertUser(testDb, { lastName: 'Kovalenko' });
       const profile = profileOf({ firstName: 'Anna Maria', lastName: 'Other' });
       const linked = await link(userId, GOOGLE, profile);
+      const notices = linkedRowsOf(await readLinkedIdentity(GOOGLE, profile.subject), GOOGLE);
       const issued = await signInByProvider(fastify, GOOGLE, profile);
 
       assert.deepEqual([linked.id, linked.firstName, linked.lastName], [userId, 'Anna', 'Kovalenko']);
       assert.equal((await readUser(userId)).first_name, 'Anna');
       assert.deepEqual((await readIdentitiesOf(userId)).map((identity) => identity.provider_user_id), [profile.subject]);
       assert.deepEqual(await readAudit(testDb, userId), [linkRecordOf(userId, GOOGLE, IDENTITY_LINK_REASON.LINK)]);
+      assert.deepEqual(await readNotifications(userId), notices);
       assert.equal(issued.userId, userId);
     });
 
-    test('links more identities of one provider to one user, and updates one it has without a record', async () => {
+    test('links more identities of one provider to one user, and updates one it has without a record, a notice or a copy of its picture', async () => {
       const userId = await insertUser(testDb);
       const [first, second] = [profileOf(), profileOf()];
 
@@ -826,7 +938,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
 
       const counted = await countRows();
 
-      await link(userId, GOOGLE, { ...first, email: 'again@example.com' });
+      await link(userId, GOOGLE, { ...first, email: 'again@example.com', pictureUrl: GOOGLE_PICTURE });
 
       const identities = await readIdentitiesOf(userId);
 
@@ -834,6 +946,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(identities.map((identity) => [identity.provider, identity.provider_user_id]), [[GOOGLE, first.subject], [GOOGLE, second.subject]]);
       assert.equal(identities[0].email, 'again@example.com');
       assert.equal((await readAudit(testDb, userId)).length, 2);
+      assert.deepEqual((await readNotifications(userId)).map((row) => row.type), [LINKED, LINKED]);
     });
 
     test('writes on the identity whether its provider has verified the email, at the link of a new identity and again at a link of one the user has: the flag follows the last link', async () => {
@@ -855,7 +968,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
 
     test('refuses an identity of another user with IDENTITY_TAKEN, and writes nothing', async () => {
       const [owner, other] = await Promise.all([insertUser(testDb), insertUser(testDb)]);
-      const profile = profileOf({ firstName: 'Anna' });
+      const profile = profileOf({ firstName: 'Anna', pictureUrl: TELEGRAM_PICTURE });
 
       await link(owner, TELEGRAM, profile);
       await assertWritesNothing(() => link(other, TELEGRAM, profile), IDENTITY_TAKEN);
@@ -866,8 +979,8 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
     test('refuses a user that is not there with AUTHENTICATION_ERROR, and a blocked one with AUTHORIZATION_ERROR', async () => {
       const blocked = await insertUser(testDb, { status: USER_STATUS.BLOCKED });
 
-      await assertWritesNothing(() => link(uuidv7(), GOOGLE, profileOf()), UNAUTHENTICATED);
-      await assertWritesNothing(() => link(blocked, GOOGLE, profileOf()), FORBIDDEN);
+      await assertWritesNothing(() => link(uuidv7(), GOOGLE, profileOf({ pictureUrl: GOOGLE_PICTURE })), UNAUTHENTICATED);
+      await assertWritesNothing(() => link(blocked, GOOGLE, profileOf({ pictureUrl: GOOGLE_PICTURE })), FORBIDDEN);
     });
 
     test('refuses a user that is no UUID, a provider the config does not know and a profile that is not mapped, and writes nothing', async () => {
@@ -878,8 +991,10 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   });
 
   describe('signInWithEmail', () => {
-    test('makes a user with the email verified and a session of dev mode, then signs in to it', async () => {
+    test('makes a user with the email verified, a session of dev mode and a welcome in the inbox, then signs in to it with a session alone', async () => {
+      const counted = await countRows();
       const first = await signInByEmail(' New.User@Example.com ');
+      const made = countAdded(counted, await countRows());
       const second = await signInByEmail('new.user@example.com');
       const user = await readUser(first.userId);
 
@@ -888,9 +1003,14 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.ok(user.email_verified_at instanceof Date);
       assert.deepEqual(await readSessions(first.userId), [{ is_dev: true }, { is_dev: true }]);
       assert.deepEqual(await readIdentitiesOf(first.userId), []);
+      assert.deepEqual([made, countAdded(counted, await countRows())], [
+        addedOf({ users: 1, sessions: 1, notifications: 1 }),
+        addedOf({ users: 1, sessions: 2, notifications: 1 }),
+      ]);
+      assert.deepEqual(await readNotifications(first.userId), welcomeRowsOf(first.userId, null));
     });
 
-    test('signs in to the user that holds the email, verified or not, and refuses a blocked one', async () => {
+    test('signs in to the user that holds the email, verified or not, with no welcome, and refuses a blocked one', async () => {
       const holder = await insertUser(testDb, { email: 'held.dev@example.com' });
       const issued = await signInByEmail('Held.Dev@Example.com');
 
@@ -898,6 +1018,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
 
       assert.equal(issued.userId, holder);
       assert.deepEqual(pickEmail(await readUser(holder)), { email: 'held.dev@example.com', email_verified_at: null });
+      assert.deepEqual(await readNotifications(holder), []);
       await assertWritesNothing(() => signInByEmail('blocked.dev@example.com'), FORBIDDEN);
     });
 
@@ -934,9 +1055,9 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
   });
 
   describe('sign-ins side by side', () => {
-    test('two first sign-ins of one identity make one user and one identity, and a session each', async (t) => {
+    test('two first sign-ins of one identity make one user, one identity, one task of a copy of its picture and one welcome, and a session each', async (t) => {
       const watch = watchLog();
-      const profile = profileOf({ firstName: 'Anna' });
+      const profile = profileOf({ firstName: 'Anna', pictureUrl: GOOGLE_PICTURE });
       const counted = await countRows();
       const outcomes = await runSideBySide(t, TABLE.USER_IDENTITIES, [() => signInByProvider(fastify, GOOGLE, profile), () => signInByProvider(fastify, GOOGLE, profile)]);
       const [identity, ...others] = await readIdentities(GOOGLE, profile.subject);
@@ -945,11 +1066,18 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(others, []);
       assert.deepEqual(readUserIds(outcomes), [identity.user_id]);
       assert.equal((await readSessions(identity.user_id)).length, 2);
-      assert.deepEqual(countAdded(counted, await countRows()), addedOf({ users: 1, identities: 1, sessions: 2 }));
+      assert.deepEqual(countAdded(counted, await countRows()), addedOf({
+        users: 1,
+        identities: 1,
+        sessions: 2,
+        tasks: 1,
+        notifications: 1,
+      }));
+      assert.deepEqual(await readNotifications(identity.user_id), welcomeRowsOf(identity.user_id, 'Anna'));
       assert.equal(watch(RACE_MESSAGE).length, 1);
     });
 
-    test('one verified email through two providers at once makes one user, with both identities', async (t) => {
+    test('one verified email through two providers at once makes one user, with both identities, its welcome and the notice of the merge', async (t) => {
       const email = 'side.by.side@example.com';
       const outcomes = await runSideBySide(t, TABLE.USERS, [
         () => signInByProvider(fastify, GOOGLE, verifiedProfileOf(email)),
@@ -962,6 +1090,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(readUserIds(outcomes), [owner.id]);
       assert.deepEqual((await readIdentitiesOf(owner.id)).map((identity) => identity.provider).toSorted(), [GOOGLE, TELEGRAM]);
       assert.equal((await readAudit(testDb, owner.id)).filter((record) => record.meta.reason === IDENTITY_LINK_REASON.EMAIL).length, 1);
+      assert.deepEqual((await readNotifications(owner.id)).map((row) => row.type), [WELCOME, LINKED]);
     });
 
     test('two sign-ins of one listed user at once grant the admin group once: one row, one record, and full access for both', async (t) => {
@@ -984,6 +1113,106 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.ok(IDENTITY_TAKEN(refused[0].reason));
       assert.deepEqual((await readIdentities(GOOGLE, profile.subject)).map((identity) => identity.user_id), [linked[0].value.id]);
       assert.equal(watch(RACE_MESSAGE).length, 1);
+    });
+  });
+
+  describe('the notifications of an account with the settings of SMTP', () => {
+    const wakes = { messages: [], unsubscribe: null };
+    let mailApp = null;
+
+    // The wakes published since the last read, ended by a mark of its own: a wake that has not come before the mark was
+    // never published.
+    async function takeWakes() {
+      const mark = uuidv7();
+
+      await publish(WAKE_CHANNEL, mark, { redis: testRedis.redis });
+      await waitFor(() => wakes.messages.includes(mark), 'the mark among the wakes');
+
+      return wakes.messages.splice(0, wakes.messages.indexOf(mark) + 1).slice(0, -1);
+    }
+
+    before(async () => {
+      mailApp = await testDb.buildApp({ env: { ...ADMIN_ENV, ...SMTP_ENV }, db: SMALL_POOL });
+      await connectAppRedis(mailApp);
+      wakes.unsubscribe = testRedis.redis.subscribe(WAKE_CHANNEL, (message) => wakes.messages.push(message));
+      await waitFor(async () => (await testRedis.admin.pubsub('NUMSUB', testRedis.redis.toChannel(WAKE_CHANNEL)))[1] === 1, 'the subscription to the wakes');
+    });
+
+    after(async () => {
+      wakes.unsubscribe?.();
+      await mailApp?.close();
+    });
+
+    test('writes the welcome of a user made with a verified email to the inbox, sent, and to the address, pending: at a first sign-in through a provider and at the sign-in by the email', async () => {
+      const issued = await signInByProvider(mailApp, GOOGLE, verifiedProfileOf('welcome.mail@example.com', { firstName: 'Anna' }));
+      const dev = await signInByEmail('welcome.dev@example.com', mailApp);
+
+      assert.deepEqual(await readNotifications(issued.userId), welcomeRowsOf(issued.userId, 'Anna', BOTH));
+      assert.deepEqual(await readNotifications(dev.userId), welcomeRowsOf(dev.userId, null, BOTH));
+    });
+
+    test('wakes the workers once the first sign-in has committed: nobody while it waits to write its session, then the tasks and the notifications', async (t) => {
+      const keeper = await testDb.openKeeper(t);
+      const profile = verifiedProfileOf('woken.mail@example.com', { pictureUrl: GOOGLE_PICTURE });
+
+      await takeWakes();
+      await keeper.lockTables([TABLE.SESSIONS], 'READ');
+
+      const running = signInByProvider(mailApp, GOOGLE, profile);
+
+      t.after(() => Promise.allSettled([running]));
+      await waitForSessionInsert(running);
+
+      const whileWaiting = await takeWakes();
+
+      await keeper.release();
+
+      const issued = await running;
+
+      assert.deepEqual([whileWaiting, await takeWakes()], [[], [TABLE.TASKS, TABLE.NOTIFICATIONS]]);
+      assert.deepEqual(await readNotifications(issued.userId), welcomeRowsOf(issued.userId, null, BOTH));
+    });
+
+    test('writes the notice of a merge by the email and of a link to the inbox and to the verified email of the account', async () => {
+      const [mergedId, linkedId] = await mapSeries(['notice.merged@example.com', 'notice.linked@example.com'], (email) => insertUser(testDb, { email, emailVerifiedAt: nowUtc() }));
+      const merged = verifiedProfileOf('notice.merged@example.com');
+      const linked = profileOf();
+
+      await signInByProvider(mailApp, TELEGRAM, merged);
+      await link(linkedId, GOOGLE, linked, mailApp);
+
+      assert.deepEqual(await readNotifications(mergedId), linkedRowsOf(await readLinkedIdentity(TELEGRAM, merged.subject), TELEGRAM, BOTH));
+      assert.deepEqual(await readNotifications(linkedId), linkedRowsOf(await readLinkedIdentity(GOOGLE, linked.subject), GOOGLE, BOTH));
+    });
+
+    test('leaves no notification and wakes nobody when the first sign-in fails after it has written them: the statement of its session is cut, and its transaction rolls back', async (t) => {
+      const keeper = await testDb.openKeeper(t);
+      const reader = await testDb.openKeeper(t);
+      const email = 'cut.mail@example.com';
+      const counted = await countRows();
+
+      await reader.query(DIRTY_READS_SQL);
+      await takeWakes();
+      await keeper.lockTables([TABLE.SESSIONS], 'READ');
+
+      const running = signInByProvider(mailApp, GOOGLE, verifiedProfileOf(email, { pictureUrl: GOOGLE_PICTURE }));
+
+      t.after(() => Promise.allSettled([running]));
+
+      const sessionId = await waitForSessionInsert(running);
+      const [written] = await reader.query(UNCOMMITTED_CHANNELS_SQL, [email]);
+
+      await killSession(testDb, sessionId, { isQueryOnly: true });
+
+      const error = await rejectionOf(running);
+
+      await keeper.release();
+
+      assert.deepEqual(written.map((row) => row.channel), [EMAIL, WEB]);
+      assert.equal(error.errno, QUERY_INTERRUPTED, inspect(error));
+      assert.deepEqual(countAdded(counted, await countRows()), NOTHING_ADDED);
+      assert.deepEqual(await testDb.readRows(USERS_OF_EMAIL_SQL, { email }), []);
+      assert.deepEqual(await takeWakes(), []);
     });
   });
 });

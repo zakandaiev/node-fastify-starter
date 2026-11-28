@@ -663,6 +663,25 @@ describe('afterCommit', { skip: testDb.skip }, () => {
     assert.deepEqual(calls, []);
   });
 
+  test('runs the callbacks marked isFirst ahead of the others, those of a savepoint among them, each lane in its order and after the commit', async () => {
+    const calls = [];
+
+    await transact(async () => {
+      await mark('visible');
+      await afterCommit(async () => calls.push({ name: 'outside service', marks: await readMarks() }));
+      await afterCommit(async () => calls.push({ name: 'first', marks: await readMarks() }), { isFirst: true });
+      await withTransaction(() => afterCommit(() => calls.push({ name: 'nested first' }), { isFirst: true }));
+      await afterCommit(() => calls.push({ name: 'last' }));
+    });
+
+    assert.deepEqual(calls, [
+      { name: 'first', marks: ['visible'] },
+      { name: 'nested first' },
+      { name: 'outside service', marks: ['visible'] },
+      { name: 'last' },
+    ]);
+  });
+
   test('keeps a callback of the outer scope that is registered while a nested call beside it fails', async () => {
     const calls = [];
     const started = Promise.withResolvers();

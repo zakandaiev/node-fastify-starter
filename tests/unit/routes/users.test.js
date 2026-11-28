@@ -101,9 +101,16 @@ const FULL_ACCESS = Object.freeze(['*']);
 
 const LIST_FIELDS = Object.freeze(['id', 'email', 'firstName', 'lastName', 'avatarUrl', 'status', 'createdAt']);
 const MANAGED_FIELDS = Object.freeze(['email', 'firstName', 'lastName']);
-const PROFILE_FIELDS = Object.freeze(['firstName', 'lastName']);
+const PROFILE_FIELDS = Object.freeze(['firstName', 'lastName', 'locale', 'timezone']);
 const NAME_FORMAT = 'person-name';
 const EMAIL_FORMAT = 'email';
+const TIME_ZONE_FORMAT = 'time-zone';
+const LOCALES = Object.freeze(['en', 'uk', null]);
+const UNKNOWN_LOCALE = 'de';
+const UNKNOWN_ZONE = 'Mars/Base';
+const OLD_ZONE_NAME = 'Europe/Kiev';
+const TIME_ZONE_COLUMN_LENGTH = 64;
+const LONG_ZONE = 'a'.repeat(TIME_ZONE_COLUMN_LENGTH + 1);
 const NULLABLE_TEXT = Object.freeze(['string', 'null']);
 const SUCCESS_CODES = Object.freeze(['200', '204']);
 const LIST_ORDER = freezeDeep({ enum: ['newest', 'name'], default: 'newest' });
@@ -360,7 +367,7 @@ describe('routes of users with a service down', () => {
     assert.deepEqual(readFailureLines(sink, responses), REQUESTS.map(() => [REFUSED_CONNECTION]));
   });
 
-  test('with Redis alive and the database down, null, a name of any script with a hyphen or an apostrophe inside, and a name or an email with spaces around it pass the validation of either route of a change: each reaches the database and answers the 500 of its outage', async (t) => {
+  test('with Redis alive and the database down, null, a name of any script with a hyphen or an apostrophe inside, a name or an email with spaces around it, and on one\'s own profile a language and a time zone by its old name pass the validation of either route of a change: each reaches the database and answers the 500 of its outage', async (t) => {
     const sink = createLogSink();
     const fastify = await buildOpenApp(t, { logger: { level: 'error', stream: sink.stream } });
     const manager = issueFor(fastify, MANAGER);
@@ -374,6 +381,8 @@ describe('routes of users with a service down', () => {
       ['PATCH /me of a name with spaces around it', ME_URL, { lastName: PADDED_NAME }, owner],
       ['PATCH /me clearing a name', ME_URL, { lastName: null }, owner],
       ['PATCH /me removing the avatar', ME_URL, { avatar: null }, owner],
+      ['PATCH /me of a language and a time zone by its old name', ME_URL, { locale: 'en', timezone: OLD_ZONE_NAME }, owner],
+      ['PATCH /me clearing the language and the time zone', ME_URL, { locale: null, timezone: null }, owner],
     ];
     const responses = await injectPatches(fastify, entries);
 
@@ -381,7 +390,7 @@ describe('routes of users with a service down', () => {
     assert.deepEqual(readFailureLines(sink, responses), entries.map(() => [REFUSED_CONNECTION]));
   });
 
-  test('with Redis alive and the database down, PATCH /me takes as a form what it takes as JSON: a name with a photo, a photo alone and the text null of the avatar each reach the database and answer the 500 of its outage, and no photo stays in the storage root', async (t) => {
+  test('with Redis alive and the database down, PATCH /me takes as a form what it takes as JSON: a name with a photo, a photo alone, the text null of the avatar, and a language beside the text null of the time zone each reach the database and answer the 500 of its outage, and no photo stays in the storage root', async (t) => {
     const sink = createLogSink();
     const { fastify, root } = await buildUploadApp(buildOpenApp, t, { logger: { level: 'error', stream: sink.stream } });
     const { headers } = issueFor(fastify, NO_SCOPES);
@@ -389,6 +398,7 @@ describe('routes of users with a service down', () => {
       ['a name with a photo', [textPart('firstName', CYRILLIC_NAME), avatarPart(PHOTO)]],
       ['a photo alone', [avatarPart(PHOTO)]],
       ['the text null of the avatar', [textPart('avatar', 'null')]],
+      ['a language beside the text null of the time zone', [textPart('locale', 'uk'), textPart('timezone', 'null')]],
     ];
     const responses = await mapSeries(forms, ([, parts]) => fastify.inject(patchMeForm(headers, parts)));
 
@@ -416,7 +426,7 @@ describe('routes of users: what they refuse before the database', () => {
     assertRefused(responses, NOT_FOUND, entries.map(([name]) => name));
   });
 
-  test('a change that names nothing its route takes is 409 NO_CHANGES while the database is down: the id, the status, the confirmation of the email and an unknown key are dropped, never written, and so are the email and the status on one\'s own profile', async (t) => {
+  test('a change that names nothing its route takes is 409 NO_CHANGES while the database is down: the id, the status, the confirmation of the email, the language, the time zone and an unknown key are dropped, never written, and so are the email and the status on one\'s own profile', async (t) => {
     const fastify = await buildOpenApp(t);
     const manager = issueFor(fastify, MANAGER);
     const owner = issueFor(fastify, NO_SCOPES);
@@ -425,6 +435,7 @@ describe('routes of users: what they refuse before the database', () => {
       ['PATCH /:id of the id', USER_URL, { id: uuidv7() }, manager],
       ['PATCH /:id of the status', USER_URL, { status: USER_STATUS.BLOCKED }, manager],
       ['PATCH /:id of the confirmation of the email', USER_URL, { emailVerifiedAt: userSchema.example.emailVerifiedAt }, manager],
+      ['PATCH /:id of the language and the time zone', USER_URL, pick(userSchema.example, ['locale', 'timezone']), manager],
       ['PATCH /:id of an unknown key', USER_URL, { isAdmin: true }, manager],
       ['PATCH /me of nothing', ME_URL, {}, owner],
       ['PATCH /me of the email', ME_URL, { email: userSchema.example.email }, owner],
@@ -435,7 +446,7 @@ describe('routes of users: what they refuse before the database', () => {
     assertRefused(responses, UNCHANGED, entries.map(([name]) => name));
   });
 
-  test('a name that is not one word of letters is 422 of the format person-name on either route of a change, a value of a wrong type 422 of its type and an email that is no address 422 of the format email, while the database is down', async (t) => {
+  test('a name that is not one word of letters is 422 of the format person-name on either route of a change, a value of a wrong type 422 of its type, an email that is no address 422 of the format email, and on one\'s own profile a language no template is written in 422 of the list and a time zone the engine does not know 422 of the format time-zone, or of maxLength past its column, while the database is down', async (t) => {
     const fastify = await buildOpenApp(t);
     const manager = issueFor(fastify, MANAGER);
     const owner = issueFor(fastify, NO_SCOPES);
@@ -463,6 +474,15 @@ describe('routes of users: what they refuse before the database', () => {
       }],
       ['PATCH /me of a number', ME_URL, owner, {
         column: 'lastName', columnValue: NOT_TEXT, operator: 'type', operatorValue: NULLABLE_TEXT,
+      }],
+      ['PATCH /me of a language no template is written in', ME_URL, owner, {
+        column: 'locale', columnValue: UNKNOWN_LOCALE, operator: 'enum', operatorValue: LOCALES,
+      }],
+      ['PATCH /me of a time zone the engine does not know', ME_URL, owner, {
+        column: 'timezone', columnValue: UNKNOWN_ZONE, operator: 'format', operatorValue: TIME_ZONE_FORMAT,
+      }],
+      ['PATCH /me of a time zone longer than its column', ME_URL, owner, {
+        column: 'timezone', columnValue: LONG_ZONE, operator: 'maxLength', operatorValue: TIME_ZONE_COLUMN_LENGTH,
       }],
     ];
     const responses = await injectPatches(fastify, entries.map(([name, url, token, { column, columnValue }]) => [name, url, { [column]: columnValue }, token]));
@@ -560,7 +580,7 @@ describe('routes of users: what they say', () => {
     );
   });
 
-  test('in dev mode the spec documents the fields a change takes, the names in the format person-name and the avatar as null alone in JSON, and what each answer holds: a row of the list seven fields of a user, a user every field of its schema, a deletion no body', async (t) => {
+  test('in dev mode the spec documents the fields a change takes, the names in the format person-name, the time zone of one\'s own profile in the format time-zone and the avatar as null alone in JSON, and what each answer holds: a row of the list seven fields of a user, a user every field of its schema, a deletion no body', async (t) => {
     const operations = await readDocumentedOperations(t, USERS_URL);
     const bodies = operations
       .filter(([, { requestBody }]) => requestBody !== undefined)
@@ -577,7 +597,7 @@ describe('routes of users: what they say', () => {
       [`PATCH ${DOCUMENTED_USER_URL}`, { type: 'object', properties: pick(userSchema.properties, MANAGED_FIELDS), additionalProperties: false }],
     ]);
     assert.deepEqual(bodies.map(([name, schema]) => [name, readFormats(schema)]), [
-      [`PATCH ${ME_URL}`, [['firstName', NAME_FORMAT], ['lastName', NAME_FORMAT], ['avatar', undefined]]],
+      [`PATCH ${ME_URL}`, [['firstName', NAME_FORMAT], ['lastName', NAME_FORMAT], ['locale', undefined], ['timezone', TIME_ZONE_FORMAT], ['avatar', undefined]]],
       [`PATCH ${DOCUMENTED_USER_URL}`, [['email', EMAIL_FORMAT], ['firstName', NAME_FORMAT], ['lastName', NAME_FORMAT]]],
     ]);
     assert.deepEqual(operations.map(([name, { responses }]) => [name, readSuccess(responses)]), [

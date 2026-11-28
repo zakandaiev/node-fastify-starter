@@ -266,7 +266,7 @@ function runAttempt(context, fn, { isolation }) {
 
       await commit(driver, root);
 
-      return { result, callbacks: root.callbacks.map((callback) => callback.fn) };
+      return { result, callbacks: orderCallbacks(root.callbacks) };
     } catch (error) {
       if (!root.isExpired) {
         await rollback(driver, connection, context.log);
@@ -277,7 +277,17 @@ function runAttempt(context, fn, { isolation }) {
   });
 }
 
-// In the order they were registered, each one awaited. The data is committed by now: a callback that fails
+// Those marked isFirst go ahead of the rest, each lane in the order of registration: core/cache marks its writes,
+// deletes and bumps, and every process reads what the commit has made stale until they land, so they must not wait
+// behind a slow call to an outside service.
+function orderCallbacks(callbacks) {
+  return [
+    ...callbacks.filter((callback) => callback.isFirst),
+    ...callbacks.filter((callback) => !callback.isFirst),
+  ].map((callback) => callback.fn);
+}
+
+// One after another, each one awaited. The data is committed by now: a callback that fails
 // is logged and the rest still run, so the caller does not take a finished transaction for a failed one.
 async function runCallbacks(callbacks, log) {
   await mapSeries(callbacks, async (callback) => {
@@ -373,9 +383,13 @@ export function isInTransaction() {
 // Inside a transaction the function waits for the commit and never runs after a rollback, also the rollback
 // of the savepoint it was registered under. Outside a transaction every statement is committed already,
 // so it runs at once, and its failure is logged the same way.
-export async function afterCommit(fn) {
+export async function afterCommit(fn, { isFirst = false } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('afterCommit(fn) requires a function');
+  }
+
+  if (!isBoolean(isFirst)) {
+    throw new TypeError('afterCommit(fn, { isFirst }) requires isFirst to be a boolean');
   }
 
   const { transaction, log } = getContext();
@@ -388,7 +402,7 @@ export async function afterCommit(fn) {
 
   assertOpen(transaction);
   assertAlive(transaction.root);
-  transaction.root.callbacks.push({ fn, scope: transaction });
+  transaction.root.callbacks.push({ fn, scope: transaction, isFirst });
 
   return true;
 }

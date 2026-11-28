@@ -32,11 +32,23 @@ export const REPOSITORY_MIGRATIONS = Object.freeze([
   '0008_user_identities_email_verified',
   '0009_audit_logs_actor',
   '0010_users_avatar_key',
+  '0011_notifications',
+  '0012_tasks',
 ]);
 export const REPOSITORY_SEEDS = Object.freeze(['0001_groups']);
 
 // The tables those files make, in the order of the files that create them.
-export const REPOSITORY_TABLES = Object.freeze(['users', 'user_identities', 'groups', 'group_scopes', 'user_groups', 'audit_logs', 'sessions']);
+export const REPOSITORY_TABLES = Object.freeze([
+  'users',
+  'user_identities',
+  'groups',
+  'group_scopes',
+  'user_groups',
+  'audit_logs',
+  'sessions',
+  'notifications',
+  'tasks',
+]);
 
 // The words of the migrator that more than one test file compares a message with.
 export const MIGRATION_TEXT = Object.freeze({

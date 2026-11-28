@@ -193,11 +193,16 @@ function isGranted(scopes, code) {
 
 - `GET /api/v1/users/me` gives the profile: `id`, `email`, `emailVerifiedAt`, `firstName`, `lastName`, `locale`,
   `timezone`, `avatarUrl`, `status`, `createdAt`, `updatedAt`.
-- `PATCH /api/v1/users/me` changes `firstName`, `lastName` and the avatar, as JSON or as a form (see Files): a key that
-  is missing keeps its value, `null` clears it, an empty body answers `409 NO_CHANGES`. A name is one word of letters of
-  any script, with a hyphen or an apostrophe inside it, up to 40 characters; another answers `422` on that field with
-  `operator: 'format'` and `operatorValue: 'person-name'`, or with `operator: 'maxLength'` over 100 characters. The
-  email is not changed here.
+- `PATCH /api/v1/users/me` changes `firstName`, `lastName`, `locale`, `timezone` and the avatar, as JSON or as a form
+  (see Files): a key that is missing keeps its value, `null` clears it, an empty body answers `409 NO_CHANGES`. A name is
+  one word of letters of any script, with a hyphen or an apostrophe inside it, up to 40 characters; another answers `422`
+  on that field with `operator: 'format'` and `operatorValue: 'person-name'`, or with `operator: 'maxLength'` over 100
+  characters. The email is not changed here.
+- `locale` and `timezone` shape the notifications only: their language and the time they show. `locale` is `en` or `uk`
+  (another answers `422` with `operator: 'enum'`); `timezone` is the name a browser gives
+  (`Intl.DateTimeFormat().resolvedOptions().timeZone`: `Europe/Kyiv`, `UTC`), kept as sent, up to 64 characters
+  (another answers `422` with `operator: 'format'` and `operatorValue: 'time-zone'`). Without them the notifications
+  come in English and in UTC.
 - `DELETE /api/v1/users/me` deletes the account for good and ends every session. Its `204` clears the session cookies
   and the markers, unless the request came with `Authorization: Bearer`; then go to sign-in. The last active member of
   the admin group gets `409 GROUP_PROTECTED`: another member must stay. Whoever signs in again gets a new, empty account.
@@ -292,8 +297,24 @@ lists of users and of members) is the full address of the file, under `/upload/`
   (`immutable`). Show the `avatarUrl` of the latest answer: a query to bust a cache is never needed.
 - The file is served with `Cross-Origin-Resource-Policy: cross-origin`, so a page of another origin may show it in an
   `<img>`. It needs no cookie or token: whoever has the address gets the file.
-- A sign-in or a link through a provider that has a picture (Google, Telegram) copies it into an empty avatar when it
-  can; it never replaces one.
+- A new account, a merge by email or a link through a provider that has a picture (Google, Telegram) has the worker copy
+  it into an empty avatar a moment later: the answer of that sign-in may still show none. The copy never replaces an
+  avatar, and an avatar the person removed does not come back at the next sign-in.
+
+## Notifications
+
+The inbox of the signed-in user: what the backend tells them on the site (`web`), beside the emails the worker sends.
+
+- `GET /api/v1/notifications` lists them newest first: `id`, `type`, `title`, `body`, `url` (a path of the site, or
+  `null`), `isRead`, `readAt`, `createdAt`, with `limit`, `offset` and the filter `isRead`. The texts come in the
+  language and the time zone of the profile, as they are when the list is read. The count for a badge is
+  `pagination.total` of `?isRead=false&limit=1`.
+- `PUT /api/v1/notifications/:id/read` marks one read, `PUT /api/v1/notifications/read` all of them; both answer `204`,
+  also for what is read already. An id that is not one of the user's notifications answers `404`.
+- The inbox gets a welcome after the first sign-in, and a notice with the provider, the time and the address after a
+  sign-in method joins the account (a merge by email or a link). Its link leads to the page of sessions,
+  `/settings/sessions` (`config.notification.links`), where a stranger's session can be ended.
+- An email goes a moment after the event, to a confirmed email only; the web notice is there at once.
 
 ## Development
 
@@ -302,6 +323,9 @@ lists of users and of members) is the full address of the file, under `/upload/`
   also gives `data.accessToken`, for the Authorize button of Swagger (`/docs`) and for curl
   (`Authorization: Bearer <token>`). It answers only requests that come from this machine; to anything else it is a
   missing route.
+- **Notification preview.** With `APP_MODE=dev`, `GET /api/v1/dev/notifications/<type>?locale=uk` gives what each
+  channel of a type renders from a sample, and `GET /api/v1/dev/notifications/<type>/email?locale=uk` shows its email
+  as a mail client does.
 - **Dev proxy.** A dev server that proxies `/api` must pass on the address of the browser and keep its `Host`, or every
   device that reaches the dev server would count as this machine. `avatarUrl` is built on `APP_PROTOCOL` and `APP_HOST`:
   when they name the dev server, it proxies `/upload` as well.

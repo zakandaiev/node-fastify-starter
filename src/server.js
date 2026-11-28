@@ -3,6 +3,7 @@ import { initEnv } from '#config/env.js';
 import { createConfig } from '#config/index.js';
 import { runInContext } from '#core/context/index.js';
 import { assertMigrated } from '#core/db/migrator.js';
+import { listEnabledChannels } from '#core/notification/channels/index.js';
 import { handleFatalErrors } from '#core/process/index.js';
 import { buildApp } from './app.js';
 
@@ -51,7 +52,11 @@ try {
   await fastify.listen({ ...config.app.listen, ...args });
 
   const { name, version, mode } = config.app;
-  fastify.log.info({ app: { name, version, mode }, database: { version: databaseVersion } }, 'Server started');
+  fastify.log.info({
+    app: { name, version, mode },
+    database: { version: databaseVersion },
+    notification: { channels: listEnabledChannels(config) },
+  }, 'Server started');
 
   SHUTDOWN_SIGNALS.forEach((signal) => {
     process.on(signal, () => shutdown(signal));

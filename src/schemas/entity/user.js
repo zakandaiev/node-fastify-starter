@@ -1,4 +1,5 @@
 import { FILTER_OPERATOR, FILTER_TYPE } from '#enums/filter-type.js';
+import { LOCALE } from '#enums/locale.js';
 import { UNIQUE_INDEX } from '#enums/unique-index.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import {
@@ -7,7 +8,7 @@ import {
   enumOf,
   nullable,
   personName,
-  text,
+  timeZone,
   url,
   uuid,
 } from '#schemas/common/field.js';
@@ -22,8 +23,8 @@ export const properties = freezeDeep({
   emailVerifiedAt: nullable(dateTimeUtc('When the email was confirmed')),
   firstName: nullable(personName(`First name: ${NAME_RULE}`, { maxLength: 100 })),
   lastName: nullable(personName(`Last name: ${NAME_RULE}`, { maxLength: 100 })),
-  locale: nullable(text('Language as a BCP 47 tag; null until the user chooses one', { maxLength: 35 })),
-  timezone: nullable(text('IANA time zone; null until the user chooses one', { maxLength: 64 })),
+  locale: nullable(enumOf(Object.values(LOCALE), 'Language, one the notifications are written in; null until the user chooses one')),
+  timezone: nullable(timeZone('IANA time zone of the moments the notifications name, such as Europe/Kyiv, kept as it was sent; null until the user chooses one')),
   avatarUrl: nullable(url('Address of the avatar, which never changes its content: a new avatar comes at a new address; null without one')),
   status: enumOf(Object.values(USER_STATUS), 'Status'),
   createdAt: dateTimeUtc('Created at'),

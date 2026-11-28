@@ -73,6 +73,15 @@ describe('server', { skip: testDb.skip }, () => {
     assert.ok(lines.some((line) => line.msg === `Server listening at http://127.0.0.1:${port}`));
     assert.deepEqual(started.app, { name: packageData.name, version: packageData.version, mode: 'prod' });
     assert.match(started.database.version, /^\d+\.\d+\.\d+-MariaDB/);
+    assert.deepEqual(started.notification, { channels: ['web'] });
+  });
+
+  test('names the channel of email among those of notifications once SMTP has its settings', async (t) => {
+    const { server } = await startServer(t, { APP_SMTP_HOST: '127.0.0.1', APP_SMTP_PORT: '2525', APP_SMTP_FROM: 'noreply@app.test' });
+
+    const started = parseLogLines(await waitForOutput(server, STARTED)).find((line) => STARTED.test(line.msg));
+
+    assert.deepEqual(started.notification, { channels: ['web', 'email'] });
   });
 
   test('connects to Redis once it starts and says so, and where the cache lives', { skip: redisSkip }, async (t) => {

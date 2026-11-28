@@ -5,6 +5,9 @@ import { GROUP_SLUG } from '#enums/group.js';
 import { HEADER } from '#enums/header.js';
 import { IDENTITY_LINK_REASON } from '#enums/identity-link-reason.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { USER_STATUS } from '#enums/user-status.js';
@@ -68,8 +71,10 @@ const IDENTITY_COLUMNS = 'user_id, provider, provider_user_id, email';
 const IDENTITIES_OF_USER_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE user_id = :userId ORDER BY created_at, id`;
 const IDENTITIES_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE provider = :provider AND provider_user_id = :subject`;
 const INSERT_IDENTITY_SQL = 'INSERT INTO user_identities (user_id, provider, provider_user_id) VALUES (:userId, :provider, :subject)';
+const LINKED_IDENTITY_SQL = 'SELECT id, last_login_at FROM user_identities WHERE provider = :provider AND provider_user_id = :subject';
 const SESSIONS_SQL = 'SELECT id, user_agent, ip, is_dev FROM sessions WHERE user_id = :userId ORDER BY id';
 const AUDIT_SQL = 'SELECT actor_id, action, entity_type, entity_id, meta FROM audit_logs WHERE entity_id = :userId ORDER BY created_at, id';
+const NOTIFICATIONS_SQL = 'SELECT channel, type, payload, dedup_key, status FROM notifications WHERE user_id = :userId ORDER BY channel, id';
 const MEMBERSHIPS_SQL = 'SELECT g.slug FROM user_groups ug JOIN groups g ON g.id = ug.group_id WHERE ug.user_id = :userId';
 const SLUG_SQL = 'SELECT id FROM groups WHERE slug = :slug';
 const COUNT_SQL = `
@@ -78,7 +83,8 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM user_identities) AS identities,
     (SELECT COUNT(*) FROM user_groups) AS memberships,
     (SELECT COUNT(*) FROM audit_logs) AS audits,
-    (SELECT COUNT(*) FROM sessions) AS sessions
+    (SELECT COUNT(*) FROM sessions) AS sessions,
+    (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 
 // The providers of the repository, without credentials here: the mock is a third record beside them.
@@ -158,6 +164,36 @@ function readMemberships(userId) {
   return readRows(MEMBERSHIPS_SQL, { userId });
 }
 
+function readNotifications(userId) {
+  return readRows(NOTIFICATIONS_SQL, { userId });
+}
+
+// No settings of SMTP here: a notification of the flows is a row of the inbox alone, written sent.
+function inboxRowOf(type, { payload, dedupKey }) {
+  return {
+    channel: NOTIFICATION_CHANNEL.WEB,
+    type,
+    payload,
+    dedup_key: `${dedupKey}:${NOTIFICATION_CHANNEL.WEB}`,
+    status: OUTBOX_STATUS.SENT,
+  };
+}
+
+function welcomeRowOf(userId, firstName) {
+  return inboxRowOf(NOTIFICATION_TYPE.USER_WELCOME, { payload: { firstName }, dedupKey: `welcome:${userId}` });
+}
+
+// The address the route takes the request from, and the moment of the link that the identity keeps until its next
+// sign-in.
+async function linkedRowOf(mock, subject) {
+  const [identity] = await readRows(LINKED_IDENTITY_SQL, { provider: PROVIDER_ID, subject });
+
+  return inboxRowOf(NOTIFICATION_TYPE.USER_IDENTITY_LINKED, {
+    payload: { providerName: mock.record.name, ip: LOOPBACK, linkedAt: identity.last_login_at.toISOString() },
+    dedupKey: `identity-linked:${identity.id}`,
+  });
+}
+
 async function countRows() {
   const [counts] = await readRows(COUNT_SQL);
 
@@ -229,7 +265,7 @@ function linkThrough(fastify, mock, session, { claims, callbackSession = session
 }
 
 describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testDb.skip }, () => {
-  test('a full sign-in: the callback makes the user of the first word of a name and the verified email, its identity and a session, sets the cookies of the session, clears those of the flow, ends on the target, and the cookies sign the browser in', async (t) => {
+  test('a full sign-in: the callback makes the user of the first word of a name and the verified email, its identity, a session and its welcome in the inbox, sets the cookies of the session, clears those of the flow, ends on the target, and the cookies sign the browser in', async (t) => {
     const { fastify, mock } = await openApp(t);
     const subject = uuidv7();
     const walk = await signInThroughProvider(fastify, mock, {
@@ -271,6 +307,7 @@ describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testD
       ip: LOOPBACK,
       is_dev: false,
     }]);
+    assert.deepEqual(await readNotifications(userId), [welcomeRowOf(userId, 'Anna')]);
     assert.deepEqual(me.json(), successBody(me, { id: userId, scopes: [] }));
     assert.equal(mock.requests.length, 1);
   });
@@ -321,7 +358,7 @@ describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testD
     });
   });
 
-  test('merges by an email both sides have verified: the identity joins that account, with a record of the audit, and the session is of that account', async (t) => {
+  test('merges by an email both sides have verified: the identity joins that account, with a record of the audit and a notice of the link in the inbox, and the session is of that account', async (t) => {
     const { fastify, mock } = await openApp(t);
     const owner = await insertUser({ email: 'merged.route@example.com', isVerified: true });
     const subject = uuidv7();
@@ -333,9 +370,10 @@ describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testD
     assert.equal(readSignedIn(walk.callback).userId, owner);
     assert.deepEqual((await readIdentitiesOf(owner)).map((identity) => identity.provider_user_id), [subject]);
     assert.deepEqual(await readAudits(owner), [linkRecordOf(owner, IDENTITY_LINK_REASON.EMAIL)]);
+    assert.deepEqual(await readNotifications(owner), [await linkedRowOf(mock, subject)]);
   });
 
-  test('a second sign-in of the identity is of the same user, and fills only the fields that are empty', async (t) => {
+  test('a second sign-in of the identity is of the same user, fills only the fields that are empty and welcomes nobody again', async (t) => {
     const { fastify, mock } = await openApp(t);
     const subject = uuidv7();
     const first = await signInThroughProvider(fastify, mock, { claims: { sub: subject, given_name: 'Anna' } });
@@ -348,6 +386,7 @@ describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testD
     assert.deepEqual(pick(await readUser(userId), ['first_name', 'last_name']), { first_name: 'Anna', last_name: 'Kovalenko' });
     assert.equal((await readSessions(userId)).length, 2);
     assert.equal((await readIdentitiesOf(userId)).length, 1);
+    assert.deepEqual(await readNotifications(userId), [welcomeRowOf(userId, 'Anna')]);
   });
 
   test('a verified email of APP_ADMIN_EMAILS joins the group admin with a record of the audit that names the group by its slug and its id, and its token carries full access', async (t) => {
@@ -423,7 +462,7 @@ describe('a failure of the token endpoint over HTTP', { skip: testRedis.skip || 
 });
 
 describe('a link of a provider over HTTP', { skip: testRedis.skip || testDb.skip }, () => {
-  test('links an account at the provider to the user who is signed in and ends on the target with linked=<id>: a record of the audit, no new session, the cookies of the session left as they are', async (t) => {
+  test('links an account at the provider to the user who is signed in and ends on the target with linked=<id>: a record of the audit, a notice of the link in the inbox, no new session, the cookies of the session left as they are', async (t) => {
     const { fastify, mock } = await openApp(t);
     const session = await signIn(fastify);
     const subject = uuidv7();
@@ -436,11 +475,12 @@ describe('a link of a provider over HTTP', { skip: testRedis.skip || testDb.skip
     assert.deepEqual(readCookieValues(walk.callback), clearedFlowOnly());
     assert.deepEqual((await readIdentitiesOf(session.userId)).map((identity) => identity.provider_user_id), [subject]);
     assert.deepEqual(await readAudits(session.userId), [linkRecordOf(session.userId, IDENTITY_LINK_REASON.LINK)]);
+    assert.deepEqual(await readNotifications(session.userId), [await linkedRowOf(mock, subject)]);
     assert.deepEqual((await readSessions(session.userId)).map(({ id }) => id), [session.sid]);
     assert.equal((await readUser(session.userId)).first_name, 'Anna');
   });
 
-  test('an identity the user has already linked is linked again without a second row or record', async (t) => {
+  test('an identity the user has already linked is linked again without a second row, record or notice', async (t) => {
     const { fastify, mock } = await openApp(t);
     const session = await signIn(fastify);
     const subject = uuidv7();
@@ -452,6 +492,7 @@ describe('a link of a provider over HTTP', { skip: testRedis.skip || testDb.skip
     assert.deepEqual(walks.map(({ callback }) => describeRedirect(callback)), walks.map(() => redirectTo(`${APP_URL}/settings?linked=${PROVIDER_ID}`)));
     assert.equal((await readIdentitiesOf(session.userId)).length, 1);
     assert.equal((await readAudits(session.userId)).length, 1);
+    assert.equal((await readNotifications(session.userId)).length, 1);
   });
 
   test('an identity linked to another user is refused with IDENTITY_TAKEN on the target, and stays where it is', async (t) => {

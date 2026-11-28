@@ -33,6 +33,9 @@ const UTC_ZONES = Object.freeze(['Z', '+00:00']);
 export const ISO_DATE_TIME_MAX_LENGTH = 35;
 export const ISO_DATE_LENGTH = 10;
 
+export const TIME_ZONE_MAX_LENGTH = 64;
+const TIME_ZONE_LOCALE = 'en-US';
+
 const DATE_ONLY_REGEXP = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_TIME_REGEXP = /^(?<wallClock>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(?<fraction>\d{1,9}))?(?:Z|(?<sign>[+-])(?<offsetHours>[01]\d|2[0-3]):(?<offsetMinutes>[0-5]\d))$/;
 
@@ -145,6 +148,20 @@ export function isUtcDateTime(value) {
 
 export function isIsoDate(value) {
   return isString(value) && DATE_ONLY_REGEXP.test(value) && toDate(value) !== null;
+}
+
+function readTimeZoneFormat(timeZone) {
+  try {
+    return new Intl.DateTimeFormat(TIME_ZONE_LOCALE, { timeZone });
+  } catch {
+    return null;
+  }
+}
+
+// The engine takes Europe/Kyiv and its old name Europe/Kiev, and UTC, which Intl.supportedValuesOf() does not list.
+// resolvedOptions() would give back the name its own data spells, Kiev for Kyiv: the value is never read from it.
+export function isTimeZone(value) {
+  return isString(value) && value.length <= TIME_ZONE_MAX_LENGTH && readTimeZoneFormat(value) !== null;
 }
 
 export function parseStrictUtc(value) {

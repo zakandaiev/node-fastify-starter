@@ -47,7 +47,9 @@
 
 - `async alert(options)`
 - `assertAlertConfig(alertConfig)`
+- `async closeRedisAfterAlerts({ redis, cacheRedis } = {})`
 - `isAlertReported(result)`
+- `logAlertChannels(alertConfig, log)`
 - `async settleAlerts(redis)`
 
 ## #core/alert/message.js
@@ -127,7 +129,8 @@
 
 ## #core/auth/picture.js
 
-- `async copyProviderPicture({ userId, provider, pictureUrl } = {})`
+- `async copyProviderPicture({ userId, provider, pictureUrl, task } = {})`
+- `async runPictureTask(payload, row)`
 
 ## #core/auth/read.js
 
@@ -206,6 +209,7 @@
 - `async deleteCache(keys)`
 - `async invalidateCacheTables(tables)`
 - `async readCache(key)`
+- `retryPendingCacheBumps(redis = getContext().cacheRedis)`
 - `watchCacheOutage(redis, { after, log, onOutage, onRecovery } = {})`
 - `async wrapCache(key, fn, { ttl, tables } = {})`
 - `async writeCache(key, value, { ttl } = {})`
@@ -352,7 +356,7 @@
 
 ## #core/db/transaction.js
 
-- `async afterCommit(fn)`
+- `async afterCommit(fn, { isFirst = false } = {})`
 - `findTransaction(context, driver)`
 - `isInTransaction()`
 - `retryOnLockConflict(run, message)`
@@ -387,6 +391,11 @@
 - `createSchemaErrorFormatter(maxErrors)`
 - `formatValidation(error, request, { maxErrors, maxValueLength, maxListLength, isDev = false })`
 - `normalizeValidation(validation, { maxErrors, maxValueLength, maxListLength })`
+
+## #core/health/server.js
+
+- `LIVE_PATH`
+- `async startHealthServer(options)`
 
 ## #core/http/external.js
 
@@ -433,6 +442,98 @@
 - `createLogger({ level, isPretty = false, stream } = {})`
 - `serializeError(error)`
 
+## #core/notification/channels/email.js
+
+- `EMAIL_FAILURE_REASON`
+- `classifyEmailError(error)`
+- `createEmailTransportOptions(settings, config)`
+- `emailChannel`
+
+## #core/notification/channels/failure.js
+
+- `CHANNEL_FAILURE`
+
+## #core/notification/channels/index.js
+
+- `NOTIFICATION_CHANNELS`
+- `findNotificationChannel(name)`
+- `listEnabledChannels(config)`
+- `listSendingChannels(config)`
+
+## #core/notification/channels/web.js
+
+- `webChannel`
+
+## #core/notification/drain.js
+
+- `NOTIFICATION_CANCEL_REASON`
+- `createNotificationDrain()`
+
+## #core/notification/email.js
+
+- `EMAIL_BLOCK`
+- `composeEmail(title, blocks, { locale } = {})`
+- `renderEmailButton(label, url)`
+- `renderEmailFacts(rows)`
+- `renderEmailParagraph(text)`
+- `toSiteUrl(path)`
+- `wrapEmailHtml(title, bodyHtml, { locale } = {})`
+- `wrapEmailText(title, bodyText, { locale } = {})`
+
+## #core/notification/index.js
+
+- `async notify({ to, type, payload = {}, channels, dedupKey = null } = {})`
+
+## #core/notification/locale.js
+
+- `formatDateTime(value, { locale, timeZone } = {})`
+- `resolveLocale(...candidates)`
+- `resolveTimeZone(value)`
+
+## #core/notification/render.js
+
+- `renderNotification({ type, channel, payload = {}, locale = null, timeZone = null } = {})`
+
+## #core/notification/templates/index.js
+
+- `NOTIFICATION_TEMPLATES`
+- `findNotificationTemplate(type)`
+
+## #core/notification/templates/user-identity-linked.js
+
+- `default`
+
+## #core/notification/templates/user-welcome.js
+
+- `default`
+
+## #core/outbox/drain.js
+
+- `OUTBOX_OUTCOME`
+- `createOutboxDrain(queue, { readFilter, processRow } = {})`
+- `readLastRowLeaseMs(leaseMs)`
+
+## #core/outbox/index.js
+
+- `OUTBOX_DEDUP_KEY_MAX_LENGTH`
+- `WAKE_CHANNEL`
+- `async alertFailedRow(queue, row, error, cause = readErrorCause(error))`
+- `async checkStuckOutbox(queue)`
+- `async claimRows(queue, { filter, limit } = {})`
+- `async completeRow(queue, row, { status, error = null } = {})`
+- `async findStuckRow(queue)`
+- `async insertOutboxRow(queue, { id = uuidv7(), userId = null, type, channel, payload, dedupKey = null, isDone = false } = {})`
+- `readBackoffDelay(attempts)`
+- `async recoverRows(queue, { filter, limit } = {})`
+- `async releaseRows(queue, { ids, token } = {})`
+- `async retryRow(queue, row, { error = null, delayMs } = {})`
+- `async wakeWorkers(queue)`
+
+## #core/outbox/queue.js
+
+- `OUTBOX_QUEUE`
+- `assertOutboxQueue(queue, signature)`
+
 ## #core/process/index.js
 
 - `handleFatalErrors({ context, shutdown, timeout } = {})`
@@ -456,6 +557,7 @@
 
 - `REDIS_FAILURE`
 - `createRedis(config, options)`
+- `createRedisClients(config, { log } = {})`
 - `async publish(channel, message, { redis = findContext()?.redis ?? null } = {})`
 - `async runRedisSafely(action, message, { redis = findContext()?.redis ?? null } = {})`
 
@@ -530,6 +632,17 @@
 
 - `createLocalStorage({ root, publicPath, baseUrl } = {})`
 
+## #core/task/drain.js
+
+- `TASK_HANDLERS`
+- `createTaskDrain()`
+
+## #core/task/index.js
+
+- `async cancelUserTasks({ userId, type, reason } = {})`
+- `async enqueueTask({ type, userId = null, payload = {}, dedupKey = null } = {})`
+- `async isTaskClaimed(task)`
+
 ## #core/upload/index.js
 
 - `UPLOAD_STATE`
@@ -544,6 +657,11 @@
 - `FILE_OPTIONS`
 - `assertUploadConfig(uploadConfig)`
 - `readFileOptions(files, uploadConfig)`
+
+## #core/worker/index.js
+
+- `assertWorkerConfig(config)`
+- `startWorker(context)`
 
 ## #utils/array.js
 
@@ -578,6 +696,7 @@
 
 - `ISO_DATE_LENGTH`
 - `ISO_DATE_TIME_MAX_LENGTH`
+- `TIME_ZONE_MAX_LENGTH`
 - `addToDate(value, duration)`
 - `assertDurations(section, keys, name)`
 - `convertMsToString(milliseconds)`
@@ -595,6 +714,7 @@
 - `isIsoDate(value)`
 - `isPast(value, now = nowUtc())`
 - `isPositiveDuration(value)`
+- `isTimeZone(value)`
 - `isUtcDateTime(value)`
 - `nowUtc()`
 - `parseStrictUtc(value)`
@@ -682,6 +802,7 @@
 - `randomInt(min, max)`
 - `randomString(length = STRING_LENGTH, alphabet = ALPHABET.ALPHANUMERIC)`
 - `randomToken(byteLength = TOKEN_BYTES)`
+- `spread(value, ratio)`
 
 ## #utils/schema.js
 

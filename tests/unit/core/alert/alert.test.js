@@ -1,7 +1,9 @@
 import {
   alert,
   assertAlertConfig,
+  closeRedisAfterAlerts,
   isAlertReported,
+  logAlertChannels,
   settleAlerts,
 } from '#core/alert/index.js';
 import { createContext, runInContext } from '#core/context/index.js';
@@ -548,6 +550,69 @@ describe('settleAlerts', () => {
     await send(failureOf('payments'));
 
     assert.deepEqual(await Promise.all([settleAlerts(redis), settleAlerts({})]), [true, true]);
+  });
+});
+
+describe('closeRedisAfterAlerts', () => {
+  test('closes both clients once the deliveries whose state lives in the main one have settled', async (t) => {
+    const { redis, send } = await openAlert(t, { respond: () => ({ isHanging: true }) });
+    const config = createTestConfig({ env: REDIS_DOWN_ENV });
+    const cacheRedis = openRedis(t, config, createLogger(config.logger));
+    const { delivery } = await send({ ...failureOf('payments'), isDetached: true });
+    const closing = closeRedisAfterAlerts({ redis, cacheRedis });
+    const beforeItSettles = await Promise.race([closing, null]);
+
+    assert.equal(beforeItSettles, null);
+    assert.equal(await closing, true);
+    assert.deepEqual(await Promise.race([delivery, null]), resultOf({ webhook: { isDelivered: false, reason: 'unreachable' } }));
+    assert.deepEqual([redis.connect(), cacheRedis.connect()], [false, false]);
+  });
+
+  test('closes one client once when the cache lives in the main Redis', async (t) => {
+    const { redis } = await openAlert(t);
+
+    assert.equal(await closeRedisAfterAlerts({ redis, cacheRedis: redis }), true);
+    assert.equal(await redis.close(), false);
+  });
+
+  test('requires both clients', async (t) => {
+    const { redis } = await openAlert(t);
+
+    await Promise.all([undefined, {}, { redis }, { cacheRedis: redis }].map((clients) => assert.rejects(
+      closeRedisAfterAlerts(clients),
+      /closeRedisAfterAlerts\(\{ redis, cacheRedis \}\) requires both clients of createRedisClients\(\)/,
+    )));
+  });
+});
+
+describe('logAlertChannels', () => {
+  function openLog() {
+    const sink = createLogSink();
+
+    return { sink, log: createLogger({ level: 'info', stream: sink.stream }) };
+  }
+
+  test('names the enabled channels in one info line, without their settings, and returns their names', async (t) => {
+    const receiver = await createAlertReceiver(t);
+    const { sink, log } = openLog();
+    const config = createTestConfig({ env: { ...receiver.env.telegram, ...receiver.env.webhook } });
+    const names = logAlertChannels(config.alert, log);
+
+    assert.deepEqual(names, [ALERT_CHANNEL.TELEGRAM, ALERT_CHANNEL.WEBHOOK]);
+    assert.deepEqual(sink.lines.map((line) => [line.level, line.msg, line.alert]), [
+      [LOG_LEVEL.INFO, 'Alerts go to their channels', { channels: names }],
+    ]);
+    assert.equal(JSON.stringify(sink.lines).includes(TELEGRAM_TEST_ENV.APP_ALERT_TELEGRAM_BOT_TOKEN), false);
+    assert.equal(JSON.stringify(sink.lines).includes(receiver.paths.webhook), false);
+  });
+
+  test('says in one info line that alerts are off when no channel has its settings', () => {
+    const { sink, log } = openLog();
+
+    assert.deepEqual(logAlertChannels(createTestConfig().alert, log), []);
+    assert.deepEqual(sink.lines.map((line) => [line.level, line.msg, line.alert]), [
+      [LOG_LEVEL.INFO, 'Alerts are off: no channel has its settings (APP_ALERT_*)', { channels: [] }],
+    ]);
   });
 });
 

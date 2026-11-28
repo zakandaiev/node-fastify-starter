@@ -2,12 +2,13 @@ import { readStructure } from '#core/db/structure.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { properties as groupProperties, unique as groupUnique } from '#schemas/entity/group.js';
+import { properties as notificationProperties } from '#schemas/entity/notification.js';
 import { properties as sessionProperties } from '#schemas/entity/session.js';
 import { properties as userProperties, unique as userUnique } from '#schemas/entity/user.js';
 import { camelToSnakeKey, snakeToCamelKey } from '#utils/case.js';
 import { UUID_REGEXP } from '#utils/id.js';
 import { compact, omit, pick } from '#utils/object.js';
-import { isNonEmptyString } from '#utils/type.js';
+import { isArray, isNonEmptyString } from '#utils/type.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 
@@ -31,6 +32,23 @@ const USER_UNTOLD_COLUMNS = Object.freeze(['avatar_key']);
 
 // The rows of group_scopes, gathered by the repository: no column of groups holds them.
 const GROUP_COMPUTED_FIELDS = Object.freeze(['scopes']);
+
+// The message is rendered from the payload at each read, and the flag tells read_at: no column holds them. The other
+// columns are the outbox and the delivery, which only the worker reads.
+const NOTIFICATION_COMPUTED_FIELDS = Object.freeze(['title', 'body', 'url', 'isRead']);
+const NOTIFICATION_UNTOLD_COLUMNS = Object.freeze([
+  'user_id',
+  'channel',
+  'payload',
+  'dedup_key',
+  'status',
+  'attempts',
+  'next_attempt_at',
+  'claim_token',
+  'sent_at',
+  'last_error',
+  'updated_at',
+]);
 
 // What a type of a column says of its property, in the words of JSON Schema.
 const TYPES = Object.freeze({
@@ -81,13 +99,28 @@ function describeColumn(cells, check) {
   return compact({ ...described, type, maxLength });
 }
 
+// A list the code owns, such as the languages of the notifications, has no check in the table: the schema names it, and
+// each of its values has to fit the column.
+function describeCodeList(property, cells) {
+  const { maxLength, ...described } = describeColumn(cells);
+
+  property.enum
+    .filter((value) => value !== null)
+    .forEach((value) => assert.ok(value.length <= maxLength, `${value} does not fit ${cells.type}`));
+
+  return described;
+}
+
 // The schema may say more than the column, such as the format of an email, never less or something else.
 function assertDescribes(properties, table) {
   assert.deepEqual(Object.keys(properties), table.columnOrder.map((column) => snakeToCamelKey(column)));
 
   table.columnOrder.forEach((column) => {
     const property = properties[snakeToCamelKey(column)];
-    const expected = describeColumn(table.columns[column], table.checks[column]);
+    const check = table.checks[column];
+    const expected = check === undefined && isArray(property.enum)
+      ? describeCodeList(property, table.columns[column])
+      : describeColumn(table.columns[column], check);
 
     assert.deepEqual(pick(property, Object.keys(expected)), expected, column);
     assert.ok(isNonEmptyString(property.description), `${column} has no description`);
@@ -117,7 +150,7 @@ describe('the entity schemas', { skip: testDb.skip }, () => {
     ({ tables } = await testDb.run(() => readStructure(testDb.name)));
   });
 
-  test('describe a user as the table users holds one: a property for every column, in its order, with its type, its NULL, its length and the values its check allows, but for the key of the avatar, told as the URL made of it', () => {
+  test('describe a user as the table users holds one: a property for every column, in its order, with its type, its NULL, its length and the values its check allows, the languages of the code each within the length of its column, but for the key of the avatar, told as the URL made of it', () => {
     const { users } = tables;
     const described = omit(userProperties, USER_COMPUTED_FIELDS);
     const columnOrder = users.columnOrder.filter((column) => !USER_UNTOLD_COLUMNS.includes(column));
@@ -147,6 +180,15 @@ describe('the entity schemas', { skip: testDb.skip }, () => {
 
     assert.deepEqual([...columnOrder, ...SESSION_UNTOLD_COLUMNS].toSorted(), sessions.columnOrder.toSorted());
     assertDescribes(described, { ...sessions, columnOrder });
+  });
+
+  test('describe a notification by the columns of the table notifications the API tells of: its id, its type, each type of the code within the length of its column, and its moments; the message and the flag of read_at are rendered, and the columns of the outbox are none of its fields', () => {
+    const { notifications } = tables;
+    const described = omit(notificationProperties, NOTIFICATION_COMPUTED_FIELDS);
+    const columnOrder = Object.keys(described).map((key) => camelToSnakeKey(key));
+
+    assert.deepEqual([...columnOrder, ...NOTIFICATION_UNTOLD_COLUMNS].toSorted(), notifications.columnOrder.toSorted());
+    assertDescribes(described, { ...notifications, columnOrder });
   });
 
   test('name in unique the unique indexes of their tables, each on the column of the field a duplicate is reported on', () => {

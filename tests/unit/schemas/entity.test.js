@@ -1,6 +1,7 @@
 import { PAGINATION } from '#config/pagination.js';
 import { createSchema } from '#core/schema/create-schema.js';
 import { FILTER_TYPE } from '#enums/filter-type.js';
+import { LOCALE } from '#enums/locale.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { SCOPE_ALL, SCOPE_CATALOG } from '#enums/scope.js';
 import { USER_STATUS } from '#enums/user-status.js';
@@ -9,6 +10,7 @@ import { isDeepFrozen } from '#root/tests/helper/object.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as groupSchema from '#schemas/entity/group.js';
 import * as userSchema from '#schemas/entity/user.js';
+import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { pick } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
 import { isNonEmptyString } from '#utils/type.js';
@@ -97,6 +99,19 @@ const NOT_PERSON_NAMES = Object.freeze([
   FAR_IDEOGRAPH.repeat(PERSON_NAME_MAX_LENGTH + 1),
 ]);
 
+// The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
+const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
+
+// Each a change of a user with what the schema refuses in it.
+const WRONG_PREFERENCES = Object.freeze([
+  [{ locale: 'de' }, [['locale', 'enum']]],
+  [{ locale: 'EN' }, [['locale', 'enum']]],
+  [{ locale: 'uk-UA' }, [['locale', 'enum']]],
+  [{ timezone: 'Mars/Base' }, [['timezone', 'format']]],
+  [{ timezone: 'Europe/Kyiv ' }, [['timezone', 'format']]],
+  [{ timezone: 'europe//kyiv' }, [['timezone', 'format']]],
+]);
+
 const ENTITIES = Object.freeze({ user: userSchema, group: groupSchema });
 
 const EXPORTS = Object.freeze(['example', 'filters', 'properties', 'sort', 'unique']);
@@ -179,12 +194,32 @@ describe('entity schemas', () => {
     const [upperCase, unknown, tooLong] = await validate(t, userSchema.properties, [
       { ...USER, status: 'ACTIVE' },
       { ...USER, status: 'deleted' },
-      { ...USER, firstName: 'a'.repeat(101), locale: 'a'.repeat(36) },
+      { ...USER, firstName: 'a'.repeat(101), timezone: 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1) },
     ]);
 
     assert.deepEqual(readFailures(upperCase), [['status', 'enum']]);
     assert.deepEqual(readFailures(unknown), [['status', 'enum']]);
-    assert.deepEqual(readFailures(tooLong), [['firstName', 'maxLength'], ['locale', 'maxLength']]);
+    assert.deepEqual(readFailures(tooLong), [['firstName', 'maxLength'], ['timezone', 'maxLength']]);
+  });
+
+  test('describe the language of a user as one of LOCALE or null, and the time zone as nullable text in the time-zone format, as long as its column', () => {
+    const { locale, timezone } = userSchema.properties;
+
+    assert.deepEqual([locale.type, locale.enum], [['string', 'null'], [...Object.values(LOCALE), null]]);
+    assert.deepEqual([timezone.type, timezone.format, timezone.maxLength], [['string', 'null'], SCHEMA_FORMAT.TIME_ZONE, TIME_ZONE_MAX_LENGTH]);
+  });
+
+  test('take as a language each value of LOCALE and as a time zone one the engine knows, its old name and UTC among them, each as it came', async (t) => {
+    const users = Object.values(LOCALE).flatMap((locale) => TIME_ZONES.map((timezone) => ({ ...USER, locale, timezone })));
+    const responses = await validate(t, userSchema.properties, users);
+
+    assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), users.map((user) => [200, user]));
+  });
+
+  test('refuse a language no template is written in, one in capitals and one with a region by the list, and a time zone the engine does not know by the format', async (t) => {
+    const responses = await validate(t, userSchema.properties, WRONG_PREFERENCES.map(([fields]) => ({ ...USER, ...fields })));
+
+    assert.deepEqual(responses.map((response) => readFailures(response)), WRONG_PREFERENCES.map(([, failures]) => failures));
   });
 
   test('describe the avatar of a user as an absolute URL of its file, as long as a URL may be, or null: a path or a key alone is none', async (t) => {

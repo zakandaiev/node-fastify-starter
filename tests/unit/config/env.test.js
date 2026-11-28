@@ -23,6 +23,14 @@ const BOT_TOKEN_KEY = 'APP_ALERT_TELEGRAM_BOT_TOKEN';
 const CHAT_ID_KEY = 'APP_ALERT_TELEGRAM_CHAT_ID';
 const ALERT_URL_KEYS = ['APP_ALERT_WEBHOOK_URL', 'APP_ALERT_SLACK_URL', 'APP_ALERT_DISCORD_URL'];
 
+// Never sent anywhere: an env test only reads them.
+const SMTP_ENV = Object.freeze({
+  APP_SMTP_HOST: 'smtp.example.com',
+  APP_SMTP_PORT: '587',
+  APP_SMTP_FROM: 'info@example.com',
+});
+const SMTP_CREDENTIALS_ENV = Object.freeze({ APP_SMTP_USER: 'mailer', APP_SMTP_PASSWORD: 'mailer-password' });
+
 function getErrorLines(values) {
   try {
     parseEnv(values);
@@ -208,6 +216,65 @@ describe('parseEnv', () => {
       '  - APP_CACHE_REDIS_HOST is required when APP_CACHE_REDIS_PASSWORD is set',
     ]);
     assert.deepEqual(getErrorLines({ ...TEST_ENV, APP_CACHE_REDIS_HOST: ' ', APP_CACHE_REDIS_PORT: '' }), []);
+  });
+
+  test('takes the settings of SMTP: a host, a port as a plain integer between 1 and 65535, a user, a password and the From address', () => {
+    const env = parseEnv({ ...TEST_ENV, ...SMTP_ENV, ...SMTP_CREDENTIALS_ENV });
+
+    assert.deepEqual(
+      [env.APP_SMTP_HOST, env.APP_SMTP_PORT, env.APP_SMTP_USER, env.APP_SMTP_PASSWORD, env.APP_SMTP_FROM],
+      ['smtp.example.com', 587, 'mailer', 'mailer-password', 'info@example.com'],
+    );
+    assert.equal(parseEnv({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_PORT: '465' }).APP_SMTP_PORT, 465);
+    ['abc', '0x1d1', '587.0', ' 587'].forEach((value) => {
+      assert.ok(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_PORT: value }).includes('  - APP_SMTP_PORT must be integer'), value);
+    });
+    assert.ok(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_PORT: '0' }).includes('  - APP_SMTP_PORT must be >= 1'));
+    assert.ok(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_PORT: '65536' }).includes('  - APP_SMTP_PORT must be <= 65535'));
+  });
+
+  test('takes the From address of SMTP only as one email, and does not print it', () => {
+    const tooLong = `${'a'.repeat(EMAIL_MAX_LENGTH)}@example.com`;
+
+    ['Info@Example.com', 'noreply@mail.example.com'].forEach((value) => {
+      assert.equal(parseEnv({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_FROM: value }).APP_SMTP_FROM, value);
+    });
+
+    ['info', 'info@', '@example.com', 'Example <info@example.com>', 'info@example.com,other@example.com', 'info@example.com other@example.com', tooLong].forEach((value) => {
+      const lines = getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_FROM: value });
+
+      assert.ok(lines.includes('  - APP_SMTP_FROM must match format "email"'), value);
+      assert.equal(lines.join('\n').includes('example.com'), false, value);
+    });
+  });
+
+  test('takes SMTP only with its host, its port and its From address, and a user only with its password and the other way round: half of the settings would leave the channel off or sign in with half of a credential', () => {
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, APP_SMTP_HOST: SMTP_ENV.APP_SMTP_HOST }).slice(1, -1), [
+      '  - APP_SMTP_PORT is required when APP_SMTP_HOST is set',
+      '  - APP_SMTP_FROM is required when APP_SMTP_HOST is set',
+    ]);
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, APP_SMTP_PORT: SMTP_ENV.APP_SMTP_PORT, APP_SMTP_FROM: SMTP_ENV.APP_SMTP_FROM }).slice(1, -1), [
+      '  - APP_SMTP_HOST is required when APP_SMTP_PORT is set',
+      '  - APP_SMTP_HOST is required when APP_SMTP_FROM is set',
+    ]);
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_USER: SMTP_CREDENTIALS_ENV.APP_SMTP_USER }).slice(1, -1), [
+      '  - APP_SMTP_PASSWORD is required when APP_SMTP_USER is set',
+    ]);
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_PASSWORD: SMTP_CREDENTIALS_ENV.APP_SMTP_PASSWORD }).slice(1, -1), [
+      '  - APP_SMTP_USER is required when APP_SMTP_PASSWORD is set',
+    ]);
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, ...SMTP_CREDENTIALS_ENV }).slice(1, -1), [
+      '  - APP_SMTP_HOST is required when APP_SMTP_USER is set',
+    ]);
+  });
+
+  test('takes SMTP without a user and a password, as a relay that lets the app in by its address takes it, and leaves a blank setting of SMTP unset', () => {
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, ...SMTP_ENV }), []);
+    assert.deepEqual(getErrorLines({ ...TEST_ENV, ...SMTP_ENV, ...SMTP_CREDENTIALS_ENV }), []);
+    assert.deepEqual(getErrorLines({
+      ...TEST_ENV, APP_SMTP_HOST: ' ', APP_SMTP_PORT: '', APP_SMTP_USER: '', APP_SMTP_PASSWORD: '', APP_SMTP_FROM: '',
+    }), []);
+    assert.equal(Object.hasOwn(parseEnv({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_USER: '' }), 'APP_SMTP_USER'), false);
   });
 
   test('takes the token of a Telegram bot only as digits, a colon and letters', () => {

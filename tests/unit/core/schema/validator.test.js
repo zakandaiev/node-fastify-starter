@@ -2,6 +2,7 @@ import { buildValidator, useSchemaKeywords } from '#core/schema/validator.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
+import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
@@ -110,13 +111,34 @@ const NOT_PERSON_NAMES = Object.freeze([
 ]);
 
 // A JSON body goes to the validator without coercion, a form and a query to the one with it.
-const PERSON_NAME_PARTS = Object.freeze([
+const FORMAT_PARTS = Object.freeze([
   Object.freeze({ httpPart: 'body' }),
   Object.freeze({ httpPart: 'body', contentType: MEDIA_TYPE.FORM_URLENCODED }),
   Object.freeze({ httpPart: 'querystring' }),
 ]);
 
 const PERSON_NAME_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.PERSON_NAME });
+
+// The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
+const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
+
+const NOT_TIME_ZONES = Object.freeze([
+  'Mars/Base',
+  '',
+  ' Europe/Kyiv',
+  'Europe/Kyiv ',
+  'Europe//Kyiv',
+  'Z',
+  'a'.repeat(TIME_ZONE_MAX_LENGTH + 1),
+]);
+
+const TIME_ZONE_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.TIME_ZONE });
+
+// Each format of the app that ajv-formats does not know, with values it takes and values it refuses.
+const OWN_FORMATS = Object.freeze([
+  Object.freeze([PERSON_NAME_FIELD, PERSON_NAMES, NOT_PERSON_NAMES]),
+  Object.freeze([TIME_ZONE_FIELD, TIME_ZONES, NOT_TIME_ZONES]),
+]);
 
 const compileValidator = buildValidator();
 
@@ -196,6 +218,28 @@ function describeType(column, columnValue, type) {
 
 function echoBody(request) {
   return request.body;
+}
+
+// One part as a JSON body, a form and a query of routes that echo it.
+function useEchoRoutes(fastify, part) {
+  const body = { content: { [MEDIA_TYPE.JSON]: { schema: part }, [MEDIA_TYPE.FORM_URLENCODED]: { schema: part } } };
+
+  useFormParser(fastify);
+  fastify.post('/fields', { schema: { body } }, echoBody);
+  fastify.get('/fields', { schema: { querystring: part } }, (request) => request.query);
+}
+
+function sendEveryWay(fastify, fields) {
+  return Promise.all([
+    fastify.inject({ method: 'POST', url: '/fields', payload: fields }),
+    fastify.inject({
+      method: 'POST',
+      url: '/fields',
+      payload: new URLSearchParams(fields).toString(),
+      headers: { 'content-type': MEDIA_TYPE.FORM_URLENCODED },
+    }),
+    fastify.inject({ url: '/fields', query: fields }),
+  ]);
 }
 
 function requestSharedRoutes(fastify, name) {
@@ -297,7 +341,7 @@ describe('buildValidator', () => {
   });
 
   test('takes a person name of letters of any script and refuses what is no name, in a JSON body, a form and a query alike', () => {
-    PERSON_NAME_PARTS.forEach((input) => {
+    FORMAT_PARTS.forEach((input) => {
       const validate = compileValidator({ ...input, schema: PERSON_NAME_FIELD });
       const label = JSON.stringify(input);
 
@@ -306,8 +350,17 @@ describe('buildValidator', () => {
     });
   });
 
+  test('takes a time zone the engine knows, its old name and UTC among them, and refuses one it does not know, one with a space around it and one over TIME_ZONE_MAX_LENGTH characters, in a JSON body, a form and a query alike', () => {
+    FORMAT_PARTS.forEach((input) => {
+      const label = JSON.stringify(input);
+
+      TIME_ZONES.forEach((value) => assert.deepEqual(validateField(input, TIME_ZONE_FIELD, value), { isValid: true, value, keywords: [] }, `${label}: ${value}`));
+      NOT_TIME_ZONES.forEach((value) => assert.deepEqual(validateField(input, TIME_ZONE_FIELD, value), { isValid: false, value, keywords: ['format'] }, `${label}: ${value}`));
+    });
+  });
+
   test('checks a person name as it is stored, trimmed and in plain letters, and leaves the value as it came', () => {
-    PERSON_NAME_PARTS.forEach((input) => {
+    FORMAT_PARTS.forEach((input) => {
       PERSON_NAMES_ONCE_NORMALIZED.forEach((value) => {
         assert.deepEqual(validateField(input, PERSON_NAME_FIELD, value), { isValid: true, value, keywords: [] }, `${JSON.stringify(input)}: ${value}`);
       });
@@ -399,13 +452,17 @@ describe('useSchemaKeywords', () => {
     assert.equal(useSchemaKeywords(addFormats(new Ajv())).validate(schema, 'олена@приклад.укр'), true);
   });
 
-  test('gives an instance of AJV the person-name format, which ajv-formats does not know', () => {
-    assert.throws(() => addFormats(new Ajv()).compile(PERSON_NAME_FIELD), new RegExp(`unknown format "${SCHEMA_FORMAT.PERSON_NAME}"`));
+  test('gives an instance of AJV the person-name and the time-zone formats, which ajv-formats does not know', () => {
+    const ajv = useSchemaKeywords(addFormats(new Ajv()));
 
-    const validate = useSchemaKeywords(addFormats(new Ajv())).compile(PERSON_NAME_FIELD);
+    OWN_FORMATS.forEach(([field, taken, refused]) => {
+      assert.throws(() => addFormats(new Ajv()).compile(field), new RegExp(`unknown format "${field.format}"`));
 
-    assert.deepEqual(PERSON_NAMES.map((value) => validate(value)), PERSON_NAMES.map(() => true));
-    assert.deepEqual(NOT_PERSON_NAMES.map((value) => validate(value)), NOT_PERSON_NAMES.map(() => false));
+      const validate = ajv.compile(field);
+
+      assert.deepEqual(taken.map((value) => validate(value)), taken.map(() => true), field.format);
+      assert.deepEqual(refused.map((value) => validate(value)), refused.map(() => false), field.format);
+    });
   });
 
   test('requires an instance of AJV', () => {
@@ -673,27 +730,10 @@ describe('validator in the app', () => {
 
   test('answers 422 with a format entry to what is no person name in a JSON body, a form and a query, and passes a name of any script as it came', async (t) => {
     const fastify = await createApp(t);
-    const part = { type: 'object', properties: { firstName: { ...PERSON_NAME_FIELD, maxLength: PERSON_NAME_MAX_LENGTH } } };
-    const body = { content: { [MEDIA_TYPE.JSON]: { schema: part }, [MEDIA_TYPE.FORM_URLENCODED]: { schema: part } } };
 
-    useFormParser(fastify);
-    fastify.post('/people', { schema: { body } }, echoBody);
-    fastify.get('/people', { schema: { querystring: part } }, (request) => request.query);
+    useEchoRoutes(fastify, { type: 'object', properties: { firstName: { ...PERSON_NAME_FIELD, maxLength: PERSON_NAME_MAX_LENGTH } } });
 
-    function send(firstName) {
-      return Promise.all([
-        fastify.inject({ method: 'POST', url: '/people', payload: { firstName } }),
-        fastify.inject({
-          method: 'POST',
-          url: '/people',
-          payload: new URLSearchParams({ firstName }).toString(),
-          headers: { 'content-type': MEDIA_TYPE.FORM_URLENCODED },
-        }),
-        fastify.inject({ url: '/people', query: { firstName } }),
-      ]);
-    }
-
-    const [taken, refused] = await Promise.all([send('Ольга'), send('Dr. X')]);
+    const [taken, refused] = await Promise.all([sendEveryWay(fastify, { firstName: 'Ольга' }), sendEveryWay(fastify, { firstName: 'Dr. X' })]);
     const entry = {
       column: 'firstName',
       columnValue: 'Dr. X',
@@ -702,6 +742,26 @@ describe('validator in the app', () => {
     };
 
     assert.deepEqual(taken.map((response) => [response.statusCode, response.json()]), taken.map(() => [200, { firstName: 'Ольга' }]));
+    assert.deepEqual(refused.map((response) => [response.statusCode, response.json().validation]), refused.map(() => [422, [entry]]));
+  });
+
+  test('answers 422 with a format entry to a time zone the engine does not know in a JSON body, a form and a query, and passes one it knows as it came, its old name never made the new one', async (t) => {
+    const fastify = await createApp(t);
+    const sent = ['Europe/Kyiv', 'Europe/Kiev', 'Mars/Base'];
+
+    useEchoRoutes(fastify, { type: 'object', properties: { timezone: { ...TIME_ZONE_FIELD, maxLength: TIME_ZONE_MAX_LENGTH } } });
+
+    const [kyiv, kiev, refused] = await Promise.all(sent.map((timezone) => sendEveryWay(fastify, { timezone })));
+    const entry = {
+      column: 'timezone',
+      columnValue: 'Mars/Base',
+      operator: 'format',
+      operatorValue: SCHEMA_FORMAT.TIME_ZONE,
+    };
+
+    [kyiv, kiev].forEach((responses, index) => {
+      assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), responses.map(() => [200, { timezone: sent[index] }]));
+    });
     assert.deepEqual(refused.map((response) => [response.statusCode, response.json().validation]), refused.map(() => [422, [entry]]));
   });
 });

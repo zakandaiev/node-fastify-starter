@@ -2,6 +2,7 @@ import { createContext, findContext, runInContext } from '#core/context/index.js
 import { createLogger } from '#core/logger/index.js';
 import {
   createRedis,
+  createRedisClients,
   publish,
   REDIS_FAILURE,
   runRedisSafely,
@@ -187,6 +188,48 @@ describe('createRedis', () => {
     assert.deepEqual(sink.lines.map((line) => [line.level, line.msg]), [
       [LEVEL.ERROR, `${LABEL} was never told to connect: nothing reaches it, call connect() in the entrypoint`],
     ]);
+  });
+});
+
+describe('createRedisClients', () => {
+  function openClients(t, env = REDIS_DOWN_ENV) {
+    const config = createTestConfig({ env });
+    const clients = createRedisClients(config.redis, { log: createLogger(config.logger) });
+
+    t.after(() => Promise.all([clients.redis.close(), clients.cacheRedis.close()]));
+
+    return { config, clients };
+  }
+
+  test('without a Redis of its own for the cache gives one client under both names, none of them started', (t) => {
+    const { config, clients } = openClients(t);
+
+    assert.ok(Object.isFrozen(clients));
+    assert.equal(clients.cacheRedis, clients.redis);
+    assert.equal(clients.redis.label, 'Redis');
+    assert.equal(clients.redis.keyPrefix, config.redis.keyPrefix);
+    assert.equal(clients.redis.isStarted(), false);
+  });
+
+  test('gives the cache a client of its own on its address, with the prefix and the deadlines of the main one', async (t) => {
+    const server = await createSilentServer(t);
+    const { clients } = openClients(t, { ...REDIS_DOWN_ENV, APP_CACHE_REDIS_HOST: '127.0.0.1', APP_CACHE_REDIS_PORT: String(server.port) });
+    const { redis, cacheRedis } = clients;
+
+    assert.notEqual(cacheRedis, redis);
+    assert.equal(cacheRedis.label, 'Cache Redis');
+    assert.equal(cacheRedis.address, `127.0.0.1:${server.port}`);
+    assert.equal(cacheRedis.keyPrefix, redis.keyPrefix);
+    assert.equal(cacheRedis.client.options.commandTimeout, redis.client.options.commandTimeout);
+    assert.equal(cacheRedis.isStarted(), false);
+    assert.equal(server.countAccepted(), 0);
+  });
+
+  test('requires the redis section of the config and a logger', () => {
+    const config = createTestConfig();
+
+    assert.throws(() => createRedisClients(undefined, { log: createLogger(config.logger) }), /createRedisClients\(config, \{ log \}\) requires the redis section/);
+    assert.throws(() => createRedisClients(config.redis), /requires a logger and a label/);
   });
 });
 

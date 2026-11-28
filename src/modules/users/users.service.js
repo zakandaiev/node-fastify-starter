@@ -8,10 +8,13 @@ import { afterCommit, withTransaction } from '#core/db/transaction.js';
 import { AppError } from '#core/error/index.js';
 import { getStorage } from '#core/storage/index.js';
 import { isStorageKey } from '#core/storage/key.js';
+import { cancelUserTasks } from '#core/task/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { ERROR_CODE } from '#enums/error-code.js';
+import { LOCALE } from '#enums/locale.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { assertAdminGroupsKept } from '#modules/groups/groups.service.js';
 import {
@@ -23,24 +26,28 @@ import {
   updateUserFields,
 } from '#modules/users/users.repository.js';
 import { mapSeries } from '#utils/async.js';
-import { nowUtc } from '#utils/date.js';
+import { isTimeZone, nowUtc } from '#utils/date.js';
 import { assertUuid } from '#utils/id.js';
 import { diff, mapValues, pick } from '#utils/object.js';
 import { isValidPersonName, normalizePersonName } from '#utils/person.js';
-import { isObject, isString } from '#utils/type.js';
+import { isFunction, isObject, isString } from '#utils/type.js';
 import { isEmail, toValidEmail } from '#utils/validate.js';
 
 const NAME_FIELDS = Object.freeze(['firstName', 'lastName']);
 
+const PREFERENCE_FIELDS = Object.freeze(['locale', 'timezone']);
+
 const AVATAR_FIELD = 'avatar';
 
-const PROFILE_FIELDS = Object.freeze([...NAME_FIELDS, AVATAR_FIELD]);
+const AVATAR_CHANGED_REASON = 'avatar-changed';
+
+const PROFILE_FIELDS = Object.freeze([...NAME_FIELDS, ...PREFERENCE_FIELDS, AVATAR_FIELD]);
 
 // The status is no field of a change: a block ends the sessions, a write of the column would not.
 const MANAGED_FIELDS = Object.freeze(['email', ...NAME_FIELDS]);
 
 // A changed email changes its confirmation too.
-const CHANGED_FIELDS = Object.freeze([...MANAGED_FIELDS, 'emailVerifiedAt', AVATAR_KEY_FIELD]);
+const CHANGED_FIELDS = Object.freeze([...MANAGED_FIELDS, 'emailVerifiedAt', ...PREFERENCE_FIELDS, AVATAR_KEY_FIELD]);
 
 const MANAGE_REQUIREMENT = Object.freeze([SCOPE.USERS_MANAGE]);
 
@@ -49,12 +56,20 @@ const STATUS_ACTIONS = Object.freeze({
   [USER_STATUS.ACTIVE]: AUDIT_ACTION.USER_UNBLOCK,
 });
 
+const LOCALES = Object.freeze(Object.values(LOCALE));
+
+function isLocale(value) {
+  return LOCALES.includes(value);
+}
+
 // The schema of a route checks the same: a caller outside a request is held to it too. A value is stored in the form
-// it is searched and compared in.
+// it is searched and compared in, and one without a normalize as it came: the engine spells Europe/Kyiv as Europe/Kiev.
 const FIELD_FORMS = Object.freeze({
   email: { isValid: isEmail, normalize: toValidEmail, expected: 'an email' },
   firstName: { isValid: isValidPersonName, normalize: normalizePersonName, expected: 'a name of a person' },
   lastName: { isValid: isValidPersonName, normalize: normalizePersonName, expected: 'a name of a person' },
+  locale: { isValid: isLocale, expected: `one of ${LOCALES.join(', ')}` },
+  timezone: { isValid: isTimeZone, expected: 'a time zone' },
 });
 
 function notFound() {
@@ -72,7 +87,9 @@ function normalizeField(field, value, signature) {
     throw new TypeError(`${signature} requires ${field} to be ${form.expected} or null`);
   }
 
-  return form.normalize(value);
+  return isFunction(form.normalize)
+    ? form.normalize(value)
+    : value;
 }
 
 function normalizePatch(patch, signature) {
@@ -108,8 +125,8 @@ function withAvatar(input, avatar, signature) {
 }
 
 function readProfilePatch(input, avatar, signature) {
-  const { [AVATAR_FIELD]: avatarKey, ...names } = buildPatch(withAvatar(input, avatar, signature), { allowed: PROFILE_FIELDS });
-  const patch = normalizePatch(names, signature);
+  const { [AVATAR_FIELD]: avatarKey, ...fields } = buildPatch(withAvatar(input, avatar, signature), { allowed: PROFILE_FIELDS });
+  const patch = normalizePatch(fields, signature);
 
   return avatarKey === undefined
     ? patch
@@ -341,7 +358,9 @@ export async function updateOwnProfile({ userId, input, avatar } = {}) {
 
     const updated = await updateUserFields(userId, pick(after, fields));
 
+    // A copy of the picture of a provider still to come would put back an avatar the user has just removed.
     if (fields.includes(AVATAR_KEY_FIELD)) {
+      await cancelUserTasks({ userId, type: TASK_TYPE.USER_PROVIDER_PICTURE, reason: AVATAR_CHANGED_REASON });
       await removeAvatarFile(user.avatarKey);
     }
 

@@ -1,7 +1,7 @@
 import { SCHEMA_LIMITS } from '#config/schema.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { SCHEMA_KEYWORD } from '#enums/schema-keyword.js';
-import { ISO_DATE_LENGTH, ISO_DATE_TIME_MAX_LENGTH } from '#utils/date.js';
+import { ISO_DATE_LENGTH, ISO_DATE_TIME_MAX_LENGTH, TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { UUID_LENGTH, UUID_REGEXP } from '#utils/id.js';
 import { omit, pick } from '#utils/object.js';
 import { readSchemaTypes } from '#utils/schema.js';
@@ -43,6 +43,10 @@ export function dateTimeUtc(description) {
 
 export function isoDate(description) {
   return withDescription({ type: 'string', maxLength: ISO_DATE_LENGTH, format: SCHEMA_FORMAT.DATE }, description);
+}
+
+export function timeZone(description) {
+  return withDescription({ type: 'string', maxLength: TIME_ZONE_MAX_LENGTH, format: SCHEMA_FORMAT.TIME_ZONE }, description);
 }
 
 export function url(description) {

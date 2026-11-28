@@ -2,11 +2,12 @@ import {
   deleteCache,
   invalidateCacheTables,
   readCache,
+  retryPendingCacheBumps,
   wrapCache,
   writeCache,
 } from '#core/cache/index.js';
 import { createContext, runInContext } from '#core/context/index.js';
-import { withTransaction } from '#core/db/transaction.js';
+import { afterCommit, withTransaction } from '#core/db/transaction.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { SCOPE } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
@@ -64,6 +65,8 @@ const USERS_REACH = Object.freeze({
   [TABLE.USER_IDENTITIES]: 1,
   [TABLE.USER_GROUPS]: 1,
   [TABLE.SESSIONS]: 1,
+  [TABLE.NOTIFICATIONS]: 1,
+  [TABLE.TASKS]: 1,
 });
 const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const EVERY_REACH = Object.freeze({ ...USERS_REACH, ...GROUPS_REACH });
@@ -459,7 +462,7 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     return opened;
   }
 
-  test('a bump of users moves the versions of user_identities, user_groups and sessions with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
+  test('a bump of users moves the versions of user_identities, user_groups, sessions, notifications and tasks with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
     const { run } = await openStarted();
     const results = [];
     const users = await listBumped(async () => {
@@ -483,7 +486,7 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
 
   test('a bump of a table no foreign key reaches out of, or of a name TABLE does not know, moves that version alone', async () => {
     const { run } = await openStarted();
-    const tables = [TABLE.USER_IDENTITIES, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.SESSIONS, UNKNOWN_TABLE];
+    const tables = [TABLE.USER_IDENTITIES, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.SESSIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, UNKNOWN_TABLE];
     const bumps = await mapSeries(tables, (table) => listBumped(() => run(() => invalidateCacheTables([table]))));
 
     assert.deepEqual(bumps, tables.map((table) => ({ [table]: 1 })));
@@ -627,6 +630,31 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
     assert.deepEqual(readsOfHealthy.map((result) => result.count), [3, 3]);
     assert.equal(calls.count, 3);
     assert.equal(Number(await readVersion(healthy)), healthyBefore + 1);
+  });
+
+  test('retryPendingCacheBumps() makes again a bump that failed, with no read: one retry at a time, true once every table has its bump, false while none waits', async () => {
+    const { run, redis } = await openCache();
+    const table = nextName('retried');
+    const versionKey = `${testRedis.keyPrefix}table-version:${table}`;
+
+    assert.equal(retryPendingCacheBumps(redis), false);
+
+    await run(() => invalidateCacheTables([table]));
+    await testRedis.admin.set(versionKey, 'not a number');
+    assert.equal(await run(() => invalidateCacheTables([table])), false);
+
+    const first = run(() => retryPendingCacheBumps());
+    const joined = retryPendingCacheBumps(redis);
+
+    assert.equal(joined, first);
+    assert.equal(await first, false);
+
+    await testRedis.admin.set(versionKey, '41');
+
+    assert.equal(await retryPendingCacheBumps(redis), true);
+    assert.equal(await readVersion(table), '42');
+    assert.equal(retryPendingCacheBumps(redis), false);
+    assert.equal(run(() => retryPendingCacheBumps(null)), false);
   });
 
   // The retry after the reconnect runs where ioredis emits "ready", with no request around it: it must log with
@@ -796,6 +824,42 @@ describe('cache inside a transaction', { skip: testRedis.skip || testDb.skip }, 
 
     assert.deepEqual(inside, start);
     assert.deepEqual([committed, rolledBack], [USERS_REACH, {}]);
+  });
+
+  test('writes, deletes and bumps after the commit ahead of the callbacks registered before them: a slow one does not hold them back', { timeout: HANG_TIMEOUT_MS }, async () => {
+    const { run, config } = await openWithDatabase();
+    const table = nextName('first');
+    const written = nextName('first');
+    const dropped = nextName('first');
+    const started = Promise.withResolvers();
+    const slow = Promise.withResolvers();
+
+    await run(() => invalidateCacheTables([table]));
+    await run(() => writeCache(dropped, 'old'));
+
+    const before = Number(await readVersion(table));
+    const running = run(() => withTransaction(async () => {
+      await afterCommit(async () => {
+        started.resolve();
+        await slow.promise;
+      });
+      await invalidateCacheTables([table]);
+      await writeCache(written, 'new');
+      await deleteCache(dropped);
+    }));
+
+    await started.promise;
+
+    const seen = {
+      version: Number(await readVersion(table)),
+      written: await testRedis.admin.exists(toEntryKey(config, written)),
+      dropped: await testRedis.admin.exists(toEntryKey(config, dropped)),
+    };
+
+    slow.resolve();
+    await running;
+
+    assert.deepEqual(seen, { version: before + 1, written: 1, dropped: 0 });
   });
 
   test('writes and deletes an entry only after the commit', async () => {

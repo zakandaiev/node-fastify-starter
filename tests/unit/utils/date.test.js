@@ -2,6 +2,7 @@ import { runNode } from '#root/tests/helper/process.js';
 import {
   ISO_DATE_LENGTH,
   ISO_DATE_TIME_MAX_LENGTH,
+  TIME_ZONE_MAX_LENGTH,
   addToDate,
   assertDurations,
   convertMsToString,
@@ -19,6 +20,7 @@ import {
   isIsoDate,
   isPositiveDuration,
   isPast,
+  isTimeZone,
   isUtcDateTime,
   nowUtc,
   parseStrictUtc,
@@ -773,6 +775,50 @@ describe('isIsoDate', () => {
     assertInstant(() => {
       assertAnswers(isIsoDate, ['2026-01-31'.repeat(LONG), '1'.repeat(LONG), `2026-01-31${' '.repeat(LONG)}`], false);
     });
+  });
+});
+
+describe('isTimeZone', () => {
+  test('accepts a time zone the engine formats a moment in: Europe/Kyiv and its old name Europe/Kiev alike, and UTC', () => {
+    assertAnswers(isTimeZone, ['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'Etc/UTC', 'America/New_York', 'Asia/Kolkata', 'America/Argentina/ComodRivadavia'], true);
+  });
+
+  test('accepts every time zone the engine lists, each within TIME_ZONE_MAX_LENGTH characters', () => {
+    const zones = Intl.supportedValuesOf('timeZone');
+
+    assert.ok(zones.length > 0);
+    zones.forEach((zone) => assert.ok(zone.length <= TIME_ZONE_MAX_LENGTH, zone));
+    assertAnswers(isTimeZone, zones, true);
+  });
+
+  test('takes a name in any case, as the engine reads it', () => {
+    assertAnswers(isTimeZone, ['europe/kyiv', 'EUROPE/KIEV', 'utc'], true);
+  });
+
+  test('refuses a name the engine does not know, an empty one, and whitespace around a known one', () => {
+    assertAnswers(isTimeZone, ['', 'Europe/Atlantis', 'Mars/Olympus', 'Local', 'UTC+2', 'Europe//Kyiv', 'Europe/Kyiv/', ' UTC', 'UTC ', 'Europe/Kyiv\n', `Europe/Kyiv${NO_BREAK_SPACE}`], false);
+  });
+
+  test('refuses a text longer than TIME_ZONE_MAX_LENGTH, and answers a long hostile one at once', () => {
+    assertInstant(() => {
+      assertAnswers(isTimeZone, ['a'.repeat(TIME_ZONE_MAX_LENGTH + 1), 'Europe/Kyiv'.repeat(LONG), `UTC${' '.repeat(LONG)}`], false);
+    });
+  });
+
+  test('refuses what is not a string, a wrapper of a known name and an object that turns into one included, and never throws', () => {
+    assertAnswers(isTimeZone, [
+      // eslint-disable-next-line no-new-wrappers -- the wrapper object is the case under test: Intl would read it as "UTC"
+      new String('UTC'),
+      { toString: () => 'UTC' },
+      ['UTC'],
+      Symbol('UTC'),
+      Object.create(null),
+      null,
+      undefined,
+      0,
+      true,
+      new Date(MOMENT_MS),
+    ], false);
   });
 });
 

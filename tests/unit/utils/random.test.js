@@ -4,11 +4,19 @@ import {
   randomInt,
   randomString,
   randomToken,
+  spread,
 } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { inspect } from 'node:util';
 
 const DRAWS = 2000;
+
+// The mean of DRAWS draws of 1000 moved by a uniform share of ±20 % has a standard error of 1000 × 0.2 / √3 / √DRAWS,
+// about 2.6: a mean 15 away is six of them.
+const SPREAD_VALUE = 1000;
+const SPREAD_RATIO = 0.2;
+const SPREAD_MEAN_TOLERANCE = 15;
 
 function draw(count, fn) {
   return Array.from({ length: count }, () => fn());
@@ -49,6 +57,57 @@ describe('randomInt', () => {
   test('rejects bounds that are not safe integers, reversed bounds and a range that is too wide', () => {
     [[1.5, 3], [1, '3'], [Number.NaN, 3], [0, Infinity], [0, 2 ** 53], [undefined, 3], [3, 1], [0, 2 ** 48 - 1]].forEach(([min, max]) => {
       assert.throws(() => randomInt(min, max), { name: 'RangeError', message: /^randomInt\(/ });
+    });
+  });
+});
+
+describe('spread', () => {
+  test('moves a value by up to the ratio of it either way, never further', () => {
+    const values = draw(DRAWS, () => spread(SPREAD_VALUE, SPREAD_RATIO));
+
+    values.forEach((value) => {
+      assert.ok(value >= SPREAD_VALUE * (1 - SPREAD_RATIO) && value <= SPREAD_VALUE * (1 + SPREAD_RATIO), String(value));
+    });
+  });
+
+  test('takes every share of the range alike: draws land near both ends, and on average on the value itself', () => {
+    const values = draw(DRAWS, () => spread(SPREAD_VALUE, SPREAD_RATIO));
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+
+    assert.ok(Math.min(...values) < SPREAD_VALUE * (1 - SPREAD_RATIO / 2));
+    assert.ok(Math.max(...values) > SPREAD_VALUE * (1 + SPREAD_RATIO / 2));
+    assert.ok(Math.abs(mean - SPREAD_VALUE) < SPREAD_MEAN_TOLERANCE, `the mean is ${mean}`);
+  });
+
+  test('does not repeat itself: the steps of the range are far finer than whole numbers', () => {
+    assert.equal(new Set(draw(DRAWS, () => spread(SPREAD_VALUE, SPREAD_RATIO))).size, DRAWS);
+  });
+
+  test('gives the value as it is for a ratio of 0, zero for zero, and keeps the sign of a negative value', () => {
+    assert.equal(spread(SPREAD_VALUE, 0), SPREAD_VALUE);
+    assert.equal(spread(0, SPREAD_RATIO), 0);
+    draw(DRAWS, () => spread(-SPREAD_VALUE, SPREAD_RATIO)).forEach((value) => {
+      assert.ok(value >= -SPREAD_VALUE * (1 + SPREAD_RATIO) && value <= -SPREAD_VALUE * (1 - SPREAD_RATIO), String(value));
+    });
+  });
+
+  test('takes a ratio just below 1: the value moves up to almost all of itself and never crosses zero', () => {
+    const ratio = 1 - Number.EPSILON;
+
+    draw(DRAWS, () => spread(SPREAD_VALUE, ratio)).forEach((value) => {
+      assert.ok(value > 0 && value < SPREAD_VALUE * 2, String(value));
+    });
+  });
+
+  test('rejects a value that is not a finite number', () => {
+    [Number.NaN, Infinity, -Infinity, '1000', 1000n, null, undefined, {}, [1000]].forEach((value) => {
+      assert.throws(() => spread(value, SPREAD_RATIO), { name: 'RangeError', message: /^spread\(/ }, inspect(value));
+    });
+  });
+
+  test('rejects a ratio below 0, of 1 or more, and one that is not a finite number', () => {
+    [-0.1, -1, 1, 1.5, Number.NaN, Infinity, '0.2', null, undefined].forEach((ratio) => {
+      assert.throws(() => spread(SPREAD_VALUE, ratio), { name: 'RangeError', message: /^spread\(/ }, inspect(ratio));
     });
   });
 });

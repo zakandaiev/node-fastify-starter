@@ -81,7 +81,7 @@ export function createOauthConfig(env) {
     // A call of the token endpoint, which the browser waits for on the callback.
     timeout: '10s',
 
-    // The most a sign-in waits for the picture it copies to an empty avatar, after the session is made.
+    // The most a worker waits for the picture of a provider it copies to an empty avatar, whatever addresses it tries.
     pictureTimeout: '5s',
 
     // Paths of the site: where a sign-in ends without a target of its own, and where a failed one is told of.

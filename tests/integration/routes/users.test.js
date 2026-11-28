@@ -2,12 +2,15 @@ import { PAGINATION } from '#config/pagination.js';
 import { invalidateCacheTables } from '#core/cache/index.js';
 import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
 import { isStorageKey, toStorageKey } from '#core/storage/key.js';
+import { enqueueTask } from '#core/task/index.js';
 import { FILE_CHECK } from '#enums/file-check.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import {
   createTestDb,
@@ -71,12 +74,13 @@ import {
   readSessionRow,
   readState,
   runInApp,
+  runInTransaction,
   signIn,
   toBearer,
 } from '#root/tests/helper/session.js';
 import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
-import { nowUtc, toDate } from '#utils/date.js';
+import { nowUtc, TIME_ZONE_MAX_LENGTH, toDate } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
@@ -222,7 +226,24 @@ const INVALID_BODIES = Object.freeze([
 ]);
 
 // Fields of a user that a change through the body does not write: the schema drops them, and nothing is left.
-const FOREIGN_BODIES = Object.freeze([{}, { status: USER_STATUS.BLOCKED }, { emailVerifiedAt: null }, { locale: 'en' }]);
+const FOREIGN_BODIES = Object.freeze([
+  {},
+  { status: USER_STATUS.BLOCKED },
+  { emailVerifiedAt: null },
+  { locale: 'en' },
+  { timezone: 'UTC' },
+  { locale: 'uk', timezone: 'Europe/Kiev' },
+]);
+
+// Each a language or a time zone against the schema of PATCH /me, with the column and the operator of what is wrong in it.
+const WRONG_PREFERENCES = Object.freeze([
+  [{ locale: 'de' }, [['locale', 'enum']]],
+  [{ locale: 'EN' }, [['locale', 'enum']]],
+  [{ locale: 'uk-UA' }, [['locale', 'enum']]],
+  [{ timezone: 'Mars/Base' }, [['timezone', 'format']]],
+  [{ timezone: 'Europe/Kyiv ' }, [['timezone', 'format']]],
+  [{ timezone: 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1) }, [['timezone', 'maxLength']]],
+]);
 
 const USER_ROW_SQL = 'SELECT * FROM users WHERE id = :id';
 const AVATAR_KEY_SQL = 'SELECT avatar_key FROM users WHERE id = :id';
@@ -230,6 +251,9 @@ const RENAME_SQL = 'UPDATE users SET last_name = :lastName WHERE id = :id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
 const AUDIT_ROWS_SQL = 'SELECT * FROM audit_logs WHERE entity_id = :entityId ORDER BY id';
 const AUDIT_LOG_SQL = 'SELECT * FROM audit_logs ORDER BY id';
+const TASKS_SQL = 'SELECT status, last_error FROM tasks WHERE user_id = :userId ORDER BY id';
+
+const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
 
 // The rows a change of a user writes: a refused one, or one with nothing to change, leaves each of them as it was.
 const STATE_TABLES = Object.freeze([TABLE.USERS, TABLE.AUDIT_LOGS]);
@@ -289,6 +313,19 @@ async function readAvatarKeyOf(fastify, id) {
 
 async function readStoredImage(fastify, key) {
   return sharp(await fastify.storage.get(key)).metadata();
+}
+
+// A copy of the picture of a provider that the user waits for, as a new identity of theirs sets it.
+function enqueuePicture(fastify, userId) {
+  return runInTransaction(fastify, () => enqueueTask({
+    type: TASK_TYPE.USER_PROVIDER_PICTURE,
+    userId,
+    payload: { userId, providerId: 'google', pictureUrl: PICTURE_URL },
+  }));
+}
+
+async function readTaskStates(fastify, userId) {
+  return (await readAppRows(fastify, TASKS_SQL, { userId })).map((task) => [task.status, task.last_error]);
 }
 
 // A user who signs in with the profile the test names: their device and what the API answers about them.
@@ -584,6 +621,17 @@ describe('PATCH /api/v1/users/:id', { skip: testRedis.skip || testDb.skip }, () 
     assert.equal((await readAudit(fastify, user.id)).length, 1);
   });
 
+  test('drops a language and a time zone, which only the user sets: beside a name only the name changes, and user.update names it alone', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const manager = await signInAs(fastify, [SCOPE.USERS_MANAGE]);
+    const user = await createProfile(fastify, VERIFIED_PROFILE);
+    const changed = await changeUser(fastify, manager, user.id, { firstName: 'Petro', locale: 'en', timezone: 'UTC' });
+
+    assert.deepEqual(changed, { ...user, firstName: 'Petro', updatedAt: changed.updatedAt });
+    assert.deepEqual(await readProfile(fastify, user.id), changed);
+    assert.deepEqual((await readAudit(fastify, user.id)).map((row) => [row.actor_id, row.meta]), [[manager.userId, { fields: ['firstName'] }]]);
+  });
+
   test('answers 422 to an email another user holds, in any case and with spaces around it: the column, the value as it was sent and the unique operator, and nothing of the body is written', async (t) => {
     const fastify = await openRouteApp(t, testDb);
     const manager = await signInAs(fastify, [SCOPE.USERS_MANAGE]);
@@ -660,6 +708,58 @@ describe('PATCH /api/v1/users/me', { skip: testRedis.skip || testDb.skip }, () =
     assertOk(renamed, { ...user, firstName: 'Iryna', updatedAt: renamed.json().data.updatedAt });
   });
 
+  test('changes the language and the time zone of the user of the token, each time zone as it was sent, the old name Europe/Kiev and UTC among them, clears either given null, and records nothing', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const user = await createProfile(fastify, VERIFIED_PROFILE);
+    const device = await signIn(fastify, { userId: user.id });
+    const auditBefore = await readAppRows(fastify, AUDIT_LOG_SQL);
+    const bodies = [
+      { locale: 'en', timezone: 'America/New_York' },
+      { timezone: 'Europe/Kiev' },
+      { timezone: 'UTC' },
+      { locale: null, timezone: null },
+    ];
+    const responses = await mapSeries(bodies, (payload) => send(fastify, device, patchMeRequest(payload)));
+    const answered = responses.map((response) => response.json().data);
+    const befores = [user, ...answered];
+
+    responses.forEach((response, index) => assertOk(response, { ...befores[index], ...bodies[index], updatedAt: answered[index].updatedAt }));
+    assert.ok(answered[0].updatedAt > user.updatedAt, answered[0].updatedAt);
+    assert.deepEqual(await readProfile(fastify, user.id), answered.at(-1));
+    assert.deepEqual(await readAppRows(fastify, AUDIT_LOG_SQL), auditBefore);
+  });
+
+  test('answers 200 with the user as they are and writes nothing to the language and the time zone they hold already, nor to null over null: updatedAt stays', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const [user, bare] = await mapSeries([VERIFIED_PROFILE, {}], (fields) => createProfile(fastify, fields));
+    const [device, bareDevice] = await mapSeries([user, bare], (profile) => signIn(fastify, { userId: profile.id }));
+    const stateBefore = await readState(fastify, STATE_TABLES);
+
+    assertOk(await send(fastify, device, patchMeRequest({ locale: user.locale, timezone: user.timezone })), user);
+    assertOk(await send(fastify, bareDevice, patchMeRequest({ locale: null, timezone: null })), bare);
+    assert.deepEqual(await readState(fastify, STATE_TABLES), stateBefore);
+  });
+
+  test('answers 422 to a language no template is written in, one in capitals and one with a region, to a time zone the engine does not know and one with a space after it, by the format time-zone, and to one longer than its column, and writes nothing', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const { device } = await signInProfile(fastify);
+    const stateBefore = await readState(fastify, STATE_TABLES);
+    const responses = await mapSeries(WRONG_PREFERENCES, ([payload]) => send(fastify, device, patchMeRequest(payload)));
+    const unknownZone = responses[WRONG_PREFERENCES.findIndex(([payload]) => payload.timezone === 'Mars/Base')];
+
+    assert.deepEqual(
+      responses.map((response) => [response.statusCode, response.json().code, readFailures(response)]),
+      WRONG_PREFERENCES.map(([, failures]) => [422, 'VALIDATION_ERROR', failures]),
+    );
+    assert.deepEqual(unknownZone.json().validation, [{
+      column: 'timezone',
+      columnValue: 'Mars/Base',
+      operator: 'format',
+      operatorValue: SCHEMA_FORMAT.TIME_ZONE,
+    }]);
+    assert.deepEqual(await readState(fastify, STATE_TABLES), stateBefore);
+  });
+
   test('refuses with 403 a user blocked outside the API whose token is still alive, as JSON and as a form with a photo, and writes nothing: no row, and no file in the storage root', async (t) => {
     const { fastify, root } = await openUploadApp(t, testDb);
     const device = await signInAs(fastify);
@@ -682,8 +782,13 @@ describe('PATCH /api/v1/users/me with an avatar', { skip: testRedis.skip || test
     const fastify = await openRouteApp(t, testDb);
     const [byJson, byForm] = await mapSeries(['json', 'form'], () => signInProfile(fastify));
     const [json, form] = await mapSeries([
-      [byJson.device, patchMeRequest({ firstName: ' Iryna ', lastName: null })],
-      [byForm.device, patchMeFormRequest([textPart('firstName', ' Iryna '), textPart('lastName', 'null')])],
+      [byJson.device, patchMeRequest({
+        firstName: ' Iryna ',
+        lastName: null,
+        locale: 'en',
+        timezone: null,
+      })],
+      [byForm.device, patchMeFormRequest([textPart('firstName', ' Iryna '), textPart('lastName', 'null'), textPart('locale', 'en'), textPart('timezone', 'null')])],
     ], ([device, request]) => send(fastify, device, request));
 
     [[json, byJson.user], [form, byForm.user]].forEach(([response, user]) => {
@@ -691,6 +796,8 @@ describe('PATCH /api/v1/users/me with an avatar', { skip: testRedis.skip || test
         ...user,
         firstName: 'Iryna',
         lastName: null,
+        locale: 'en',
+        timezone: null,
         updatedAt: response.json().data.updatedAt,
       });
     });
@@ -761,6 +868,21 @@ describe('PATCH /api/v1/users/me with an avatar', { skip: testRedis.skip || test
 
     assertOk(await send(fastify, device, patchMeRequest({ avatar: null })), byForm.json().data);
     assert.deepEqual(await readState(fastify, STATE_TABLES), stateBefore);
+  });
+
+  test('cancels with "avatar-changed" a copy of the picture of a provider that the user still waits for once it stores their photo, which a change of a name leaves as it is', async (t) => {
+    const { fastify } = await openUploadApp(t, testDb);
+    const { user, device } = await signInProfile(fastify);
+
+    await enqueuePicture(fastify, user.id);
+
+    const renamed = await send(fastify, device, patchMeRequest({ firstName: 'Taras' }));
+    const afterRename = await readTaskStates(fastify, user.id);
+    const response = await send(fastify, device, patchMeFormRequest([avatarPart(PNG)]));
+
+    assert.deepEqual([renamed.statusCode, response.statusCode], [200, 200], response.body);
+    assert.deepEqual(afterRename, [[OUTBOX_STATUS.PENDING, null]]);
+    assert.deepEqual(await readTaskStates(fastify, user.id), [[OUTBOX_STATUS.CANCELLED, 'avatar-changed']]);
   });
 
   test('answers 422 to a form whose name is none beside a photo: the photo it has stored is removed, and the row stays as it was', async (t) => {

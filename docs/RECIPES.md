@@ -331,3 +331,56 @@ async function removeAvatarFile(avatarKey) {
   `tests/unit/routes/users.test.js` and `tests/integration/routes/users.test.js` do it for the avatar. The parser
   itself, broken bodies over a socket included, is tested in `tests/unit/plugins/multipart.test.js` and
   `tests/unit/core/upload/index.test.js`.
+
+## Add a notification type
+
+A notification is one row of `notifications` for each channel: `web` is the inbox of the site, `email` goes through the
+worker. `user.welcome` and `user.identity_linked` are the examples to copy.
+
+### 1. The name
+
+A value of `NOTIFICATION_TYPE` in `src/enums/notification-type.js`, `<domain>.<event>`: `invoice.paid`.
+
+### 2. The template
+
+`src/core/notification/templates/invoice-paid.js` exports `{ example, web, email }`, and `NOTIFICATION_TEMPLATES` of
+`templates/index.js` names it:
+
+- `web(payload, locale, { timeZone })` gives `{ title, body, url }`, `url` a path of the site or `null`; leave `web`
+  out for a type that has no place in the inbox;
+- `email(payload, locale, { timeZone })` gives `composeEmail(title, blocks, { locale })` of `#core/notification/email.js`
+  (paragraphs, facts, buttons whose address `toSiteUrl()` builds): one list of blocks gives the HTML and the text, and
+  every value is escaped; `null` means this payload is not for email, and the row is cancelled;
+- the texts of each `LOCALE`, and the moments through `formatDateTime()` in the time zone of the reader;
+- `example`, a payload for the preview.
+
+A row is rendered when it is sent, and a web row at every read of the list: a field an older payload lacks gives a
+neutral text, never a throw.
+
+### 3. The event
+
+`notify()` writes the rows in the transaction of the event, after the lock of the user row:
+
+```js
+await notify({
+  to: { userId },
+  type: NOTIFICATION_TYPE.INVOICE_PAID,
+  payload: { number, amount, secret: { downloadToken } },
+  channels: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
+  dedupKey: `invoice-paid:${invoiceId}`,
+});
+```
+
+- An event that rolls back leaves no notification; the same `dedupKey` again writes nothing.
+- The email row is written only when SMTP is set (`APP_SMTP_*`) and the user has a confirmed email.
+- `payload.secret` holds what only the send reads: a web row never keeps it, and an email row loses it at its final
+  status.
+- The worker learns a type one release before the API writes it: a row of a type the running worker does not know
+  waits for one that does, and the watch of stuck rows reports it after `config.worker.stuckAfter`.
+
+### 4. The tests
+
+- Both locales, the example and an empty payload render (`tests/unit/core/notification/render.test.js`).
+- The event writes its rows, counted beside the rest of what it writes, and nothing when it fails
+  (`tests/integration/core/auth/account.test.js` for the welcome).
+- In dev mode `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk` shows the email as a mail client does.

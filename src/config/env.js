@@ -60,6 +60,7 @@ const FORMATS = Object.freeze({
   // docker compose interpolates $ " \ in env files, base64url has none of them
   base64url: /^[A-Za-z0-9_-]+$/,
   'host[:port]': isPublicHost,
+  email: isEmail,
   'email-list': isEmailList,
   'origin-list': isOriginList,
   // A channel with an address fetch() refuses would only show itself as an alert that never came.
@@ -127,6 +128,12 @@ export const ENV_SCHEMA = Object.freeze({
     APP_JWT_REFRESH_SECRET: SIGNING_SECRET,
     APP_JWT_REFRESH_SECRET_PREVIOUS: SIGNING_SECRET,
 
+    APP_SMTP_HOST: TEXT,
+    APP_SMTP_PORT: PORT,
+    APP_SMTP_USER: TEXT,
+    APP_SMTP_PASSWORD: TEXT,
+    APP_SMTP_FROM: { type: 'string', format: 'email' },
+
     APP_ALERT_TELEGRAM_BOT_TOKEN: { type: 'string', format: 'telegram-bot-token' },
     APP_ALERT_TELEGRAM_CHAT_ID: { type: 'string', format: 'telegram-chat-id' },
     APP_ALERT_WEBHOOK_URL: WEB_URL,
@@ -142,6 +149,11 @@ export const ENV_SCHEMA = Object.freeze({
     APP_CACHE_REDIS_PORT: ['APP_CACHE_REDIS_HOST'],
     APP_CACHE_REDIS_USER: ['APP_CACHE_REDIS_HOST'],
     APP_CACHE_REDIS_PASSWORD: ['APP_CACHE_REDIS_HOST'],
+    APP_SMTP_HOST: ['APP_SMTP_PORT', 'APP_SMTP_FROM'],
+    APP_SMTP_PORT: ['APP_SMTP_HOST'],
+    APP_SMTP_FROM: ['APP_SMTP_HOST'],
+    APP_SMTP_USER: ['APP_SMTP_HOST', 'APP_SMTP_PASSWORD'],
+    APP_SMTP_PASSWORD: ['APP_SMTP_USER'],
     APP_ALERT_TELEGRAM_BOT_TOKEN: ['APP_ALERT_TELEGRAM_CHAT_ID'],
     APP_ALERT_TELEGRAM_CHAT_ID: ['APP_ALERT_TELEGRAM_BOT_TOKEN'],
   },

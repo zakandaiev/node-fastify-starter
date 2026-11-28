@@ -1,6 +1,5 @@
 import { writeAudit } from '#core/audit/index.js';
 import { toValidPictureUrl } from '#core/auth/oauth/provider.js';
-import { copyProviderPicture } from '#core/auth/picture.js';
 import { createSession, SESSION_TRANSACTION } from '#core/auth/session.js';
 import {
   ACCOUNT_FIELDS,
@@ -15,13 +14,18 @@ import { createQuery } from '#core/db/query.js';
 import { retryOnce, withTransaction } from '#core/db/transaction.js';
 import { findUniqueViolation } from '#core/error/classify.js';
 import { AppError } from '#core/error/index.js';
+import { notify } from '#core/notification/index.js';
+import { enqueueTask } from '#core/task/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { GROUP_SLUG } from '#enums/group.js';
 import { IDENTITY_LINK_REASON } from '#enums/identity-link-reason.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { TABLE } from '#enums/table.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { UNIQUE_INDEX } from '#enums/unique-index.js';
-import { nowUtc } from '#utils/date.js';
+import { nowUtc, toUtcIso } from '#utils/date.js';
 import { assertUuid, isUuid, uuidv7 } from '#utils/id.js';
 import { compact } from '#utils/object.js';
 import { toValidPersonName } from '#utils/person.js';
@@ -32,9 +36,14 @@ import {
   isNonEmptyString,
   isObject,
 } from '#utils/type.js';
-import { toValidEmail } from '#utils/validate.js';
+import { toIpAddress, toValidEmail } from '#utils/validate.js';
 
 const IDENTITY_FIELDS = Object.freeze(['id']);
+const PICTURE_KEY_PREFIX = 'picture:';
+const WELCOME_KEY_PREFIX = 'welcome:';
+const IDENTITY_LINKED_KEY_PREFIX = 'identity-linked:';
+
+const ACCOUNT_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL]);
 
 const EMAIL_OWNER_SQL = 'SELECT id FROM users WHERE email = :email';
 const LISTED_IDENTITY_SQL = `
@@ -106,7 +115,7 @@ function isRaceOfSignIns(error) {
 }
 
 // Every flow locks the row of the user before what refers to it, as createSession() does: its identities, then its
-// groups, the audit and its sessions.
+// groups, the audit, its tasks, its notifications and its sessions.
 function runInAccount(fn) {
   return retryOnce(() => withTransaction(fn, SESSION_TRANSACTION), { shouldRetry: isRaceOfSignIns, message: RACE_MESSAGE });
 }
@@ -202,15 +211,54 @@ async function touchIdentity(identity, userId, { profile, now }) {
   return touched;
 }
 
-function recordLink(userId, { providerId, request }, reason) {
-  return writeAudit({
+// A new identity brings the picture of its profile to an empty avatar alone, as a provider fills an empty name, and a
+// worker copies it after the commit: a sign-in of an identity the user has brings none, and a removed avatar stays so.
+async function enqueuePicture(user, identity, { provider, profile }) {
+  if (user.avatarKey !== null || profile.pictureUrl === null || provider.pictureHosts === undefined) {
+    return null;
+  }
+
+  return enqueueTask({
+    type: TASK_TYPE.USER_PROVIDER_PICTURE,
+    userId: user.id,
+    payload: { userId: user.id, providerId: provider.id, pictureUrl: profile.pictureUrl },
+    dedupKey: `${PICTURE_KEY_PREFIX}${identity.id}`,
+  });
+}
+
+function notifyWelcome(user) {
+  return notify({
+    to: { userId: user.id },
+    type: NOTIFICATION_TYPE.USER_WELCOME,
+    payload: { firstName: user.firstName },
+    channels: ACCOUNT_CHANNELS,
+    dedupKey: `${WELCOME_KEY_PREFIX}${user.id}`,
+  });
+}
+
+// The address of the request, as the audit of the link records it.
+function notifyLink(user, identity, { provider, request, now }) {
+  return notify({
+    to: { userId: user.id },
+    type: NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
+    payload: { providerName: provider.name, ip: toIpAddress(request?.ip), linkedAt: toUtcIso(now) },
+    channels: ACCOUNT_CHANNELS,
+    dedupKey: `${IDENTITY_LINKED_KEY_PREFIX}${identity.id}`,
+  });
+}
+
+async function recordLink(user, identity, flow, reason) {
+  await writeAudit({
     action: AUDIT_ACTION.USER_IDENTITY_LINK,
     entityType: TABLE.USERS,
-    entityId: userId,
-    actorId: userId,
-    meta: { provider: providerId, reason },
-    request,
+    entityId: user.id,
+    actorId: user.id,
+    meta: { provider: flow.providerId, reason },
+    request: flow.request,
   });
+  await notifyLink(user, identity, flow);
+
+  return enqueuePicture(user, identity, flow);
 }
 
 // A provider fills what is empty and changes nothing the user has, and marks verified the email the user holds.
@@ -333,16 +381,20 @@ async function mergeByEmail(owner, flow) {
   }
 
   assertActiveUser(owner);
-  await insertIdentity(owner.id, flow);
-  await recordLink(owner.id, flow, IDENTITY_LINK_REASON.EMAIL);
+
+  const identity = await insertIdentity(owner.id, flow);
+
+  await recordLink(owner, identity, flow, IDENTITY_LINK_REASON.EMAIL);
 
   return fillProfile(owner, flow);
 }
 
 async function register(flow) {
   const user = await insertUser(flow.profile, flow.now);
+  const identity = await insertIdentity(user.id, flow);
 
-  await insertIdentity(user.id, flow);
+  await enqueuePicture(user, identity, flow);
+  await notifyWelcome(user);
 
   return user;
 }
@@ -363,20 +415,6 @@ async function findAccount(flow) {
     : mergeByEmail(owner, flow);
 }
 
-// After the commit, never inside it: the picture comes over the network. Like a name, it fills an empty avatar alone,
-// and a provider whose record names no hosts of pictures gives none.
-async function fillAvatar(user, { provider, pictureUrl }) {
-  if (user.avatarKey !== null || pictureUrl === null || provider.pictureHosts === undefined) {
-    return user;
-  }
-
-  const avatarKey = await copyProviderPicture({ userId: user.id, provider, pictureUrl });
-
-  return avatarKey === null
-    ? user
-    : { ...user, avatarKey };
-}
-
 // An email the provider has not verified stays on the identity: it neither finds an account nor reaches one.
 export async function signInWithProvider({
   providerId,
@@ -391,9 +429,11 @@ export async function signInWithProvider({
   assertClient(client, signature);
 
   const mapped = readProfile(profile, signature);
-  const { user, issued } = await runInAccount(async () => {
+
+  return runInAccount(async () => {
     const found = await findAccount({
       providerId,
+      provider,
       profile: mapped,
       now: nowUtc(),
       request,
@@ -401,12 +441,8 @@ export async function signInWithProvider({
 
     await grantListedAdmin(found, request);
 
-    return { user: found, issued: await createSession({ userId: found.id, client }) };
+    return createSession({ userId: found.id, client });
   });
-
-  await fillAvatar(user, { provider, pictureUrl: mapped.pictureUrl });
-
-  return issued;
 }
 
 // Several identities of one provider may belong to one user: each is an account of its own there.
@@ -414,8 +450,9 @@ async function linkIdentity(user, flow) {
   const identity = await findIdentity(flow.providerId, flow.profile.subject);
 
   if (identity === null) {
-    await insertIdentity(user.id, flow);
-    await recordLink(user.id, flow, IDENTITY_LINK_REASON.LINK);
+    const inserted = await insertIdentity(user.id, flow);
+
+    await recordLink(user, inserted, flow, IDENTITY_LINK_REASON.LINK);
 
     return true;
   }
@@ -441,9 +478,11 @@ export async function linkProvider({
 
   const provider = readProvider(providerId, signature);
   const mapped = readProfile(profile, signature);
-  const linked = await runInAccount(async () => {
+
+  return runInAccount(async () => {
     const flow = {
       providerId,
+      provider,
       profile: mapped,
       now: nowUtc(),
       request,
@@ -458,8 +497,19 @@ export async function linkProvider({
 
     return filled;
   });
+}
 
-  return fillAvatar(linked, { provider, pictureUrl: mapped.pictureUrl });
+async function registerByEmail(email) {
+  const user = await insertUser({
+    email,
+    isEmailVerified: true,
+    firstName: null,
+    lastName: null,
+  }, nowUtc());
+
+  await notifyWelcome(user);
+
+  return user;
 }
 
 // The sign-in of dev mode: it trusts its caller with the email, which nothing proves here. A user that is not there
@@ -478,12 +528,7 @@ export async function signInWithEmail({ email, client, request } = {}) {
   return runInAccount(async () => {
     const owner = await lockEmailOwner(address);
     const user = owner === null
-      ? await insertUser({
-        email: address,
-        isEmailVerified: true,
-        firstName: null,
-        lastName: null,
-      }, nowUtc())
+      ? await registerByEmail(address)
       : assertActiveUser(owner);
 
     await grantListedAdmin(user, request, { isTrusted: true });

@@ -132,7 +132,7 @@ describe('config.oauth', () => {
     assert.ok(convertStringToMs(oauth.timeout) > 0, oauth.timeout);
   });
 
-  test('gives the copy of a picture five seconds, the most a sign-in waits for it', () => {
+  test('gives the copy of a picture five seconds, the most a worker waits for it whatever addresses it tries', () => {
     const { oauth } = createConfig(createTestEnv());
 
     assert.equal(convertStringToMs(oauth.pictureTimeout), PICTURE_TIMEOUT_MS);

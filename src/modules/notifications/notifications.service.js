@@ -1,0 +1,71 @@
+import { AppError } from '#core/error/index.js';
+import { renderNotification } from '#core/notification/render.js';
+import { ERROR_CODE } from '#enums/error-code.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import {
+  findNotifications,
+  hasNotification,
+  markAllRead,
+  markRead,
+} from '#modules/notifications/notifications.repository.js';
+import { readOwnProfile } from '#modules/users/users.service.js';
+import { assertUuid } from '#utils/id.js';
+import { inspect } from 'node:util';
+
+// A web row is written only once its template has given a message for its payload: none at a read is a fault of the
+// template, not a row to leave out.
+function toNotification({ payload, readAt, ...row }, { locale, timezone }) {
+  const message = renderNotification({
+    type: row.type,
+    channel: NOTIFICATION_CHANNEL.WEB,
+    payload,
+    locale,
+    timeZone: timezone,
+  });
+
+  if (message === null) {
+    throw new TypeError(`The web template of ${inspect(row.type)} gives no message for the row ${row.id}`);
+  }
+
+  return {
+    ...row,
+    title: message.title,
+    body: message.body,
+    url: message.url,
+    isRead: readAt !== null,
+    readAt,
+  };
+}
+
+// The language and the time zone of the user are read once for the whole page, from their row: the token has neither.
+export async function listNotifications(userId, payload) {
+  assertUuid(userId, 'listNotifications(userId, payload)', 'a user');
+
+  const user = await readOwnProfile(userId);
+  const result = await findNotifications(userId, payload);
+
+  return { ...result, data: result.data.map((row) => toNotification(row, user)) };
+}
+
+export async function markNotificationRead({ userId, id } = {}) {
+  const signature = 'markNotificationRead({ userId, id })';
+
+  assertUuid(userId, signature, 'a user');
+  assertUuid(id, signature, 'a notification');
+
+  if (await markRead(userId, id)) {
+    return true;
+  }
+
+  if (await hasNotification(userId, id)) {
+    return false;
+  }
+
+  throw new AppError(ERROR_CODE.NOT_FOUND_ERROR);
+}
+
+export async function markAllNotificationsRead(userId) {
+  assertUuid(userId, 'markAllNotificationsRead(userId)', 'a user');
+
+  return markAllRead(userId);
+}

@@ -4,7 +4,7 @@ import { BODY_PART } from '#core/schema/walk.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { SCHEMA_KEYWORD } from '#enums/schema-keyword.js';
-import { isUtcDateTime } from '#utils/date.js';
+import { isTimeZone, isUtcDateTime } from '#utils/date.js';
 import { toMimeEssence } from '#utils/mime.js';
 import { isValidPersonName } from '#utils/person.js';
 import { isFunction, isObject } from '#utils/type.js';
@@ -45,6 +45,7 @@ export function useSchemaKeywords(ajv) {
   ajv.addFormat(SCHEMA_FORMAT.EMAIL, isEmail);
   ajv.addFormat(SCHEMA_FORMAT.DATE_TIME_UTC, isUtcDateTime);
   ajv.addFormat(SCHEMA_FORMAT.PERSON_NAME, isValidPersonName);
+  ajv.addFormat(SCHEMA_FORMAT.TIME_ZONE, isTimeZone);
 
   return ajv;
 }

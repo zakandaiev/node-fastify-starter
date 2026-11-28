@@ -48,16 +48,14 @@ const MISS = Symbol('cache miss');
 // not read from the cache until a retry makes it: a process must not serve what it has just written over.
 const states = new WeakMap();
 
-// One retry at a time, started by the next read of versions or by "ready", and awaited by neither: a read must
-// not pay a second commandTimeout to a Redis that has just failed one.
+// One retry at a time, started by the next read of versions, by "ready" or by a timer of a process that never reads,
+// and awaited by neither of the first two: a read must not pay a second commandTimeout to a Redis that has just failed one.
 function retryPendingBumps(redis, state) {
   if (!state.pendingTables.size) {
     return false;
   }
 
-  state.retries(PENDING_RETRY_FLIGHT, () => bumpVersions(redis, state, [...state.pendingTables]));
-
-  return true;
+  return state.retries(PENDING_RETRY_FLIGHT, () => bumpVersions(redis, state, [...state.pendingTables]));
 }
 
 function getState(redis) {
@@ -146,7 +144,7 @@ function findUsableRedis(context) {
 // rollback; outside a transaction they happen at once.
 async function afterCommitOrNow(context, operation) {
   if (context.transaction) {
-    await afterCommit(operation);
+    await afterCommit(operation, { isFirst: true });
 
     return true;
   }
@@ -300,6 +298,16 @@ function addDependents(tables, reached = new Set()) {
     });
 
   return [...reached];
+}
+
+// For a process that writes cached tables and never reads them, such as the worker: nothing else would retry its bumps
+// that failed. Resolves true once every table that waited has its bump; false at once when none waits.
+export function retryPendingCacheBumps(redis = getContext().cacheRedis) {
+  const state = states.get(redis);
+
+  return state
+    ? retryPendingBumps(redis, state)
+    : false;
 }
 
 export async function invalidateCacheTables(tables) {

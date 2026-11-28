@@ -1,0 +1,216 @@
+import { assertRouteContract } from '#core/schema/route.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { getNotificationsSchema } from '#root/src/routes/v1/notifications/controller.js';
+import useNotificationRoutes from '#root/src/routes/v1/notifications/index.js';
+import { successBody } from '#root/tests/helper/app.js';
+import {
+  assertHeadsRefused,
+  assertRefused,
+  bothWays,
+  buildOpenApp,
+  injectAs,
+  issueFor,
+  listDeclaredRoutes,
+  listHeadTwins,
+  OUTAGE,
+  readDocumentedOperations,
+  readFailureLines,
+  REFUSED_CONNECTION,
+  UNAUTHENTICATED,
+  UNAVAILABLE,
+} from '#root/tests/helper/guard.js';
+import { createLogSink } from '#root/tests/helper/log.js';
+import { buildDownApp } from '#root/tests/helper/session.js';
+import * as notificationSchema from '#schemas/entity/notification.js';
+import { uuidv7 } from '#utils/id.js';
+import { freezeDeep, pick } from '#utils/object.js';
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+const OWN = Object.freeze({ auth: true });
+const PUBLIC = Object.freeze({ auth: false });
+
+const NOTIFICATIONS_URL = '/api/v1/notifications';
+const READ_ALL_URL = `${NOTIFICATIONS_URL}/read`;
+const READ_URL = `${NOTIFICATIONS_URL}/${uuidv7()}/read`;
+const DOCUMENTED_READ_URL = `${NOTIFICATIONS_URL}/{id}/read`;
+const LEAKS_URL = '/api/v1/leaks/notifications';
+const MOVED_PREFIX = '/api/v2/notifications';
+
+const BAD_ID = 'not-a-uuid';
+const CAPITAL_ID = uuidv7().toUpperCase();
+
+const NOT_FOUND = Object.freeze({ statusCode: 404, code: 'NOT_FOUND_ERROR', message: 'Not found' });
+const INVALID = Object.freeze({ statusCode: 422, code: 'VALIDATION_ERROR', message: 'Validation error' });
+
+const TAGS = Object.freeze(['Notifications']);
+const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
+const FIELDS = Object.freeze(['id', 'type', 'title', 'body', 'url', 'isRead', 'readAt', 'createdAt']);
+const LIST_ORDER = freezeDeep({ enum: ['newest'], default: 'newest' });
+
+// Every route takes any signed-in user: past the guard, each goes to the database.
+const REQUESTS = freezeDeep([
+  ['GET /', { method: 'GET', url: NOTIFICATIONS_URL }],
+  ['PUT /read', { method: 'PUT', url: READ_ALL_URL }],
+  ['PUT /:id/read', { method: 'PUT', url: READ_URL }],
+]);
+
+// The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
+const SLASH_REQUESTS = freezeDeep([['GET / with a slash', { method: 'GET', url: `${NOTIFICATIONS_URL}/` }]]);
+
+const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
+
+// What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
+// database.
+const WRONG_REQUESTS = freezeDeep([
+  ['GET / of a read flag that is no boolean', { url: `${NOTIFICATIONS_URL}?isRead=maybe` }, INVALID],
+  ['GET / of an order it does not know', { url: `${NOTIFICATIONS_URL}?sort=oldest` }, INVALID],
+  ['GET / of a page of no rows', { url: `${NOTIFICATIONS_URL}?limit=0` }, INVALID],
+  ['GET / past the deepest page', { url: `${NOTIFICATIONS_URL}?offset=10001` }, INVALID],
+  ['PUT /:id/read of no UUID', { method: 'PUT', url: `${NOTIFICATIONS_URL}/${BAD_ID}/read` }, NOT_FOUND],
+  ['PUT /:id/read of a UUID in capitals', { method: 'PUT', url: `${NOTIFICATIONS_URL}/${CAPITAL_ID}/read` }, NOT_FOUND],
+]);
+
+// What a handler would hand out by mistake: the payload, the dedup key and the columns of the outbox.
+const LEAKED_FIELDS = freezeDeep({
+  userId: uuidv7(),
+  channel: 'web',
+  payload: { firstName: 'Anna', secret: 'payload-secret' },
+  dedupKey: 'welcome:dedup-key:web',
+  status: 'sent',
+  attempts: 1,
+  claimToken: uuidv7(),
+  lastError: 'row-error',
+});
+const LEAKED_TEXTS = Object.freeze([LEAKED_FIELDS.payload.secret, LEAKED_FIELDS.dedupKey, LEAKED_FIELDS.claimToken, LEAKED_FIELDS.lastError]);
+
+function readJsonSchema(part) {
+  return part?.content?.[MEDIA_TYPE.JSON]?.schema;
+}
+
+function readParameters(parameters = []) {
+  return parameters.map((parameter) => [parameter.in, parameter.name, parameter.required]);
+}
+
+describe('routes of notifications: who may call them', () => {
+  test('each has the method, the path and the security of its contract, and the GET a HEAD twin of its security: every route takes any signed-in user, and no scope', async (t) => {
+    const routes = await listDeclaredRoutes(await buildDownApp(t), useNotificationRoutes, MOVED_PREFIX);
+
+    assert.deepEqual(routes.filter(({ method }) => method !== 'HEAD').map(({ method, url, security }) => [method, url, security]), [
+      ['GET', MOVED_PREFIX, OWN],
+      ['PUT', `${MOVED_PREFIX}/read`, OWN],
+      ['PUT', `${MOVED_PREFIX}/:id/read`, OWN],
+    ]);
+    assert.deepEqual(routes.filter(({ method }) => method === 'HEAD').map(({ url, security }) => [url, security]), [
+      [MOVED_PREFIX, OWN],
+      [`${MOVED_PREFIX}/`, OWN],
+    ]);
+    routes.forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+
+  test('a guest gets 401 that names the Bearer scheme from every one, before a wrong query or a wrong id is looked at', async (t) => {
+    const fastify = await buildDownApp(t);
+    const requests = [...REQUESTS, ...SLASH_REQUESTS, ...WRONG_REQUESTS];
+    const responses = await Promise.all(requests.map(([, request]) => fastify.inject(request)));
+    const heads = await Promise.all(HEAD_REQUESTS.map(([, request]) => fastify.inject(request)));
+
+    assertRefused(responses, UNAUTHENTICATED, requests.map(([name]) => name));
+    assertHeadsRefused(heads, UNAUTHENTICATED, HEAD_REQUESTS.map(([name]) => name));
+  });
+});
+
+describe('routes of notifications with a service down', () => {
+  test('with Redis and the database down, every route answers a valid token 503 with Retry-After', async (t) => {
+    const fastify = await buildDownApp(t);
+    const responses = await injectAs(fastify, issueFor(fastify), REQUESTS);
+
+    assertRefused(responses, UNAVAILABLE, REQUESTS.map(([name]) => name));
+  });
+
+  test('with Redis alive and the database down, a token of no scope passes the guard of every route, the list with a read flag and a page too: each reaches the database and answers the 500 of its outage', async (t) => {
+    const sink = createLogSink();
+    const fastify = await buildOpenApp(t, { logger: { level: 'error', stream: sink.stream } });
+    const requests = [
+      ...REQUESTS,
+      ['GET / of the unread ones, a page deep', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=false&sort=newest&limit=5&offset=5` }],
+      ['GET / of the read ones', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=true` }],
+    ];
+    const responses = await injectAs(fastify, issueFor(fastify), requests);
+
+    assertRefused(responses, OUTAGE, requests.map(([name]) => name));
+    assert.deepEqual(readFailureLines(sink, responses), requests.map(() => [REFUSED_CONNECTION]));
+  });
+
+  test('a read flag that is no boolean, an order it does not know and a page out of its bounds are 422, and an id that is not a UUID in lower case 404, while the database is down', async (t) => {
+    const fastify = await buildOpenApp(t);
+    const responses = await injectAs(fastify, issueFor(fastify), WRONG_REQUESTS);
+
+    assert.deepEqual(
+      responses.map((response, index) => [WRONG_REQUESTS[index][0], response.statusCode, response.json().code]),
+      WRONG_REQUESTS.map(([name, , refusal]) => [name, refusal.statusCode, refusal.code]),
+    );
+    assert.deepEqual(responses[0].json().validation, [{
+      column: 'isRead',
+      columnValue: 'maybe',
+      operator: 'type',
+      operatorValue: 'boolean',
+    }]);
+  });
+});
+
+describe('routes of notifications: what they say', () => {
+  test('in dev mode the spec documents each under the tag Notifications, for the cookie and the Bearer header with no role, with 401 and no 409', async (t) => {
+    const operations = await readDocumentedOperations(t, NOTIFICATIONS_URL);
+
+    assert.deepEqual(operations.map(([name, operation]) => [name, operation.security]), [
+      [`GET ${NOTIFICATIONS_URL}`, bothWays([])],
+      [`PUT ${READ_ALL_URL}`, bothWays([])],
+      [`PUT ${DOCUMENTED_READ_URL}`, bothWays([])],
+    ]);
+    assert.deepEqual(
+      operations.map(([name, { tags, responses }]) => [name, tags, responses['401']?.description, Object.hasOwn(responses, '409')]),
+      operations.map(([name]) => [name, TAGS, UNAUTHORIZED_DESCRIPTION, false]),
+    );
+  });
+
+  test('in dev mode the spec documents the query of the list, its read flag, its one order and its page, the id in the path of the mark of one, a row of the list as every field of a notification and no body for a mark', async (t) => {
+    const operations = await readDocumentedOperations(t, NOTIFICATIONS_URL);
+    const list = operations.find(([name]) => name === `GET ${NOTIFICATIONS_URL}`)[1];
+    const rows = { type: 'array', items: { type: 'object', properties: notificationSchema.properties } };
+
+    assert.deepEqual(operations.map(([name, { parameters }]) => [name, readParameters(parameters)]), [
+      [`GET ${NOTIFICATIONS_URL}`, [
+        ['query', 'isRead', false],
+        ['query', 'sort', false],
+        ['query', 'limit', false],
+        ['query', 'offset', false],
+      ]],
+      [`PUT ${READ_ALL_URL}`, []],
+      [`PUT ${DOCUMENTED_READ_URL}`, [['path', 'id', true]]],
+    ]);
+    assert.deepEqual(pick(list.parameters.find(({ name }) => name === 'isRead').schema, ['type']), { type: 'boolean' });
+    assert.deepEqual(pick(list.parameters.find(({ name }) => name === 'sort').schema, ['enum', 'default']), LIST_ORDER);
+    assert.deepEqual(operations.map(([name, { responses }]) => [name, Object.keys(responses).filter((code) => code.startsWith('2'))]), [
+      [`GET ${NOTIFICATIONS_URL}`, ['200']],
+      [`PUT ${READ_ALL_URL}`, ['204']],
+      [`PUT ${DOCUMENTED_READ_URL}`, ['204']],
+    ]);
+    assert.deepEqual(readJsonSchema(list.responses['200']).properties.data, rows);
+    assert.deepEqual(Object.keys(notificationSchema.properties), FIELDS);
+  });
+
+  test('what a handler would hand out by mistake never reaches the body: a row of the list is the fields of a notification, without its payload, its dedup key or a column of the outbox', async (t) => {
+    const fastify = await buildDownApp(t);
+    const row = { ...notificationSchema.example, type: NOTIFICATION_TYPE.USER_WELCOME };
+
+    fastify.get(LEAKS_URL, { schema: getNotificationsSchema, security: PUBLIC }, (request, reply) => reply.list({ data: [{ ...row, ...LEAKED_FIELDS }] }));
+
+    const response = await fastify.inject(LEAKS_URL);
+
+    assert.deepEqual(response.json(), successBody(response, [pick(row, FIELDS)]));
+    assert.deepEqual(LEAKED_TEXTS.filter((text) => response.body.includes(text)), []);
+  });
+});

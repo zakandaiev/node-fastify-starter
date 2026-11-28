@@ -730,10 +730,87 @@ describe('isInTransaction and findTransaction', () => {
   });
 });
 
+describe('afterCommit: the lane of isFirst', () => {
+  const IS_FIRST_MESSAGE = 'afterCommit(fn, { isFirst }) requires isFirst to be a boolean';
+
+  function runWith(driver, fn) {
+    return runInContext(createContext({ config, log: createLogger({ level: 'silent' }), db: { driver } }), fn);
+  }
+
+  test('runs the callbacks marked isFirst after the commit ahead of the others, each lane in the order of registration', async () => {
+    const driver = createStubDriver();
+    const calls = [];
+
+    await runWith(driver, () => withTransaction(async () => {
+      await afterCommit(() => calls.push('wake'));
+      await afterCommit(() => calls.push('first bump'), { isFirst: true });
+      await afterCommit(() => calls.push('alert'), { isFirst: false });
+      await afterCommit(() => calls.push('second bump'), { isFirst: true });
+
+      assert.deepEqual(calls, []);
+    }));
+
+    assert.deepEqual(calls, ['first bump', 'second bump', 'wake', 'alert']);
+    assert.deepEqual(driver.calls, ['begin', 'commit', 'release']);
+  });
+
+  test('a callback keeps its lane through a savepoint that holds, and goes with one that rolls back', async () => {
+    const driver = createStubDriver();
+    const calls = [];
+
+    await runWith(driver, () => withTransaction(async () => {
+      await afterCommit(() => calls.push('outer'));
+      await withTransaction(() => afterCommit(() => calls.push('nested first'), { isFirst: true }));
+      await assert.rejects(withTransaction(async () => {
+        await afterCommit(() => calls.push('dropped first'), { isFirst: true });
+
+        throw new Error('inner');
+      }), /inner/);
+      await afterCommit(() => calls.push('outer first'), { isFirst: true });
+    }));
+
+    assert.deepEqual(calls, ['nested first', 'outer first', 'outer']);
+  });
+
+  test('a callback marked isFirst that fails is logged, and the others still run', async () => {
+    const sink = createLogSink();
+    const calls = [];
+
+    await runInContext(createContext({ config, log: createLogger({ level: 'error', stream: sink.stream }), db: { driver: createStubDriver() } }), () => withTransaction(async () => {
+      await afterCommit(() => calls.push('after'));
+      await afterCommit(() => {
+        throw new Error('bump failed');
+      }, { isFirst: true });
+    }));
+
+    assert.deepEqual(calls, ['after']);
+    assert.deepEqual(sink.lines.map((line) => [line.msg, line.err.message]), [['An afterCommit() callback failed: the transaction itself is committed', 'bump failed']]);
+  });
+
+  test('requires isFirst to be a boolean, inside a transaction and outside one, and registers nothing then', async () => {
+    const driver = createStubDriver();
+    const calls = [];
+
+    await assert.rejects(runWith(driver, () => withTransaction(() => afterCommit(() => calls.push('never'), { isFirst: 'yes' }))), { name: 'TypeError', message: IS_FIRST_MESSAGE });
+    await assert.rejects(runInContext(createPlainContext(), () => afterCommit(() => calls.push('never'), { isFirst: 1 })), { name: 'TypeError', message: IS_FIRST_MESSAGE });
+
+    assert.deepEqual(calls, []);
+    assert.deepEqual(driver.calls, ['begin', 'rollback', 'release']);
+  });
+});
+
 describe('afterCommit without a transaction', () => {
   test('requires a context and a function', async () => {
     await assert.rejects(afterCommit(() => {}), /No active context/);
     await assert.rejects(runInContext(createPlainContext(), () => afterCommit()), /afterCommit\(fn\) requires a function/);
+  });
+
+  test('runs a function marked isFirst at once as well', async () => {
+    const calls = [];
+    const isDeferred = await runInContext(createPlainContext(), () => afterCommit(() => calls.push('ran'), { isFirst: true }));
+
+    assert.equal(isDeferred, false);
+    assert.deepEqual(calls, ['ran']);
   });
 
   test('runs the function at once and waits for it, also in a context without a database', async () => {

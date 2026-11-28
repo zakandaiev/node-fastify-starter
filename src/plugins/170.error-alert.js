@@ -1,5 +1,4 @@
-import { findEnabledChannels } from '#core/alert/channels/index.js';
-import { alert, assertAlertConfig } from '#core/alert/index.js';
+import { alert, assertAlertConfig, logAlertChannels } from '#core/alert/index.js';
 import { readErrorCause, readRouteName } from '#core/alert/message.js';
 import { findDbError, POOL_SATURATED_CODE } from '#core/db/error.js';
 import { classifyError } from '#core/error/classify.js';
@@ -16,8 +15,6 @@ const STATEMENT_TIMEOUT_TITLE = 'Database statement timeout';
 const POOL_SATURATED_TITLE = 'Database pool saturated';
 const CONNECTIONS_REFUSED_TITLE = 'Database refuses connections';
 
-const CHANNELS_MESSAGE = 'Alerts go to their channels';
-const NO_CHANNEL_MESSAGE = 'Alerts are off: no channel has its settings (APP_ALERT_*)';
 const REPORT_FAILED_MESSAGE = 'The alert of a failed request could not be built';
 
 const UPSTREAM_KEY = 'upstream';
@@ -115,20 +112,12 @@ function reportFailure(request, error) {
   }
 }
 
-function logChannels(fastify) {
-  const names = findEnabledChannels(fastify.config.alert).map((channel) => channel.name);
-
-  fastify.log.info({ alert: { channels: names } }, names.length
-    ? CHANNELS_MESSAGE
-    : NO_CHANNEL_MESSAGE);
-}
-
 // The hook runs before the error handler and sees the error as it was thrown. A callback hook that gives nothing on:
 // a value would replace the error for the hooks after it, and while an async one is pending, a handler that forgot to
 // return its answer sends again, which Fastify refuses with a rejection nobody holds.
 async function useErrorAlert(fastify) {
   assertAlertConfig(fastify.config.alert);
-  logChannels(fastify);
+  logAlertChannels(fastify.config.alert, fastify.log);
 
   fastify.addHook('onError', (request, reply, error, done) => {
     reportFailure(request, error);

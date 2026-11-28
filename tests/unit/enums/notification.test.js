@@ -1,0 +1,68 @@
+import { LOCALE } from '#enums/locale.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
+import { TASK_TYPE } from '#enums/task-type.js';
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+
+const PRIMARY_LANGUAGE_REGEXP = /^[a-z]{2,3}$/;
+
+function toTypeName(type) {
+  return type.replaceAll('.', '_').toUpperCase();
+}
+
+describe('NOTIFICATION_TYPE', () => {
+  test('names the notifications the app sends, each name being its type in upper case with an underscore for the dot', () => {
+    assert.deepEqual(NOTIFICATION_TYPE, { USER_WELCOME: 'user.welcome', USER_IDENTITY_LINKED: 'user.identity_linked' });
+    assert.ok(Object.isFrozen(NOTIFICATION_TYPE));
+    Object.entries(NOTIFICATION_TYPE).forEach(([name, type]) => assert.equal(name, toTypeName(type)));
+  });
+});
+
+describe('NOTIFICATION_CHANNEL', () => {
+  test('names the channels a notification goes by, the inbox of the site and email, each name being its value in upper case', () => {
+    assert.deepEqual(NOTIFICATION_CHANNEL, { WEB: 'web', EMAIL: 'email' });
+    assert.ok(Object.isFrozen(NOTIFICATION_CHANNEL));
+    Object.entries(NOTIFICATION_CHANNEL).forEach(([name, channel]) => assert.equal(name, channel.toUpperCase()));
+  });
+});
+
+describe('OUTBOX_STATUS', () => {
+  test('names the states of a row of the outbox, a notification ending sent and a task done, each name being its value in upper case', () => {
+    assert.deepEqual(OUTBOX_STATUS, {
+      PENDING: 'pending',
+      PROCESSING: 'processing',
+      SENT: 'sent',
+      DONE: 'done',
+      FAILED: 'failed',
+      CANCELLED: 'cancelled',
+    });
+    assert.ok(Object.isFrozen(OUTBOX_STATUS));
+    Object.entries(OUTBOX_STATUS).forEach(([name, status]) => assert.equal(name, status.toUpperCase()));
+  });
+});
+
+describe('TASK_TYPE', () => {
+  test('names the one-off tasks of the worker, each name being its type in upper case with an underscore for the dot', () => {
+    assert.deepEqual(TASK_TYPE, { USER_PROVIDER_PICTURE: 'user.provider_picture' });
+    assert.ok(Object.isFrozen(TASK_TYPE));
+    Object.entries(TASK_TYPE).forEach(([name, type]) => assert.equal(name, toTypeName(type)));
+  });
+});
+
+describe('LOCALE', () => {
+  test('names the languages the templates of the notifications are written in, each name being its value in upper case', () => {
+    assert.deepEqual(LOCALE, { EN: 'en', UK: 'uk' });
+    assert.ok(Object.isFrozen(LOCALE));
+    Object.entries(LOCALE).forEach(([name, locale]) => assert.equal(name, locale.toUpperCase()));
+  });
+
+  test('gives every language as the primary subtag of a BCP 47 tag, in the canonical form the engine reads it in', () => {
+    Object.values(LOCALE).forEach((locale) => {
+      assert.match(locale, PRIMARY_LANGUAGE_REGEXP);
+      assert.deepEqual(Intl.getCanonicalLocales(locale), [locale]);
+      assert.equal(new Intl.Locale(locale).language, locale);
+    });
+  });
+});

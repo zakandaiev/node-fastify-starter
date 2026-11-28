@@ -1,0 +1,321 @@
+import { createContext, runInContext } from '#core/context/index.js';
+import { afterCommit, withTransaction } from '#core/db/transaction.js';
+import { notify } from '#core/notification/index.js';
+import { OUTBOX_DEDUP_KEY_MAX_LENGTH, WAKE_CHANNEL } from '#core/outbox/index.js';
+import { publish } from '#core/redis/index.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { OUTBOX_STATUS } from '#enums/outbox-status.js';
+import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
+import { createTestDb } from '#root/tests/helper/db.js';
+import { assertTypeError } from '#root/tests/helper/error.js';
+import { bindMigrator } from '#root/tests/helper/migration.js';
+import { createTestRedis } from '#root/tests/helper/redis.js';
+import { mapSeries } from '#utils/async.js';
+import { uuidv7 } from '#utils/id.js';
+import { pick } from '#utils/object.js';
+import assert from 'node:assert/strict';
+import {
+  before,
+  beforeEach,
+  describe,
+  test,
+} from 'node:test';
+
+const testDb = await createTestDb();
+const testRedis = await createTestRedis();
+const { up } = bindMigrator(testDb);
+
+const SKIP = testDb.skip || testRedis.skip;
+
+const { WEB, EMAIL } = NOTIFICATION_CHANNEL;
+const BOTH = Object.freeze([WEB, EMAIL]);
+const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
+const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
+const UNKNOWN_TYPE = 'user.unknown';
+const NOTIFICATIONS_TABLE = 'notifications';
+
+// notify() only writes rows: nothing listens on this port, and nothing has to.
+const SMTP_ENV = Object.freeze({
+  APP_SMTP_HOST: '127.0.0.1',
+  APP_SMTP_PORT: '2525',
+  APP_SMTP_FROM: 'noreply@app.test',
+});
+
+const WELCOME_PAYLOAD = Object.freeze({ firstName: 'Ada' });
+const LINKED_AT = '2026-11-28T10:15:00.000Z';
+const SECRET = '493201';
+
+const ROLLBACK_MESSAGE = 'The event failed after notify()';
+const OUTSIDE_MESSAGE = /runs inside withTransaction\(\)/;
+
+const ROW_FIELDS = Object.freeze(['user_id', 'channel', 'type', 'payload', 'dedup_key', 'status', 'attempts', 'claim_token', 'read_at', 'last_error']);
+
+const wakes = [];
+
+// The rows go through the pool of the test database, the wakes through the Redis of the test file: a context of both, as
+// the one of a request holds them.
+function openApp(env) {
+  const pool = testDb.open({ env });
+  const context = createContext({ ...pool.context, redis: testRedis.redis });
+
+  return {
+    config: pool.config,
+    run: (fn) => runInContext(context, fn),
+  };
+}
+
+const app = SKIP
+  ? null
+  : openApp(SMTP_ENV);
+const offline = SKIP
+  ? null
+  : openApp({});
+
+if (!SKIP) {
+  before(async () => {
+    await up();
+    testRedis.redis.subscribe(WAKE_CHANNEL, (message) => wakes.push(message));
+    await waitFor(async () => (await testRedis.admin.pubsub('NUMSUB', testRedis.redis.toChannel(WAKE_CHANNEL)))[1] === 1, 'the subscription to the wakes');
+  });
+
+  // The wakes of the test before are let go of, those that are still on their way among them.
+  beforeEach(async () => {
+    await testDb.readRows(`DELETE FROM ${NOTIFICATIONS_TABLE}`);
+    await takeWakes();
+  });
+}
+
+// The wakes published since the last call, ended by a mark of its own: one client publishes them all, in order, so a wake
+// that was published is in by the time the mark is.
+async function takeWakes() {
+  const mark = uuidv7();
+
+  await publish(WAKE_CHANNEL, mark, { redis: testRedis.redis });
+  await waitFor(() => wakes.includes(mark), 'the mark among the wakes');
+
+  return wakes.splice(0, wakes.indexOf(mark) + 1).slice(0, -1);
+}
+
+async function insertUser({ email = `${uuidv7()}@mail.test`, isConfirmed = true } = {}) {
+  const id = uuidv7();
+
+  await testDb.readRows('INSERT INTO users (id, email, email_verified_at) VALUES (:id, :email, :verifiedAt)', {
+    id,
+    email,
+    verifiedAt: isConfirmed
+      ? new Date()
+      : null,
+  });
+
+  return id;
+}
+
+function notifyIn(target, options) {
+  return target.run(() => withTransaction(() => notify(options)));
+}
+
+function welcomeOf(userId, overrides = {}) {
+  return {
+    to: { userId },
+    type: WELCOME,
+    payload: WELCOME_PAYLOAD,
+    channels: BOTH,
+    dedupKey: `welcome:${userId}`,
+    ...overrides,
+  };
+}
+
+// The email row first: the rows are ordered by channel.
+function readRows(userId) {
+  return testDb.readRows(`SELECT * FROM ${NOTIFICATIONS_TABLE} WHERE user_id = :userId ORDER BY channel, id`, { userId });
+}
+
+function readChannels(rows) {
+  return rows.map((row) => row.channel);
+}
+
+describe('notify: the rows it writes', { skip: SKIP }, () => {
+  test('writes the web row sent and the email row pending for a confirmed address, and wakes the workers after the commit', async () => {
+    const userId = await insertUser();
+    const committed = uuidv7();
+    const written = await app.run(() => withTransaction(async () => {
+      await afterCommit(() => publish(WAKE_CHANNEL, committed, { redis: testRedis.redis }));
+
+      return notify(welcomeOf(userId));
+    }));
+    const [email, web] = await readRows(userId);
+
+    assert.deepEqual(written, [{ id: web.id, channel: WEB }, { id: email.id, channel: EMAIL }]);
+    assert.deepEqual(pick(web, ROW_FIELDS), {
+      user_id: userId,
+      channel: WEB,
+      type: WELCOME,
+      payload: WELCOME_PAYLOAD,
+      dedup_key: `welcome:${userId}:${WEB}`,
+      status: OUTBOX_STATUS.SENT,
+      attempts: 0,
+      claim_token: null,
+      read_at: null,
+      last_error: null,
+    });
+    assert.ok(web.sent_at instanceof Date);
+    assert.deepEqual(pick(email, ROW_FIELDS), {
+      ...pick(web, ROW_FIELDS),
+      channel: EMAIL,
+      dedup_key: `welcome:${userId}:${EMAIL}`,
+      status: OUTBOX_STATUS.PENDING,
+    });
+    assert.equal(email.sent_at, null);
+    assert.deepEqual(await takeWakes(), [committed, NOTIFICATIONS_TABLE]);
+  });
+
+  test('writes nothing and wakes nobody when the transaction of the event rolls back', async () => {
+    const userId = await insertUser();
+    const error = await rejectionOf(app.run(() => withTransaction(async () => {
+      await notify(welcomeOf(userId));
+
+      throw new Error(ROLLBACK_MESSAGE);
+    })));
+
+    assert.equal(error.message, ROLLBACK_MESSAGE);
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('writes one row for each channel for a dedupKey: the repeat writes nothing, gives no row and wakes nobody', async () => {
+    const userId = await insertUser();
+    const first = await notifyIn(app, welcomeOf(userId));
+    const firstWakes = await takeWakes();
+    const repeat = await notifyIn(app, welcomeOf(userId, { payload: { firstName: 'Eve' } }));
+    const rows = await readRows(userId);
+
+    assert.deepEqual(readChannels(first), BOTH);
+    assert.deepEqual(firstWakes, [NOTIFICATIONS_TABLE]);
+    assert.deepEqual(repeat, []);
+    assert.deepEqual(await takeWakes(), []);
+    assert.deepEqual(rows.map((row) => [row.channel, row.payload]), [[EMAIL, WELCOME_PAYLOAD], [WEB, WELCOME_PAYLOAD]]);
+  });
+
+  test('writes the rows of every call without a dedupKey', async () => {
+    const userId = await insertUser();
+    const options = welcomeOf(userId, { dedupKey: null });
+
+    await notifyIn(app, options);
+    await notifyIn(app, options);
+
+    const rows = await readRows(userId);
+
+    assert.deepEqual(readChannels(rows), [EMAIL, EMAIL, WEB, WEB]);
+    assert.deepEqual(rows.map((row) => row.dedup_key), [null, null, null, null]);
+  });
+
+  test('writes the channels asked for only, and wakes the workers only for a row they send', async () => {
+    const userId = await insertUser();
+    const web = await notifyIn(app, welcomeOf(userId, { channels: [WEB], dedupKey: null }));
+    const webWakes = await takeWakes();
+    const email = await notifyIn(app, welcomeOf(userId, { channels: [EMAIL], dedupKey: null }));
+
+    assert.deepEqual([readChannels(web), webWakes], [[WEB], []]);
+    assert.deepEqual([readChannels(email), await takeWakes()], [[EMAIL], [NOTIFICATIONS_TABLE]]);
+  });
+
+  test('writes the web row only without the settings of SMTP, and wakes nobody', async () => {
+    const userId = await insertUser();
+    const written = await notifyIn(offline, welcomeOf(userId));
+
+    assert.equal(offline.config.notification.email, null);
+    assert.deepEqual(readChannels(written), [WEB]);
+    assert.deepEqual(readChannels(await readRows(userId)), [WEB]);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('writes the web row only for a user whose address is not confirmed, or who has none', async () => {
+    const unconfirmed = await insertUser({ isConfirmed: false });
+    const addressless = await insertUser({ email: null, isConfirmed: false });
+
+    await notifyIn(app, welcomeOf(unconfirmed));
+    await notifyIn(app, welcomeOf(addressless));
+
+    assert.deepEqual(readChannels(await readRows(unconfirmed)), [WEB]);
+    assert.deepEqual(readChannels(await readRows(addressless)), [WEB]);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('writes the payload as JSON, without its secret in the web row it writes sent, and with it in the email row', async () => {
+    const userId = await insertUser();
+    const linkedAt = new Date(LINKED_AT);
+
+    await notifyIn(app, {
+      to: { userId },
+      type: LINKED,
+      payload: {
+        providerName: 'Google',
+        ip: '203.0.113.7',
+        linkedAt,
+        secret: SECRET,
+      },
+      channels: BOTH,
+    });
+
+    const [email, web] = await readRows(userId);
+    const stored = { providerName: 'Google', ip: '203.0.113.7', linkedAt: LINKED_AT };
+
+    assert.deepEqual(web.payload, stored);
+    assert.deepEqual(email.payload, { ...stored, secret: SECRET });
+  });
+
+  test('takes a dedupKey that fills the column with the longest of its channels', async () => {
+    const userId = await insertUser();
+    const dedupKey = 'k'.repeat(OUTBOX_DEDUP_KEY_MAX_LENGTH - `:${EMAIL}`.length);
+
+    await notifyIn(app, welcomeOf(userId, { dedupKey }));
+
+    const [email, web] = await readRows(userId);
+
+    assert.deepEqual([email.dedup_key.length, web.dedup_key], [OUTBOX_DEDUP_KEY_MAX_LENGTH, `${dedupKey}:${WEB}`]);
+  });
+});
+
+describe('notify: refusals', { skip: SKIP }, () => {
+  test('refuses an unknown type, a channel unknown or repeated, and a wrong recipient, payload or dedupKey with a TypeError, and writes nothing', async () => {
+    const userId = await insertUser();
+    const refusals = [
+      [welcomeOf(userId, { type: UNKNOWN_TYPE }), /requires type to be a value of NOTIFICATION_TYPE that has a template/],
+      [welcomeOf(userId, { type: 'constructor' }), /requires type/],
+      [welcomeOf(userId, { type: undefined }), /requires type/],
+      [welcomeOf(userId, { channels: ['sms'] }), /requires channels/],
+      [welcomeOf(userId, { channels: [WEB, WEB] }), /requires channels/],
+      [welcomeOf(userId, { channels: [] }), /requires channels/],
+      [welcomeOf(userId, { channels: undefined }), /requires channels/],
+      [welcomeOf(userId, { to: { userId: 'nobody' } }), /requires to\.userId/],
+      [welcomeOf(userId, { to: null }), /requires to\.userId/],
+      [welcomeOf(userId, { payload: null }), /requires payload/],
+      [welcomeOf(userId, { payload: ['Ada'] }), /requires payload/],
+      [welcomeOf(userId, { dedupKey: '' }), /requires dedupKey/],
+      [welcomeOf(userId, { dedupKey: 42 }), /requires dedupKey/],
+      [welcomeOf(userId, { dedupKey: 'k'.repeat(OUTBOX_DEDUP_KEY_MAX_LENGTH - `:${EMAIL}`.length + 1) }), /requires dedupKey/],
+    ];
+
+    await mapSeries(refusals, ([options, message]) => assert.rejects(notifyIn(app, options), (error) => assertTypeError(error, message)));
+
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('refuses a user that is not there with a TypeError', async () => {
+    const userId = uuidv7();
+
+    await assert.rejects(notifyIn(app, welcomeOf(userId)), (error) => assertTypeError(error, /requires to\.userId to be the id of a user/));
+    assert.deepEqual(await readRows(userId), []);
+  });
+
+  test('refuses to run outside a transaction, before any statement', async () => {
+    const userId = await insertUser();
+    const error = await rejectionOf(app.run(() => notify(welcomeOf(userId))));
+
+    assert.equal(error instanceof TypeError, false);
+    assert.match(error.message, OUTSIDE_MESSAGE);
+    assert.deepEqual(await readRows(userId), []);
+  });
+});
