@@ -1,13 +1,16 @@
 import { parseEnv } from '#config/env.js';
 import { resolvePath } from '#config/path.js';
+import { JOB } from '#enums/job.js';
 import { runAlertTest } from '#root/scripts/alert-test.js';
 import { renderApiIndex } from '#root/scripts/api-index.js';
+import { runJob } from '#root/scripts/job.js';
 import { runMigrate } from '#root/scripts/migrate.js';
 import { accept, createAlertReceiver, readBlock } from '#root/tests/helper/alert.js';
 import { createTestConfig, TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { createMigrationDir, describeTarget } from '#root/tests/helper/migration.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -30,6 +33,8 @@ const FIXTURE_SECTION = [
 const ALERT_TEST = 'scripts/alert-test.js';
 const ALERT_TEST_MESSAGE = 'A manual test (npm run alert:test): this process reaches the channels of alerts';
 const ALERT_TEST_START_LINE = '⏳ Alert test sends to: webhook (APP_MODE=prod)';
+
+const JOB_NAMES = Object.values(JOB).join(', ');
 
 describe('keygen', () => {
   test('prints a new secret that env accepts', async () => {
@@ -65,11 +70,12 @@ describe('api-index', () => {
 });
 
 describe('migrate: what needs no database', () => {
-  // The lines the script prints and the code it would exit with; "env" puts the database out of reach.
+  // The lines the script prints and the code it would exit with; "env" puts the database out of reach. Redis is out of
+  // reach in every run: one that may change the database connects to it.
   async function migrate(args, { directory, env = {} } = {}) {
     const lines = [];
     const code = await runMigrate({
-      readConfig: () => createTestConfig({ env }),
+      readConfig: () => createTestConfig({ env: { ...REDIS_DOWN_ENV, ...env } }),
       args,
       directory,
       print: (line) => lines.push(line),
@@ -218,6 +224,56 @@ describe('migrate: what needs no database', () => {
     });
 
     assert.deepEqual([code, lines], [1, ['❌ Migration failed: Invalid environment variables']]);
+  });
+});
+
+describe('job: what needs no database', () => {
+  // The lines the script prints and the code it would exit with.
+  async function job(args, readConfig) {
+    const lines = [];
+    const code = await runJob({ readConfig, args, print: (line) => lines.push(line) });
+
+    return { code, lines };
+  }
+
+  function readNoConfig() {
+    return assert.fail('The config must not be read without a job to run');
+  }
+
+  test('refuses a run without a name, and says how to call it, in one line', async () => {
+    assert.deepEqual(await job([], readNoConfig), {
+      code: 1,
+      lines: [`❌ Job failed: --name is required: npm run job -- --name=<job>, the job one of ${JOB_NAMES}`],
+    });
+  });
+
+  test('refuses a name that is no job, a name given twice and an argument it does not know, in one line', async () => {
+    const cases = [
+      [['--name=session.purge'], `--name must be one of: ${JOB_NAMES}`],
+      [['--name=task.cleanup', '--name=job_run.cleanup'], '--name is given twice: task.cleanup, job_run.cleanup'],
+      [['--name', '--force'], "Option '--name' argument is ambiguous."],
+      [['--name=task.cleanup', '--force'], "Unknown option '--force'"],
+    ];
+    const results = await Promise.all(cases.map(([args]) => job(args, readNoConfig)));
+
+    assert.deepEqual(results, cases.map(([, message]) => ({ code: 1, lines: [`❌ Job failed: ${message}`] })));
+  });
+
+  test('fails under the name of its job with the error of the connection, and with the code 1, when the database is out of reach', async () => {
+    const env = { ...(await createDownEnv()), ...REDIS_DOWN_ENV };
+
+    assert.deepEqual(await job([`--name=${JOB.TASK_CLEANUP}`], () => createTestConfig({ env })), {
+      code: 1,
+      lines: [`❌ ${JOB.TASK_CLEANUP} failed: connect ECONNREFUSED 127.0.0.1:${env.APP_DATABASE_PORT}`],
+    });
+  });
+
+  test('fails with one line when the config cannot be read', async () => {
+    const result = await job([`--name=${JOB.TASK_CLEANUP}`], () => {
+      throw new Error('Invalid environment variables:\n  - APP_HOST is required\n');
+    });
+
+    assert.deepEqual(result, { code: 1, lines: [`❌ ${JOB.TASK_CLEANUP} failed: Invalid environment variables: - APP_HOST is required`] });
   });
 });
 

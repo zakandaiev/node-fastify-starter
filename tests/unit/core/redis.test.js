@@ -4,6 +4,7 @@ import {
   createRedis,
   createRedisClients,
   publish,
+  readInfoField,
   REDIS_FAILURE,
   runRedisSafely,
 } from '#core/redis/index.js';
@@ -568,5 +569,37 @@ describe('createRedis: close', () => {
     ]);
     results.slice(0, 4).forEach(({ lingerMs }) => assert.ok(lingerMs < FAST_FAILURE_MS, `${lingerMs} ms`));
     assert.ok(results[4].lingerMs < 1500, `a Redis that loads its data held the process for ${results[4].lingerMs} ms`);
+  });
+});
+
+describe('readInfoField', () => {
+  const INFO = [
+    '# Server',
+    'redis_version:8.0.0',
+    'run_id:0123456789abcdef0123456789abcdef01234567',
+    'listener0:name=tcp,bind=*,bind=-::*,port=6379',
+    'config_file:',
+    '',
+    '# Memory',
+    'maxmemory_policy:allkeys-lru',
+    'maxmemory:0',
+    '',
+  ].join('\r\n');
+
+  test('gives the value of a field by its name in any section, colons and an empty value as they are, and null for a field the text lacks', () => {
+    assert.equal(readInfoField(INFO, 'run_id'), '0123456789abcdef0123456789abcdef01234567');
+    assert.equal(readInfoField(INFO, 'maxmemory_policy'), 'allkeys-lru');
+    assert.equal(readInfoField(INFO, 'maxmemory'), '0');
+    assert.equal(readInfoField(INFO, 'listener0'), 'name=tcp,bind=*,bind=-::*,port=6379');
+    assert.equal(readInfoField(INFO, 'config_file'), '');
+    assert.equal(readInfoField(INFO, 'loading'), null);
+    assert.equal(readInfoField(INFO, '# Memory'), null);
+    assert.equal(readInfoField('# Server\nrun_id:abc\nloading:0', 'loading'), '0');
+  });
+
+  test('requires the text of INFO and the name of a field', () => {
+    [[undefined, 'run_id'], [REDIS_FAILURE, 'run_id'], [INFO, ''], [INFO, undefined]].forEach(([text, name]) => {
+      assert.throws(() => readInfoField(text, name), TypeError);
+    });
   });
 });

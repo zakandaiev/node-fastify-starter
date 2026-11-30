@@ -23,12 +23,16 @@ export function createWorkerConfig(env) {
     // The attempts a row has, the one of its claim counted, before it fails for good.
     maxAttempts: 6,
 
-    // A row left this long after it was due, or after the end of its lease, is reported; the watch looks this often.
+    // A row left this long after it was due, or after the end of its lease, is reported by the job outbox.stuck_check of
+    // config.schedule.
     stuckAfter: '15m',
-    stuckCheckInterval: '1m',
 
     // A worker writes and never reads a cached table: a bump of a version that failed waits for this timer, not for
     // a read of its own.
     cacheRetryInterval: '30s',
+
+    // How long a stop waits for the scheduler and the loop: longer than config.db.transactionTimeout, so a batch under
+    // way ends; past it the database closes under what hangs on a server that has gone silent.
+    stopTimeout: '40s',
   });
 }

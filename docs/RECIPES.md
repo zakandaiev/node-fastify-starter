@@ -171,6 +171,9 @@ The row holds the key of its file in the storage, never the URL: the URL follows
 - The entity schema gives the URL in its place, `avatarUrl: nullable(url('…'))`, with an example. No column holds it:
   `tests/integration/schemas/entity.test.js` lists it among the computed fields and `avatar_key` among the columns the
   API does not tell.
+- **The column goes into `STORAGE_KEY_COLUMNS` of `src/enums/table.js`, with an index of its own.** The scheduled job
+  `storage.cleanup` removes every file older than a day that no listed column names: a column left out loses its files.
+  `tests/integration/enums/table.test.js` checks each listed column against the migrations and its index.
 
 ### 2. The option
 
@@ -376,7 +379,7 @@ await notify({
 - `payload.secret` holds what only the send reads: a web row never keeps it, and an email row loses it at its final
   status.
 - The worker learns a type one release before the API writes it: a row of a type the running worker does not know
-  waits for one that does, and the watch of stuck rows reports it after `config.worker.stuckAfter`.
+  waits for one that does, and the scheduled job `outbox.stuck_check` reports it after `config.worker.stuckAfter`.
 
 ### 4. The tests
 
@@ -384,3 +387,57 @@ await notify({
 - The event writes its rows, counted beside the rest of what it writes, and nothing when it fails
   (`tests/integration/core/auth/account.test.js` for the welcome).
 - In dev mode `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk` shows the email as a mail client does.
+
+## Add a scheduled job
+
+The scheduler lives in the worker: each slot of a job runs once whatever the number of workers, a slot missed while no
+worker ran is run at the next start, and a run never overlaps the one before it. `session.cleanup` is the example to
+copy: `deleteEndedSessions()` in `src/core/auth/session.js`, its record in `src/core/scheduler/jobs.js`, its settings in
+`src/config/schedule.js`.
+
+### 1. The name
+
+`src/enums/job.js` gets the name, as `job_runs` keeps it and `npm run job -- --name` takes it:
+`INVOICE_REMINDER: 'invoice.reminder'`.
+
+### 2. The work
+
+A function of the domain does one batch and returns what it did, so a run can stop at its ceiling and the next one goes
+on. A cleanup deletes in the shape of the others: `SELECT id … FORCE INDEX (…) ORDER BY …, id LIMIT :limit FOR UPDATE
+SKIP LOCKED`, then `deleteByIds(table, ids)` of `#core/db/index.js`, in
+`withTransaction(fn, { isolation: ISOLATION_LEVEL.READ_COMMITTED, retry: true })`, ages on the clock of the database
+(`CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND`, `convertStringToMicroseconds(keepFor)`).
+
+A writer that reaches the same rows through another secondary index locks in the other order and deadlocks with the
+cleanup: it goes by the primary key (read the ids without a lock, then `UPDATE … FORCE INDEX (PRIMARY) WHERE id IN
+(:ids)`), or it retries a lock conflict (`retryOnLockConflict`).
+
+### 3. The record and the settings
+
+```js
+// src/core/scheduler/jobs.js
+[JOB.INVOICE_REMINDER]: Object.freeze({
+  run: ({ settings, signal }) => runBatches(({ limit }) => remindUnpaid({ limit }), { ...settings, signal }),
+  requires: ['batchSize', 'maxBatches'],
+}),
+
+// src/config/schedule.js, under jobs
+[JOB.INVOICE_REMINDER]: { schedule: { dailyAt: '08:00' }, timeout: '10m', batchSize: 500, maxBatches: 20 },
+```
+
+- `run({ settings, slot, signal, cursor })` resolves with `{ count, isCapped, cursor }`, every field optional; a throw is
+  a failed run and an alert. `signal` ends at the `timeout` of the job and when the worker stops: check it between
+  batches (`runBatches` does).
+- `cursor` is what the run that ended last returned, for a record with `isResumable: true`: a job that walks a list
+  starts after it (`storage.cleanup`). Other jobs get `null`.
+- `isEnabled(config)` with `offReason` keeps a job off while the environment lacks what it needs: `alert.canary` without
+  an alert channel.
+- A schedule is `{ every: '15m', offset: '7m' }` or `{ dailyAt: 'HH:MM' }`, in UTC. Jobs over the same rows run at
+  different times. A job without its settings is off; `assertScheduleConfig()` checks the rest at the start.
+
+### 4. The tests
+
+- The batch of the domain: only the rows it should touch go, the limit is honoured
+  (`tests/integration/core/auth/session-cleanup.test.js`).
+- The record: `tests/unit/core/scheduler/jobs.test.js` checks every job has its handler and settings.
+- `npm run job -- --name=invoice.reminder` runs it once on the database of the `.env`, on the path of a scheduled run.

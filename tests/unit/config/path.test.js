@@ -1,8 +1,11 @@
-import { absPath, resolvePath } from '#config/path.js';
+import { absPath, resolvePath, workPath } from '#config/path.js';
+import { createWorkDir, runNode } from '#root/tests/helper/process.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
+
+const PRINT_PATHS = 'tests/fixture/print-paths.js';
 
 describe('absPath', () => {
   test('is frozen and points at the project root, whatever the working directory', () => {
@@ -20,7 +23,21 @@ describe('absPath', () => {
     assert.equal(absPath.route, nodePath.join(absPath.root, 'src', 'routes'));
     assert.equal(absPath.migration, nodePath.join(absPath.root, 'migrations'));
     assert.equal(absPath.public, nodePath.join(absPath.root, 'public'));
-    assert.equal(absPath.upload, nodePath.join(absPath.root, 'upload'));
+  });
+});
+
+describe('workPath', () => {
+  test('is frozen and puts the files of the process under its working directory, where its .env is', () => {
+    assert.ok(Object.isFrozen(workPath));
+    assert.equal(workPath.upload, nodePath.resolve(process.cwd(), 'upload'));
+  });
+
+  test('follows the working directory of a process started elsewhere, such as a worker a test spawns', async (t) => {
+    const cwd = await createWorkDir(t);
+    const { code, stdout } = await runNode(PRINT_PATHS, { cwd });
+
+    assert.equal(code, 0);
+    assert.deepEqual(JSON.parse(stdout), { root: absPath.root, upload: nodePath.join(cwd, 'upload') });
   });
 });
 

@@ -1,5 +1,5 @@
 import { getFreePort } from '#root/tests/helper/process.js';
-import { sendRawRequest } from '#root/tests/helper/socket.js';
+import { parseRawResponse, sendRawRequest } from '#root/tests/helper/socket.js';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { describe, test } from 'node:test';
@@ -94,5 +94,31 @@ describe('sendRawRequest', () => {
       sendRawRequest(stalled, 'GET / HTTP/1.1\r\n\r\n', { timeoutMs: SHORT_TIMEOUT_MS }),
       /the server kept the connection open for 200 ms/,
     );
+  });
+});
+
+describe('parseRawResponse', () => {
+  test('gives the status, the headers by their names in lower case and the body as text', () => {
+    const text = 'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 5\r\nX-Note: a: b\r\n\r\n{"status":"error"}';
+
+    assert.deepEqual(parseRawResponse(text), {
+      statusLine: 'HTTP/1.1 503 Service Unavailable',
+      statusCode: 503,
+      headers: { 'content-type': 'application/json', 'retry-after': '5', 'x-note': 'a: b' },
+      body: '{"status":"error"}',
+    });
+  });
+
+  test('gives an empty body to an answer that has none, such as the answer to HEAD', () => {
+    assert.equal(parseRawResponse('HTTP/1.1 404 Not Found\r\nContent-Length: 12\r\n\r\n').body, '');
+  });
+
+  test('throws on a text without the end of a head: a connection dropped before its answer is not an answer', () => {
+    ['', 'HTTP/1.1 200 OK\r\nContent-Length: 100'].forEach((text) => {
+      assert.throws(() => parseRawResponse(text), {
+        name: 'Error',
+        message: `parseRawResponse(text) requires the head of an answer: the server wrote ${text.length} bytes without one`,
+      });
+    });
   });
 });

@@ -203,6 +203,13 @@ describe('createQuery: the statement and its options', () => {
     assert.doesNotThrow(() => createQuery(UPDATE_SQL, {}, { isTimeLimited: false }));
     assert.doesNotThrow(() => createQuery('(SELECT 1) UNION (SELECT 2)', {}, { isTimeLimited: true }));
   });
+
+  test('requires a signal to be an AbortSignal, and takes one on any statement', () => {
+    [{ aborted: false }, 'signal', null].forEach((signal) => {
+      assert.throws(() => createQuery(LIST_SQL, {}, { signal }), { name: 'TypeError', message: `${SIGNATURE} requires signal to be an AbortSignal` });
+    });
+    assert.doesNotThrow(() => createQuery(UPDATE_SQL, {}, { signal: new AbortController().signal }));
+  });
 });
 
 describe('createQuery: the steps', () => {
@@ -282,6 +289,18 @@ describe('createQuery: the steps', () => {
       assert.throws(() => createQuery(LIST_SQL).cache(options), reason, JSON.stringify(options));
     });
     assert.doesNotThrow(() => createQuery(LIST_SQL).cache({ tables: [TABLE.USERS, TABLE.GROUPS], ttl: '5m' }));
+  });
+
+  test('cache() refuses a query with a signal, a read and a write alike: the callers of one key share one read, and a cut write may commit with no bump', () => {
+    const { signal } = new AbortController();
+
+    [LIST_SQL, UPDATE_SQL].forEach((sql) => {
+      assert.throws(() => addCache(createQuery(sql, {}, { signal })), {
+        name: 'TypeError',
+        message: `${SIGNATURE}.cache({ tables, ttl }) takes a query without a signal: the callers of one key share one read, and a write cut by its signal may commit all the same, with no bump of its tables`,
+      }, sql);
+    });
+    assert.doesNotThrow(() => addCache(createQuery(LIST_SQL, {}, { signal: undefined })));
   });
 
   test('refuses a key of the binding that a step can bind, whatever the payload', () => {
@@ -544,6 +563,25 @@ describe('createQuery: the statements it runs', () => {
     }));
 
     assert.deepEqual(limits, cases.map(([, expected]) => expected));
+  });
+
+  test('gives its signal to the statement and to its count, a write included, and no signal when it has none', async () => {
+    const { signal } = new AbortController();
+    const cases = [
+      [createQuery(LIST_SQL, {}, { signal }).paginate({}), [signal, signal]],
+      [createQuery(UPDATE_SQL, { status: 'blocked', id: USER_ID }, { signal }), [signal]],
+      [createQuery(LIST_SQL).paginate({}), [false, false]],
+      [addCache(createQuery(LIST_SQL)).paginate({}), [false, false]],
+    ];
+    const signals = await Promise.all(cases.map(async ([query]) => {
+      const db = createFakeDb();
+
+      await execute(query, db);
+
+      return db.calls.map((call) => (Object.hasOwn(call.options, 'signal') ? call.options.signal : false));
+    }));
+
+    assert.deepEqual(signals, cases.map(([, expected]) => expected));
   });
 
   test('a cached read checks its values first: one the binder refuses fails before the database is asked', async () => {

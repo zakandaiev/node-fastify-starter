@@ -22,9 +22,13 @@ const DURATION_KEYS = Object.freeze([
   'slowQueryThreshold',
   'lockWaitTimeout',
   'transactionTimeout',
+  'verifyTimeout',
+  'closeTimeout',
+  'keepAliveDelay',
   'migrationLockTimeout',
   'migrationTableLockTimeout',
   'migrationIdleTimeout',
+  'migrationReferenceStaleAfter',
 ]);
 
 describe('createDb', () => {
@@ -51,7 +55,7 @@ describe('createDb', () => {
   });
 
   test('refuses a duration that is zero, below zero or not a duration, each of them: one read on a rare path only would fail on the day that path is taken', () => {
-    const refusal = /config\.db requires connectTimeout, statementTimeout, slowQueryThreshold, lockWaitTimeout, transactionTimeout, migrationLockTimeout, migrationTableLockTimeout, migrationIdleTimeout to be above zero/;
+    const refusal = /config\.db requires connectTimeout, statementTimeout, slowQueryThreshold, lockWaitTimeout, transactionTimeout, verifyTimeout, closeTimeout, keepAliveDelay, migrationLockTimeout, migrationTableLockTimeout, migrationIdleTimeout, migrationReferenceStaleAfter to be above zero/;
 
     DURATION_KEYS.forEach((key) => {
       assert.throws(() => createDb({ ...DB_CONFIG, [key]: '0s' }), refusal, key);
@@ -124,6 +128,28 @@ describe('db.query', () => {
 
     await assert.rejects(db.ping(), (error) => error instanceof DbError && error.isFatal === true);
     await assert.rejects(db.verify(), (error) => error instanceof DbError && error.code === 'ECONNREFUSED');
+  });
+
+  test('asks for no connection with a signal that has aborted: the statement and ping() reject with its reason, and nothing is logged', async (t) => {
+    const sink = createLogSink();
+    const { db, run } = await createDownDb(t, { logger: { level: 'debug', stream: sink.stream } });
+    const reason = new Error('The caller has given up');
+    const signal = AbortSignal.abort(reason);
+
+    await assert.rejects(run(() => db.query('SELECT 1', {}, { signal })), (error) => error === reason);
+    await assert.rejects(db.ping({ signal }), (error) => error === reason);
+    assert.deepEqual(sink.lines, []);
+    assert.deepEqual([db.getStats().activeCount, db.getStats().queueLength], [0, 0]);
+  });
+
+  test('refuses a signal that is not an AbortSignal before it asks for a connection', async (t) => {
+    const { db, run } = await createDownDb(t);
+    const refusal = { name: 'TypeError', message: 'withConnection(fn, { signal }) requires signal to be an AbortSignal' };
+
+    await Promise.all([{ aborted: true }, 'signal', null].map(async (signal) => {
+      await assert.rejects(run(() => db.query('SELECT 1', {}, { signal })), refusal);
+      await assert.rejects(db.ping({ signal }), refusal);
+    }));
   });
 });
 

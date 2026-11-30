@@ -47,11 +47,12 @@ export function successBody(response, data) {
   };
 }
 
-export function errorBody(response, code, message) {
+export function errorBody(response, code, message, data) {
   return {
     status: 'error',
     code,
     message,
+    ...(data !== undefined && { data }),
     meta: { requestId: readRequestId(response) },
   };
 }

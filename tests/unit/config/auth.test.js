@@ -1,7 +1,7 @@
 import { createConfig } from '#config/index.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
-import { convertStringToMs, convertStringToSeconds } from '#utils/date.js';
+import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
 import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -84,6 +84,12 @@ describe('config.auth', () => {
     const { auth, db } = createConfig(createTestEnv());
 
     assert.ok(convertStringToMs(auth.readTimeout) > convertStringToMs(db.connectTimeout));
+  });
+
+  test('gives an attempt of the rotation a deadline above the wait for a lock, in the whole seconds the server counts: a held row fails the attempt first', () => {
+    const { auth, db } = createConfig(createTestEnv());
+
+    assert.ok(convertStringToSeconds(auth.rotateTimeout) > convertStringToWholeSeconds(db.lockWaitTimeout), auth.rotateTimeout);
   });
 
   test('has no admin email without APP_ADMIN_EMAILS', () => {

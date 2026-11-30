@@ -1,10 +1,10 @@
-import { assertDurations, convertStringToSeconds } from '#utils/date.js';
-import { isNonEmptyString, isPositiveInteger } from '#utils/type.js';
+import { assertDurations, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
+import { isNonEmptyString, isObject, isPositiveInteger } from '#utils/type.js';
 
 // In seconds: the least a token or a mark can live.
 export const TTL_MIN = 1;
 
-const DURATION_KEYS = Object.freeze(['accessTtl', 'refreshTtl', 'sessionMaxAge', 'registryMemoryTtl', 'readTimeout']);
+const DURATION_KEYS = Object.freeze(['accessTtl', 'refreshTtl', 'sessionMaxAge', 'registryMemoryTtl', 'readTimeout', 'rotateTimeout']);
 const LIMIT_KEYS = Object.freeze(['accessTokenMaxBytes', 'maxSessions', 'registryMemoryMaxEntries']);
 
 export function readLifetimes(authConfig) {
@@ -35,6 +35,21 @@ export function assertAuthConfig(authConfig) {
 
   if (!isNonEmptyString(authConfig.refreshRoute)) {
     throw new TypeError('config.auth requires refreshRoute: the route the refresh cookie rides to');
+  }
+
+  return true;
+}
+
+// A rotation may wait for its row as long as the server lets a statement wait for a lock, which it counts in whole
+// seconds. The deadline of an attempt comes after that wait, or a row another session holds would cut the attempt as a
+// lost connection, its outcome unknown, where the server fails it cleanly and it is sent once more.
+export function assertRotateTimeout(authConfig, dbConfig) {
+  if (!isObject(authConfig) || !isObject(dbConfig)) {
+    throw new TypeError('assertRotateTimeout(authConfig, dbConfig) requires the auth and the db sections of the config');
+  }
+
+  if (convertStringToSeconds(authConfig.rotateTimeout) <= convertStringToWholeSeconds(dbConfig.lockWaitTimeout)) {
+    throw new TypeError('config.auth requires rotateTimeout to be above db.lockWaitTimeout in the whole seconds the server waits for a lock');
   }
 
   return true;

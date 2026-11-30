@@ -1,5 +1,6 @@
 import { createConfig } from '#config/index.js';
 import { readLastRowLeaseMs } from '#core/outbox/drain.js';
+import { JOB } from '#enums/job.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { convertStringToMs } from '#utils/date.js';
@@ -7,7 +8,7 @@ import { spread } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-const DURATION_KEYS = ['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'stuckCheckInterval', 'cacheRetryInterval'];
+const DURATION_KEYS = ['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'cacheRetryInterval', 'stopTimeout'];
 const COUNT_KEYS = ['batchSize', 'maxAttempts'];
 
 // DNS, the connection, the greeting, EHLO, STARTTLS with its handshake, EHLO again, AUTH, MAIL FROM, RCPT TO, DATA and
@@ -63,11 +64,18 @@ describe('config.worker', () => {
     assert.ok(readLastRowLeaseMs(convertStringToMs(worker.lease)) >= SEND_STEPS * convertStringToMs(notification.channelTimeout));
   });
 
-  test('reports a row as stuck only after it has waited longer than a poll, and looks for such a row more often than that wait', () => {
-    const { pollInterval, stuckAfter, stuckCheckInterval } = buildConfig().worker;
+  test('reports a row as stuck only after it has waited longer than a poll, and leaves the look for such a row to the schedule', () => {
+    const { worker, schedule } = buildConfig();
 
-    assert.ok(convertStringToMs(stuckAfter) > convertStringToMs(pollInterval));
-    assert.ok(convertStringToMs(stuckCheckInterval) < convertStringToMs(stuckAfter));
+    assert.ok(convertStringToMs(worker.stuckAfter) > convertStringToMs(worker.pollInterval));
+    assert.equal(Object.hasOwn(worker, 'stuckCheckInterval'), false);
+    assert.ok(Object.hasOwn(schedule.jobs, JOB.OUTBOX_STUCK_CHECK));
+  });
+
+  test('waits at its stop for the scheduler and the loop longer than a transaction may take, then closes the database under what hangs', () => {
+    const { worker, db } = buildConfig();
+
+    assert.ok(convertStringToMs(worker.stopTimeout) > convertStringToMs(db.transactionTimeout));
   });
 
   test('is frozen with its list of waits, and a test replaces one value of it', () => {

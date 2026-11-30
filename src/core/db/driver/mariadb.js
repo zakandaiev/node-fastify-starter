@@ -17,7 +17,12 @@ import {
 import { CHARSET } from '#enums/collation.js';
 import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
 import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
-import { pLimit } from '#utils/async.js';
+import {
+  assertSignal,
+  isTimeoutError,
+  pLimit,
+  withTimeout,
+} from '#utils/async.js';
 import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
 import { compact } from '#utils/object.js';
 import { isArray, isFunction, isNonEmptyString } from '#utils/type.js';
@@ -53,6 +58,17 @@ const SEVERAL_STATEMENTS_MESSAGE = 'script.query(sql, binding) takes one stateme
 const SEVERAL_STATEMENTS_CODE = 'SEVERAL_STATEMENTS';
 
 const ABORTED_MESSAGE = 'The connection was closed with a statement in flight';
+
+const VERIFY_TIMEOUT_MESSAGE = 'The database did not answer the check of its server within config.db.verifyTimeout: it took the connection and stayed silent';
+const VERIFY_TIMEOUT_CODE = 'VERIFY_TIMEOUT';
+
+const CLOSE_TIMEOUT_MESSAGE = 'The pool of the database did not close within config.db.closeTimeout';
+const CLOSE_TIMEOUT_CODE = 'CLOSE_TIMEOUT';
+
+const ABORT_EVENT = 'abort';
+const CONNECTION_EVENT = 'connection';
+const CLOSE_EVENT = 'close';
+const REJECTED = 'rejected';
 
 const UNREADABLE_JSON_CODE = 'UNREADABLE_JSON';
 const DUPLICATE_COLUMN_CODE = 'DUPLICATE_COLUMN';
@@ -152,6 +168,9 @@ function toConnectionOptions(config) {
     namedPlaceholders: false,
     multipleStatements: false,
     connectTimeout: convertStringToMs(config.connectTimeout),
+    // Node passes the delay on to TCP in whole seconds, rounded down: one below a second is no delay TCP takes.
+    enableKeepAlive: true,
+    keepAliveInitialDelay: convertStringToMs(config.keepAliveDelay),
     typeCast: castField,
     // With the capability announced and no stream to read from, mysql2 fails LOAD DATA LOCAL on the client
     // while the server goes on with the rest of a script. Without it the server refuses the statement itself.
@@ -276,34 +295,88 @@ async function connect(state) {
   }
 }
 
-async function acquire(state) {
+// A connection that comes out after the signal has aborted has had nothing sent: it goes back unused. One that is out
+// is cut by an abort, during the session statement too: a server that greets and then goes silent leaves that one
+// unanswered as well. The statement in flight then fails as a lost connection.
+async function runOnConnection(state, fn, signal) {
   const connection = await connect(state);
 
-  await initSession(connection, state.sessionSql);
+  if (signal?.aborted) {
+    connection.release();
 
-  return connection;
+    throw signal.reason;
+  }
+
+  function onAbort() {
+    abort(connection);
+  }
+
+  signal?.addEventListener(ABORT_EVENT, onAbort, { once: true });
+
+  try {
+    await initSession(connection, state.sessionSql);
+
+    return await fn(connection);
+  } finally {
+    signal?.removeEventListener(ABORT_EVENT, onAbort);
+    connection.release();
+  }
 }
 
-async function withConnection(state, fn) {
+// The gate cannot take a waiter out of its queue: one whose caller has given up stays there until its turn, which it
+// passes on at once, and until then it is not counted against the queue.
+function readQueueLength(state) {
+  return Math.max(0, state.gate.pendingCount - state.abandonedCount);
+}
+
+// The caller of a waiter whose signal aborts in the queue is answered at once, and its turn opens no connection. A turn
+// that has begun is waited for: an abort cuts its connection, or gives one still opening back as soon as it is open.
+async function waitForTurn(state, fn, signal) {
+  const { promise: whenAborted, reject } = Promise.withResolvers();
+
+  function onAbort() {
+    state.abandonedCount += 1;
+    reject(signal.reason);
+  }
+
+  function takeTurn() {
+    signal.removeEventListener(ABORT_EVENT, onAbort);
+
+    if (signal.aborted) {
+      state.abandonedCount -= 1;
+
+      return false;
+    }
+
+    return runOnConnection(state, fn, signal);
+  }
+
+  signal.addEventListener(ABORT_EVENT, onAbort, { once: true });
+
+  try {
+    return await Promise.race([state.gate(takeTurn), whenAborted]);
+  } finally {
+    signal.removeEventListener(ABORT_EVENT, onAbort);
+  }
+}
+
+async function withConnection(state, fn, { signal } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('withConnection(fn) requires a function');
   }
 
-  if (state.gate.activeCount >= state.connectionLimit && state.gate.pendingCount >= state.queueLimit) {
+  assertSignal(signal, 'withConnection(fn, { signal })');
+  signal?.throwIfAborted();
+
+  if (state.gate.activeCount >= state.connectionLimit && readQueueLength(state) >= state.queueLimit) {
     state.rejectedCount += 1;
 
     throw createOverloadError();
   }
 
-  return state.gate(async () => {
-    const connection = await acquire(state);
-
-    try {
-      return await fn(connection);
-    } finally {
-      connection.release();
-    }
-  });
+  return signal
+    ? waitForTurn(state, fn, signal)
+    : state.gate(() => runOnConnection(state, fn));
 }
 
 // The text protocol has no parameters: every value is written into the statement here, escaped, at the place
@@ -397,8 +470,19 @@ async function checkServer(state, connection) {
   return server.version;
 }
 
-function verify(state) {
-  return withConnection(state, (connection) => checkServer(state, connection));
+// At the start nothing else ends the wait for a database that has greeted and then gone silent: the process would hang
+// there, its health answered as alive.
+async function verify(state) {
+  try {
+    return await withTimeout(
+      (signal) => withConnection(state, (connection) => checkServer(state, connection), { signal }),
+      state.verifyTimeoutMs,
+    );
+  } catch (error) {
+    throw isTimeoutError(error)
+      ? new DbError(VERIFY_TIMEOUT_MESSAGE, { code: VERIFY_TIMEOUT_CODE, cause: error })
+      : error;
+  }
 }
 
 // The 503 a busy server is answered with belongs to a request: what runs a script is told the error itself.
@@ -567,12 +651,60 @@ async function withScript(state, options, fn) {
   }
 }
 
-async function ping(state) {
-  await withConnection(state, (connection) => run(connection, PING_SQL));
+async function ping(state, { signal } = {}) {
+  await withConnection(state, (connection) => run(connection, PING_SQL), { signal });
 
   return true;
 }
 
+// The sockets of the connections the pool has opened, for close(): mysql2 sends COM_QUIT and leaves the socket to the
+// server, so one the server keeps open, or one whose statement is never answered, would keep the process up.
+function trackSockets(pool) {
+  const sockets = new Set();
+
+  pool.on(CONNECTION_EVENT, ({ stream }) => {
+    sockets.add(stream);
+    stream.once(CLOSE_EVENT, () => sockets.delete(stream));
+  });
+
+  return sockets;
+}
+
+function waitForClose(socket) {
+  return new Promise((resolve) => {
+    socket.once(CLOSE_EVENT, resolve);
+  });
+}
+
+// COM_QUIT of a connection goes out behind the statement it runs, and is written by the time end() settles: a socket
+// still open then is ended after it, and waited for.
+async function endPool(state, signal) {
+  const [ending] = await Promise.allSettled([state.pool.end()]);
+
+  if (signal.aborted) {
+    return false;
+  }
+
+  state.sockets.forEach((socket) => socket.end());
+  await Promise.all([...state.sockets].map((socket) => waitForClose(socket)));
+
+  if (ending.status === REJECTED) {
+    throw toDbError(ending.reason);
+  }
+
+  return true;
+}
+
+function cutSockets(state, cause) {
+  const count = state.sockets.size;
+
+  state.sockets.forEach((socket) => socket.destroy());
+
+  return new DbError(`${CLOSE_TIMEOUT_MESSAGE}: ${count} of its connections were cut`, { code: CLOSE_TIMEOUT_CODE, cause });
+}
+
+// Past the deadline whatever is still open is cut, and the close fails: it was no clean stop. Once it has settled, no
+// socket of the pool keeps the process up.
 async function close(state) {
   if (state.isClosed) {
     return false;
@@ -581,9 +713,11 @@ async function close(state) {
   state.isClosed = true;
 
   try {
-    await state.pool.end();
+    await withTimeout((signal) => endPool(state, signal), state.closeTimeoutMs, { isUnref: true });
   } catch (error) {
-    throw toDbError(error);
+    throw isTimeoutError(error)
+      ? cutSockets(state, error)
+      : error;
   }
 
   return true;
@@ -594,7 +728,7 @@ function getStats(state) {
     connectionLimit: state.connectionLimit,
     queueLimit: state.queueLimit,
     activeCount: state.gate.activeCount,
-    queueLength: state.gate.pendingCount,
+    queueLength: readQueueLength(state),
     rejectedCount: state.rejectedCount,
     timeoutCount: state.timeoutCount,
   };
@@ -629,6 +763,7 @@ export function createMariadbDriver(config) {
   const pool = createPool(toPoolOptions(connectionOptions, config));
   const state = {
     pool,
+    sockets: trackSockets(pool),
     connectionOptions,
     sessionSql: buildPoolSessionSql(config),
     gate: pLimit(config.connectionLimit),
@@ -636,6 +771,9 @@ export function createMariadbDriver(config) {
     connectionLimit: config.connectionLimit,
     queueLimit: config.queueLimit,
     timeLimitPrefix: `SET STATEMENT max_statement_time=${convertStringToSeconds(config.statementTimeout)} FOR `,
+    verifyTimeoutMs: convertStringToMs(config.verifyTimeout),
+    closeTimeoutMs: convertStringToMs(config.closeTimeout),
+    abandonedCount: 0,
     rejectedCount: 0,
     timeoutCount: 0,
     isClosed: false,

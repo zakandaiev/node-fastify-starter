@@ -15,13 +15,15 @@ const LIST_SQL = `SELECT id, type, payload, read_at, created_at FROM notificatio
 const FIND_SQL = `SELECT id FROM notifications WHERE id = :id AND ${INBOX_CONDITION}`;
 const MARK_SQL = `UPDATE notifications SET read_at = CURRENT_TIMESTAMP(3) WHERE id = :id AND ${INBOX_CONDITION} AND read_at IS NULL`;
 
-// Without the index named, the server may read a small table by the index of the ready rows, which holds the sent rows
-// of every user, and lock them all: those the worker is about to record among them.
-const MARK_ALL_SQL = `
-  UPDATE notifications FORCE INDEX (idx_notifications_inbox)
-  SET read_at = CURRENT_TIMESTAMP(3)
+// Two statements, not one UPDATE through the inbox: that locks an entry of the index before its row, and the cleanup,
+// which holds the row, then waits for the entry to delete it, a deadlock. read_at is in no index: the UPDATE by the
+// primary key locks the rows alone, and waits only for those a cleanup holds.
+const UNREAD_SQL = `
+  SELECT id
+  FROM notifications FORCE INDEX (idx_notifications_inbox)
   WHERE ${INBOX_CONDITION} AND read_at IS NULL
 `;
+const MARK_LIST_SQL = 'UPDATE notifications FORCE INDEX (PRIMARY) SET read_at = CURRENT_TIMESTAMP(3) WHERE id IN (:ids) AND read_at IS NULL';
 
 function toInbox(userId) {
   return {
@@ -58,7 +60,14 @@ export async function markRead(userId, id) {
 }
 
 export async function markAllRead(userId) {
-  const query = await createQuery(MARK_ALL_SQL, toInbox(userId)).execute();
+  const unread = await createQuery(UNREAD_SQL, toInbox(userId)).execute();
+  const ids = unread.fetchAll().map((row) => row.id);
+
+  if (!ids.length) {
+    return 0;
+  }
+
+  const query = await createQuery(MARK_LIST_SQL, { ids }).execute();
 
   return query.affectedRows();
 }

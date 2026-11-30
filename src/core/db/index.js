@@ -10,7 +10,7 @@ import {
 } from '#core/db/transaction.js';
 import { camelToSnakeKey, rowToCamel } from '#utils/case.js';
 import { assertDurations, convertStringToMs } from '#utils/date.js';
-import { UUID_LENGTH } from '#utils/id.js';
+import { isUuid, UUID_LENGTH } from '#utils/id.js';
 import { mapKeys } from '#utils/object.js';
 import {
   isArray,
@@ -44,9 +44,13 @@ const DURATION_KEYS = Object.freeze([
   'slowQueryThreshold',
   'lockWaitTimeout',
   'transactionTimeout',
+  'verifyTimeout',
+  'closeTimeout',
+  'keepAliveDelay',
   'migrationLockTimeout',
   'migrationTableLockTimeout',
   'migrationIdleTimeout',
+  'migrationReferenceStaleAfter',
 ]);
 
 // A UUID follows the prefix in the name of the database "verify" builds, and a name holds 64 characters.
@@ -124,17 +128,25 @@ async function runTimed(state, log, connection, statement, options) {
 
 // The values are checked and written into the statement first: a wrong binding fails here, before a connection
 // is taken or waited for. Inside withTransaction() the statement goes to the connection of the transaction,
-// and there it has no time limit: one cut in the middle leaves the rest of the transaction to run on half of the data.
-async function query(state, sql, binding = {}, { isTimeLimited = false } = {}) {
+// with no time limit and no signal: one cut in the middle leaves the rest to run on half of the data.
+async function query(state, sql, binding = {}, { isTimeLimited = false, signal } = {}) {
   const context = getContext();
-  const statement = { sql, prepared: state.driver.prepare(sql, binding) };
   const transaction = findTransaction(context, state.driver);
+
+  if (transaction && signal !== undefined) {
+    throw new TypeError('db.query(sql, binding, { signal }) takes no signal inside withTransaction(): the transaction has a deadline of its own');
+  }
+
+  const statement = { sql, prepared: state.driver.prepare(sql, binding) };
 
   if (transaction) {
     return runInTransaction(transaction, (connection) => runTimed(state, context.log, connection, statement));
   }
 
-  return state.driver.withConnection((connection) => runTimed(state, context.log, connection, statement, { isTimeLimited }));
+  return state.driver.withConnection(
+    (connection) => runTimed(state, context.log, connection, statement, { isTimeLimited }),
+    { signal },
+  );
 }
 
 export function createDb(config) {
@@ -332,6 +344,24 @@ export async function updateReturning(table, patch, { where, returning } = {}) {
   return isInTransaction()
     ? updateAndRead()
     : withTransaction(updateAndRead);
+}
+
+// The second statement of a delete in batches, after the locked read of the ids: without the index named the server
+// reads the whole table and waits for every row another session holds.
+export async function deleteByIds(table, ids) {
+  if (!isArray(ids) || !ids.every((id) => isUuid(id))) {
+    throw new TypeError('deleteByIds(table, ids) requires the ids of the rows: a list of UUIDs');
+  }
+
+  if (!ids.length) {
+    return 0;
+  }
+
+  const { driver, query: run } = getDb();
+  const sql = `DELETE FROM ${driver.quoteName(table)} FORCE INDEX (PRIMARY) WHERE id IN (:ids)`;
+  const { affectedRows } = await invalidateAfterWrite([table], () => run(sql, { ids }));
+
+  return affectedRows;
 }
 
 // The clock of the database, which every process shares: the clocks of two app instances may differ.

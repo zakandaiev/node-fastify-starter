@@ -12,12 +12,15 @@ import {
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
 const TIMEOUT_ERROR_NAME = 'TimeoutError';
+const REJECTED = 'rejected';
 
 const RETRY_FIRST_ATTEMPT = 1;
 const RETRY_RETRIES = 3;
 const RETRY_MIN_DELAY_MS = 100;
 const RETRY_MAX_DELAY_MS = 5000;
 const RETRY_FACTOR = 2;
+
+const BATCHES_SIGNATURE = 'runBatches(runBatch, options)';
 
 export function isTimeoutError(error) {
   return error?.name === TIMEOUT_ERROR_NAME;
@@ -33,10 +36,22 @@ function assertFunction(fn, name) {
   }
 }
 
-function assertSignal(signal, name) {
+export function assertSignal(signal, signature) {
   if (signal !== undefined && !(signal instanceof AbortSignal)) {
-    throw new TypeError(`${name} requires signal to be an AbortSignal`);
+    throw new TypeError(`${signature} requires signal to be an AbortSignal`);
   }
+
+  return true;
+}
+
+// The error a deadline aborts with: isTimeoutError() tells it from an abort of a caller, and so does the http client.
+// Its stack starts at the caller: V8 keeps ten frames, and the two that build it would push out who set the deadline.
+export function createTimeoutError(message) {
+  const error = new DOMException(message, TIMEOUT_ERROR_NAME);
+
+  Error.captureStackTrace(error, createTimeoutError);
+
+  return error;
 }
 
 export async function sleep(ms, { signal } = {}) {
@@ -77,7 +92,7 @@ export async function withTimeout(fn, ms, { signal, isUnref = false } = {}) {
   signal?.throwIfAborted();
 
   // Created here, not in the timer callback: the stack then shows who called withTimeout().
-  const timeoutError = new DOMException(`The operation timed out after ${ms} ms`, TIMEOUT_ERROR_NAME);
+  const timeoutError = createTimeoutError(`The operation timed out after ${ms} ms`);
   const controller = new AbortController();
   const { promise: whenAborted, reject } = Promise.withResolvers();
 
@@ -184,6 +199,23 @@ async function mapFrom(items, fn, index, results) {
   return mapFrom(items, fn, index + 1, results);
 }
 
+// Every promise settles first: a failure leaves none of the others running unheld. The first failure in the order of the
+// list is what rejects; otherwise the values, in that order.
+export async function settleAll(promises) {
+  if (!isArray(promises)) {
+    throw new TypeError('settleAll(promises) requires a list of promises or values');
+  }
+
+  const outcomes = await Promise.allSettled(promises);
+  const failed = outcomes.find((outcome) => outcome.status === REJECTED);
+
+  if (failed) {
+    throw failed.reason;
+  }
+
+  return outcomes.map((outcome) => outcome.value);
+}
+
 // One item at a time, in the order of the list: the first failure ends the series, and fn is not called
 // for what follows it.
 export async function mapSeries(items, fn) {
@@ -194,6 +226,43 @@ export async function mapSeries(items, fn) {
   assertFunction(fn, 'mapSeries(items, fn)');
 
   return mapFrom([...items], fn, 0, []);
+}
+
+async function runBatchFrom(runBatch, options, progress) {
+  const { batchSize, maxBatches, signal } = options;
+
+  if (signal?.aborted) {
+    return { ...progress, isCapped: true };
+  }
+
+  const done = await runBatch({ limit: batchSize, batch: progress.batches });
+
+  if (!isNonNegativeInteger(done) || done > batchSize) {
+    throw new TypeError(`${BATCHES_SIGNATURE} requires a batch to resolve with what it did: an integer from 0 to ${batchSize}`);
+  }
+
+  const next = { count: progress.count + done, batches: progress.batches + 1 };
+
+  if (done < batchSize) {
+    return { ...next, isCapped: false };
+  }
+
+  return next.batches === maxBatches
+    ? { ...next, isCapped: true }
+    : runBatchFrom(runBatch, options, next);
+}
+
+// A batch that comes back short ends the work. The signal is read before each batch only: one under way ends and counts.
+export async function runBatches(runBatch, { batchSize, maxBatches, signal } = {}) {
+  assertFunction(runBatch, BATCHES_SIGNATURE);
+
+  if (!isPositiveInteger(batchSize) || !isPositiveInteger(maxBatches)) {
+    throw new TypeError(`${BATCHES_SIGNATURE} requires batchSize and maxBatches to be positive integers`);
+  }
+
+  assertSignal(signal, BATCHES_SIGNATURE);
+
+  return runBatchFrom(runBatch, { batchSize, maxBatches, signal }, { count: 0, batches: 0 });
 }
 
 // A linked list, not an array: shift() on a long array takes time proportional to its length.

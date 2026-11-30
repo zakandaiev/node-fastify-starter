@@ -31,9 +31,10 @@ import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { sortBy } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
-import { convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
-import { uuidv7 } from '#utils/id.js';
+import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
+import { UUID_LENGTH, uuidTimestamp, uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
+import { escapeLikePattern } from '#utils/string.js';
 import {
   isArray,
   isBoolean,
@@ -98,6 +99,11 @@ const ROW_STATE_SQL = `SELECT is_dirty FROM ${TABLE} WHERE ${ROW_KEY}`;
 // for the wait: it would cut the wait short, and GET_LOCK answers NULL then.
 const LOCK_SQL = 'SET STATEMENT max_statement_time = 0 FOR SELECT DATABASE() AS name, GET_LOCK(CONCAT(:prefix, DATABASE()), :timeout) AS result';
 const UNLOCK_SQL = 'SELECT RELEASE_LOCK(CONCAT(:prefix, DATABASE())) AS result';
+
+const REFERENCES_SQL = 'SELECT schema_name AS name, CURRENT_TIMESTAMP(3) AS now FROM information_schema.schemata WHERE schema_name LIKE :pattern';
+const LIKE_ANY_REST = '%';
+const ID_UNDERSCORE = '_';
+const ID_DASH = '-';
 const HOLDER_SQL = 'SELECT IS_USED_LOCK(CONCAT(:prefix, DATABASE())) AS holder';
 
 // A statement of a file that needs a table another session holds would wait for a day by default, with every
@@ -178,6 +184,7 @@ function createJob(options, signature) {
     idleTimeout: config.db.migrationIdleTimeout,
     poolLockTimeout: config.db.lockWaitTimeout,
     referencePrefix: config.db.migrationReferencePrefix,
+    referenceStaleAfterMs: convertStringToMs(config.db.migrationReferenceStaleAfter),
   };
 }
 
@@ -936,6 +943,33 @@ async function dropReference(run, reference) {
     : [`the database ${reference} that "verify" has built could not be dropped: drop it by hand`];
 }
 
+// A reference of a run that was killed carries its moment in its name. Only a name of exactly that form goes: another
+// database that merely starts with the prefix, or a reference younger than the setting, which a run may still build.
+function isStaleReference(run, name, nowMs) {
+  if (name.length !== run.referencePrefix.length + UUID_LENGTH || !name.startsWith(run.referencePrefix)) {
+    return false;
+  }
+
+  const createdAt = uuidTimestamp(name.slice(run.referencePrefix.length).replaceAll(ID_UNDERSCORE, ID_DASH));
+
+  return createdAt !== null && nowMs - createdAt >= run.referenceStaleAfterMs;
+}
+
+async function dropStaleReference(run, name) {
+  const isDropped = await isDone(() => run.query(`DROP DATABASE IF EXISTS ${run.driver.quoteName(name)}`));
+
+  return isDropped
+    ? `dropped the database ${name} that an earlier run of "verify" left behind`
+    : `the database ${name} that an earlier run of "verify" left behind could not be dropped: drop it by hand`;
+}
+
+async function dropStaleReferences(run) {
+  const { rows } = await run.query(REFERENCES_SQL, { pattern: `${escapeLikePattern(run.referencePrefix)}${LIKE_ANY_REST}` });
+  const stale = rows.filter((row) => isStaleReference(run, row.name, row.now.getTime()));
+
+  return mapSeries(stale, (row) => dropStaleReference(run, row.name));
+}
+
 // In the order the database recorded: a batch after a batch, the versions of one batch in their order. Built
 // in the order of the versions alone, a file that was applied late would put its columns elsewhere than the
 // live table has them.
@@ -1022,13 +1056,14 @@ async function verifyLocked(run) {
 
   applied.forEach((item) => assertRunnable({ path: item.upPath, sql: item.sql, database: run.database }));
 
-  const reference = `${run.referencePrefix}${uuidv7().replaceAll('-', '_')}`;
+  const sweptNotes = await dropStaleReferences(run);
+  const reference = `${run.referencePrefix}${uuidv7().replaceAll(ID_DASH, ID_UNDERSCORE)}`;
   const result = await compareAndDrop(run, applied, reference);
 
   return {
     ...result,
     differences: [...result.differences, ...describeStates(items)],
-    notes: describePending(items),
+    notes: [...sweptNotes, ...describePending(items)],
   };
 }
 
@@ -1047,10 +1082,10 @@ export async function verifyMigrations({
 
 // The migrations this build knows that are not applied, or are half applied: none means the database is ready
 // for the build. What the database holds beyond them is not counted. Only the names of the files are read.
-export async function findPendingMigrations({ directory = MIGRATION_DIRECTORY } = {}) {
+export async function findPendingMigrations({ directory = MIGRATION_DIRECTORY, signal } = {}) {
   const db = getDb();
   const migrations = await listMigrations({ directory, type: MIGRATION_TYPE.MIGRATION });
-  const rows = await readRows((sql, binding) => db.query(sql, binding, { isTimeLimited: true }));
+  const rows = await readRows((sql, binding) => db.query(sql, binding, { isTimeLimited: true, signal }));
   const applied = rows.filter((row) => row.type === MIGRATION_TYPE.MIGRATION);
   const settled = applied.filter((row) => !row.isDirty);
 

@@ -1,4 +1,4 @@
-import { absPath } from '#config/path.js';
+import { workPath } from '#config/path.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { freezeDeep } from '#utils/object.js';
 
@@ -6,7 +6,7 @@ export function createUploadConfig() {
   return freezeDeep({
     storage: {
       driver: 'local',
-      root: absPath.upload,
+      root: workPath.upload,
       publicPath: '/upload/',
 
       // A key never changes its content: a browser may keep the file for good.

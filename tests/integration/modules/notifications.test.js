@@ -63,6 +63,7 @@ const LINKED = freezeDeep({
 });
 
 const INBOX_INDEX = 'idx_notifications_inbox';
+const PRIMARY_INDEX = 'PRIMARY';
 const QUERY_VALUES_MESSAGE = 'Database query with its values';
 
 const ROW_SQL = 'SELECT * FROM notifications WHERE id = :id';
@@ -275,9 +276,9 @@ describe('the service of notifications', { skip: testRedis.skip || testDb.skip }
     assert.deepEqual([listed.data.length, isMarked, count], [ids.length, true, 1]);
   });
 
-  // A table of one row is enough for the server to pick the index of the ready rows by itself: it spans the rows of
-  // every user, which the UPDATE would lock.
-  test('marks every row of the user through the index of the inbox, which the statement names', async (t) => {
+  // A table of one row is enough for the server to pick another index by itself: that of the ready rows, which spans the
+  // rows of every user.
+  test('reads the unread rows of the user through the index of the inbox and marks them by the primary key, as the statements name', async (t) => {
     const sink = createLogSink();
     const logged = testDb.open({ logger: { level: 'debug', stream: sink.stream } }, t);
     const userId = await insertUser(fastify);
@@ -285,10 +286,12 @@ describe('the service of notifications', { skip: testRedis.skip || testDb.skip }
     await insertAll(userId, [WELCOME]);
     await logged.run(() => markAllNotificationsRead(userId));
 
-    const [statement] = findLogLines(sink, QUERY_VALUES_MESSAGE).map((line) => line.sql);
-    const [plan] = await testDb.readRows(`EXPLAIN ${statement}`);
+    const statements = findLogLines(sink, QUERY_VALUES_MESSAGE).map((line) => line.sql);
+    const plans = await mapSeries(statements, (statement) => testDb.readRows(`EXPLAIN ${statement}`));
 
-    assert.match(statement, /^\s*UPDATE notifications FORCE INDEX \(idx_notifications_inbox\)/);
-    assert.equal(plan.key, INBOX_INDEX);
+    assert.equal(statements.length, 2, inspect(statements));
+    assert.match(statements[0], /^\s*SELECT id\s+FROM notifications FORCE INDEX \(idx_notifications_inbox\)/);
+    assert.match(statements[1], /^UPDATE notifications FORCE INDEX \(PRIMARY\) SET read_at/);
+    assert.deepEqual(plans.map(([plan]) => plan.key), [INBOX_INDEX, PRIMARY_INDEX]);
   });
 });

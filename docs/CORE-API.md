@@ -4,6 +4,10 @@
 >
 > Look here before writing a new function: extend what exists instead of duplicating it.
 
+## #core/alert/canary.js
+
+- `async sendAlertCanary({ slot, signal } = {})`
+
 ## #core/alert/channels/delivery.js
 
 - `DELIVERY_FAILURE`
@@ -59,6 +63,7 @@
 - `describeRequest(request)`
 - `readErrorCause(error)`
 - `readRouteName(request)`
+- `toErrorText(error, maxLength)`
 
 ## #core/alert/state.js
 
@@ -153,6 +158,7 @@
 
 - `SESSION_TRANSACTION`
 - `async createSession({ userId, client, isDev = false } = {})`
+- `async deleteEndedSessions({ keepFor, limit } = {})`
 - `async listSessions(userId)`
 - `async revokeAllSessions(userId, { except = NO_SID } = {})`
 - `async revokeSession({ sid, userId } = {})`
@@ -161,6 +167,7 @@
 
 - `TTL_MIN`
 - `assertAuthConfig(authConfig)`
+- `assertRotateTimeout(authConfig, dbConfig)`
 - `readLifetimes(authConfig)`
 
 ## #core/auth/token.js
@@ -266,6 +273,7 @@
 ## #core/db/index.js
 
 - `createDb(config)`
+- `async deleteByIds(table, ids)`
 - `getDb()`
 - `async insertReturning(table, row, { returning } = {})`
 - `async invalidateAfterWrite(tables, write)`
@@ -303,7 +311,7 @@
 ## #core/db/migrator.js
 
 - `async assertMigrated({ directory = MIGRATION_DIRECTORY } = {})`
-- `async findPendingMigrations({ directory = MIGRATION_DIRECTORY } = {})`
+- `async findPendingMigrations({ directory = MIGRATION_DIRECTORY, signal } = {})`
 - `async getMigrationStatus({ type, directory } = {})`
 - `async migrateDown({ type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish } = {})`
 - `async migrateFresh({ isDryRun, directory, onLockWait, onFileStart, onFileFinish } = {})`
@@ -321,7 +329,7 @@
 
 ## #core/db/query.js
 
-- `createQuery(sql, binding = {}, { isTimeLimited = false } = {})`
+- `createQuery(sql, binding = {}, { isTimeLimited = false, signal } = {})`
 
 ## #core/db/sort.js
 
@@ -371,6 +379,10 @@
 - `getErrorStatus(error)`
 - `isSchemaError(error)`
 
+## #core/error/describe.js
+
+- `describeError(error)`
+
 ## #core/error/handler.js
 
 - `assertErrorConfig(appConfig)`
@@ -392,9 +404,17 @@
 - `formatValidation(error, request, { maxErrors, maxValueLength, maxListLength, isDev = false })`
 - `normalizeValidation(validation, { maxErrors, maxValueLength, maxListLength })`
 
+## #core/health/index.js
+
+- `createHealthRegistry(checks, { timeout, log } = {})`
+- `createSchedulerCheck(readScheduler, scheduleConfig)`
+- `isHealthPassing(result)`
+- `listServiceChecks(context)`
+
 ## #core/health/server.js
 
 - `LIVE_PATH`
+- `READY_PATH`
 - `async startHealthServer(options)`
 
 ## #core/http/external.js
@@ -521,6 +541,7 @@
 - `async checkStuckOutbox(queue)`
 - `async claimRows(queue, { filter, limit } = {})`
 - `async completeRow(queue, row, { status, error = null } = {})`
+- `async deleteFinishedRows(queue, { keepFor, limit } = {})`
 - `async findStuckRow(queue)`
 - `async insertOutboxRow(queue, { id = uuidv7(), userId = null, type, channel, payload, dedupKey = null, isDone = false } = {})`
 - `readBackoffDelay(attempts)`
@@ -559,11 +580,39 @@
 - `createRedis(config, options)`
 - `createRedisClients(config, { log } = {})`
 - `async publish(channel, message, { redis = findContext()?.redis ?? null } = {})`
+- `readInfoField(text, name)`
 - `async runRedisSafely(action, message, { redis = findContext()?.redis ?? null } = {})`
 
 ## #core/response/index.js
 
 - `createEnvelope({ code, message, data, pagination, sort, filters, validation, requestId, stack } = {})`
+
+## #core/scheduler/index.js
+
+- `assertScheduleConfig(config, { handlers = JOB_HANDLERS } = {})`
+- `async runJobOnce(name, { handlers = JOB_HANDLERS, signal } = {})`
+- `startScheduler(context, { handlers = JOB_HANDLERS } = {})`
+
+## #core/scheduler/jobs.js
+
+- `JOB_HANDLERS`
+
+## #core/scheduler/runs.js
+
+- `ABANDONED_RUN_ERROR`
+- `async abandonRuns(ids)`
+- `async claimRun({ id, job, slot, timeoutMs } = {})`
+- `async deleteOldRuns({ keepFor, limit } = {})`
+- `async finishRun({ id, status, result = null, error = null } = {})`
+- `async readLastCursor(job)`
+- `async readRunningRuns()`
+- `async skipSlot({ job, slot } = {})`
+
+## #core/scheduler/slot.js
+
+- `assertSchedule(schedule, label)`
+- `readSchedulePeriodMs(schedule)`
+- `readSlotStart(schedule, nowMs)`
 
 ## #core/schema/create-schema.js
 
@@ -615,6 +664,10 @@
 - `BODY_PART`
 - `REQUEST_PARTS`
 - `mapRequestSchemas(routeSchema, transform)`
+
+## #core/storage/cleanup.js
+
+- `async removeOrphanFiles({ settings, signal, cursor = null } = {})`
 
 ## #core/storage/index.js
 
@@ -673,10 +726,14 @@
 
 ## #utils/async.js
 
+- `assertSignal(signal, signature)`
+- `createTimeoutError(message)`
 - `isTimeoutError(error)`
 - `async mapSeries(items, fn)`
 - `pLimit(concurrency)`
 - `async retry(fn, { retries = RETRY_RETRIES, minDelayMs = RETRY_MIN_DELAY_MS, maxDelayMs = RETRY_MAX_DELAY_MS, factor = RETRY_FACTOR, signal, shouldRetry } = {})`
+- `async runBatches(runBatch, { batchSize, maxBatches, signal } = {})`
+- `async settleAll(promises)`
 - `singleFlight()`
 - `async sleep(ms, { signal } = {})`
 - `async withTimeout(fn, ms, { signal, isUnref = false } = {})`
@@ -699,8 +756,10 @@
 - `TIME_ZONE_MAX_LENGTH`
 - `addToDate(value, duration)`
 - `assertDurations(section, keys, name)`
+- `convertMsToMicroseconds(milliseconds)`
 - `convertMsToString(milliseconds)`
 - `convertMsToWholeSeconds(milliseconds)`
+- `convertStringToMicroseconds(value)`
 - `convertStringToMs(value)`
 - `convertStringToSeconds(value)`
 - `convertStringToWholeSeconds(value)`
@@ -718,6 +777,7 @@
 - `isUtcDateTime(value)`
 - `nowUtc()`
 - `parseStrictUtc(value)`
+- `readDurationMs(value)`
 - `toDate(value)`
 - `toTimestamp(value)`
 - `toUnixSeconds(value)`

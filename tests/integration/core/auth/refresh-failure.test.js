@@ -1,6 +1,6 @@
 import { settleAlerts } from '#core/alert/index.js';
 import { refreshSession } from '#core/auth/refresh.js';
-import { DbError } from '#core/db/error.js';
+import { DbError, isOutcomeUnknown } from '#core/db/error.js';
 import { AppError } from '#core/error/index.js';
 import { COOKIE } from '#enums/cookie.js';
 import { ERROR_CODE } from '#enums/error-code.js';
@@ -75,6 +75,9 @@ const TIMER_SLACK_MS = 5;
 
 // The server counts the wait for a lock in whole seconds.
 const LOCK_WAIT = Object.freeze({ lockWaitTimeout: '1s' });
+
+// The start refuses a deadline of the rotation that the wait for a lock would reach first.
+const ROTATE_TIMEOUT = '2s';
 
 const POOL_OF_ONE = Object.freeze({ connectionLimit: 1 });
 
@@ -785,6 +788,43 @@ describe('refreshSession when a wait runs out', { skip: testDb.skip, concurrency
     assertUnavailableBy(error, { code: 'ETIMEDOUT', isConnectFailure: true });
     assert.deepEqual(readUpdates(sink), []);
     await assertStillCurrent(fastify, session);
+  });
+
+  test('answers within rotateTimeout when the connection goes silent under the UPDATE, with the error of that lost connection: the request that joined gets it too, and the next one is answered on its own', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const { fastify, sink, proxy } = await openProxiedApp(t, { auth: { rotateTimeout: ROTATE_TIMEOUT, readTimeout: TIMEOUT }, db: LOCK_WAIT });
+    const session = await openSession(fastify);
+    const started = {};
+
+    // The first ask comes when every read is done and the UPDATE is next.
+    function isAbandoned() {
+      if (!started.joining) {
+        proxy.freeze();
+        started.joining = rejectionOf(refreshIn(fastify, session.token));
+      }
+
+      return false;
+    }
+
+    forgetLines(sink);
+
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(refreshIn(fastify, session.token, { isAbandoned })));
+    const joined = await started.joining;
+    const { result: next, durationMs: nextMs } = await timeIt(() => rejectionOf(refreshIn(fastify, session.token)));
+    const updates = readUpdates(sink);
+    const timeoutMs = convertStringToMs(ROTATE_TIMEOUT);
+
+    forgetLines(sink);
+    proxy.thaw();
+    await waitFor(() => readVerbs(sink).length > 0, 'the late answer of the read');
+
+    assert.equal(error.constructor, DbError);
+    assert.deepEqual(pick({ ...error }, ['isFatal', 'isConnectFailure']), { isFatal: true });
+    assert.equal(isOutcomeUnknown(error), true);
+    assert.equal(joined, error);
+    assert.ok(durationMs >= timeoutMs - TIMER_SLACK_MS && durationMs < timeoutMs + PROMPT_MS, `${durationMs} ms`);
+    assert.deepEqual(updates, [error.code]);
+    assertTimedOut(next);
+    assert.ok(nextMs < PROMPT_MS, `${nextMs} ms`);
   });
 
   test('sends the UPDATE once more when it has waited out the lock of its row, and rotates', { timeout: HANG_TIMEOUT_MS }, async (t) => {

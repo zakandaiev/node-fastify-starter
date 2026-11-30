@@ -3,6 +3,7 @@ import {
   buildAlertMessage,
   describeRequest,
   readRouteName,
+  toErrorText,
 } from '#core/alert/message.js';
 import { ALERT_SPACE } from '#enums/alert-space.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
@@ -378,5 +379,25 @@ describe('readRouteName', () => {
   test('names a request without the options of a route by its method alone', () => {
     assert.equal(readRouteName({ method: 'POST' }), 'POST (no route)');
     assert.equal(readRouteName({ method: 'GET', routeOptions: {} }), 'GET (no route)');
+  });
+});
+
+describe('toErrorText', () => {
+  test('keeps the masked cause of an error, without the query of an address, cut to the length it is given', () => {
+    const error = new TypeError(`Duplicate entry '${SECRET_EMAIL}' for key 'uq_users_email' at https://upstream.test/send?token=s3cr3t#top`);
+    const text = toErrorText(error, 200);
+
+    assert.equal(text, "TypeError::Duplicate entry '***' for key 'uq_users_email' at https://upstream.test/send");
+    assert.equal(toErrorText(error, 20), `${text.slice(0, 19)}${SUFFIX}`);
+  });
+
+  test('keeps a text of the code as it is, with the values the database repeats masked', () => {
+    assert.equal(toErrorText('lease expired', 500), 'lease expired');
+    assert.equal(toErrorText(`Duplicate entry '${SECRET_EMAIL}' for key 'uq_users_email'`, 500), MASKED_DUPLICATE);
+  });
+
+  test('gives null for no error', () => {
+    assert.equal(toErrorText(null, 500), null);
+    assert.equal(toErrorText(undefined, 500), null);
   });
 });

@@ -16,8 +16,8 @@ const TRUST_PROXY = 'loopback,uniquelocal';
 
 const REQUEST_ID_LOG_LABEL = 'requestId';
 
-// Zero is no timeout to Node.
-const DURATION_KEYS = Object.freeze(['requestTimeout']);
+// Zero is no timeout to Node, and a close or a fatal shutdown given no time cuts every request under way.
+const DURATION_KEYS = Object.freeze(['requestTimeout', 'closeTimeout', 'fatalShutdownTimeout']);
 
 // Autoload gives the path relative to its directory, with a leading slash: "includes" also catches a nested "_" entry.
 const IGNORED_PATH_FRAGMENT = '/_';
@@ -31,6 +31,8 @@ function createFastify(config) {
     trustProxy: TRUST_PROXY,
     // Fastify turns the default one of Node off, and a request that never arrives would hold its connection for good.
     requestTimeout: convertStringToMs(config.app.requestTimeout),
+    // The closing plugin answers with the envelope: the 503 of Fastify has a body of its own.
+    return503OnClosing: false,
     bodyLimit: config.app.bodyLimit,
     routerOptions: {
       maxParamLength: config.app.maxParamLength,
@@ -44,6 +46,14 @@ function createFastify(config) {
     frameworkErrors: handleError,
     clientErrorHandler: handleClientError,
   });
+}
+
+function assertCloseTimeout(appConfig) {
+  if (convertStringToMs(appConfig.closeTimeout) >= convertStringToMs(appConfig.fatalShutdownTimeout)) {
+    throw new TypeError('config.app requires closeTimeout to be shorter than fatalShutdownTimeout: a failed process must not exit in the middle of its close');
+  }
+
+  return true;
 }
 
 async function loadPlugins(fastify) {
@@ -81,6 +91,7 @@ export async function buildApp({ config } = {}) {
 
   assertErrorConfig(config.app);
   assertDurations(config.app, DURATION_KEYS, 'config.app');
+  assertCloseTimeout(config.app);
 
   // Created before the instance: a prefix it refuses must not leave an open instance behind.
   const checkRoute = createRouteHook(config.app, { upload: config.upload });

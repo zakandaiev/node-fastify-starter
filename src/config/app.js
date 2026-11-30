@@ -57,6 +57,13 @@ export function createAppConfig(env) {
 
     unavailableRetryAfter: '1m',
 
+    // A check of /health that has not answered by then is a timeout; the probes that come meanwhile share its run.
+    healthCheckTimeout: '2s',
+
+    // A close waits this long for the requests under way, and for the handlers whose client has left, before it cuts
+    // their connections: below fatalShutdownTimeout and the stop grace of the orchestrator.
+    closeTimeout: '5s',
+
     // A process that failed is shut down gracefully, and exits anyway once this has passed: a close that hangs
     // on a dead service must not keep a broken process up.
     fatalShutdownTimeout: '15s',

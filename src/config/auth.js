@@ -36,5 +36,9 @@ export function createAuthConfig(env) {
     // Above db.connectTimeout and db.statementTimeout, so that the failure itself comes first: a connection that went
     // silent must not hold every request that waits for the same row of a session.
     readTimeout: '5s',
+
+    // An attempt of the rotation of a refresh token that has not answered by then is cut, its outcome unknown: above
+    // db.lockWaitTimeout in the whole seconds the server counts, which a rotation may wait for a row.
+    rotateTimeout: '10s',
   });
 }

@@ -1,3 +1,4 @@
+import { TABLE } from '#enums/table.js';
 import { runMigrate } from '#root/scripts/migrate.js';
 import { waitFor } from '#root/tests/helper/async.js';
 import {
@@ -19,6 +20,7 @@ import {
   MIGRATION_TEXT,
   readAppliedRows,
   readKillStatement,
+  readScriptKeyPrefix,
   readStatementsByHand,
   removeMigrationFiles,
   REPOSITORY_MIGRATIONS,
@@ -27,6 +29,8 @@ import {
   runMigrateProcess,
   writeMigrationFiles,
 } from '#root/tests/helper/migration.js';
+import { createFakeRedis, createTestRedis, REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
+import { unique } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import { sha256 } from '#utils/hash.js';
 import assert from 'node:assert/strict';
@@ -44,6 +48,8 @@ const DURATION_REGEXP = /\b\d+ ms\b/;
 const DIRECTORY_REGEXP = /(?<=created: ).*\//;
 
 const LOCK_PREFIX = 'migrator:';
+
+// Either way: the clock of the database steps back by about 1.4 s now and then, so a moment it wrote can be ahead of it.
 const RECENT_SECONDS = 5;
 
 // DATE_FORMAT prints a second with six digits after the point, a line of the script with three.
@@ -106,7 +112,25 @@ const SEEDS = Object.freeze({
 
 const UNKNOWN_NAME_HINT = 'a name is given without its version, as it stands after the number in the name of the file';
 
+const LOOPBACK = '127.0.0.1';
+const TABLES = Object.values(TABLE);
+const TABLE_VERSION_NAMESPACE = 'table-version:';
+const SET_COMMAND = 'SET';
+
+const VERSIONS_MOVED = 'every version moved';
+const VERSIONS_KEPT = 'no version moved';
+
+// A cache Redis that is down, waited for a short while: a run waits for it as long as its connectTimeout.
+const CACHE_REDIS_DOWN = Object.freeze({
+  env: { APP_CACHE_REDIS_HOST: REDIS_DOWN_ENV.APP_REDIS_HOST, APP_CACHE_REDIS_PORT: REDIS_DOWN_ENV.APP_REDIS_PORT },
+  redis: { connectTimeout: '0.5s' },
+});
+
 const testDb = await createTestDb();
+const testRedis = await createTestRedis();
+
+// A run that changes the database bumps the versions of its tables in Redis, and one that could not says so in a line.
+const skip = testDb.skip || testRedis.skip;
 
 // The first line of every run that goes to a database: where it is going. "env" is what the run was given
 // beside the environment of this file.
@@ -201,7 +225,48 @@ function waitForSessionsToLeave(known) {
   );
 }
 
-describe('migrate: the cycle of a migration', { skip: testDb.skip }, () => {
+function toVersionKey(prefix, table) {
+  return `${prefix}${TABLE_VERSION_NAMESPACE}${table}`;
+}
+
+// The version of every table the cache keeps under the prefix, null for a table that has none.
+async function readTableVersions(prefix = testRedis.keyPrefix) {
+  const values = await testRedis.admin.mget(TABLES.map((table) => toVersionKey(prefix, table)));
+
+  return values.map((value) => (value === null ? null : Number(value)));
+}
+
+function describeVersionChange(before, after) {
+  if (after.every((version, index) => version === before[index])) {
+    return VERSIONS_KEPT;
+  }
+
+  return after.every((version, index) => version > (before[index] ?? 0))
+    ? VERSIONS_MOVED
+    : `some versions moved: ${JSON.stringify({ before, after })}`;
+}
+
+// Each run in turn, with what it ended with and what it did to the versions of the tables, beside its arguments.
+function trackVersions(runs, options) {
+  return mapSeries(runs, async (args) => {
+    const before = await readTableVersions();
+    const { code } = await migrate(args, options);
+
+    return [args.join(' '), code, describeVersionChange(before, await readTableVersions())];
+  });
+}
+
+// The line of a run whose bump of the table versions the "client" did not take, named as the script names it.
+function describeStaleCache(label, client) {
+  return `⚠️ ${label} cache not invalidated: ${client} did not take the new versions of the tables: the cache serves what it held before the run until each entry's TTL ends (${testDb.config.cache.defaultTtl} unless the query set its own)`;
+}
+
+// The keys a fake Redis was asked to set, each once.
+function readSetKeys(fake) {
+  return unique(fake.commands.filter(([name]) => name.toUpperCase() === SET_COMMAND).map(([, key]) => key)).toSorted();
+}
+
+describe('migrate: the cycle of a migration', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('makes the files of a migration, then applies, shows and rolls back what was written into them', async (t) => {
@@ -434,7 +499,7 @@ describe('migrate: the cycle of a migration', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: seeds', { skip: testDb.skip }, () => {
+describe('migrate: seeds', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('calls a seed a seed in every line of a run: where it goes, what it would run, what it ran, how many and what is applied', async (t) => {
@@ -516,7 +581,7 @@ describe('migrate: seeds', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: a file that fails', { skip: testDb.skip }, () => {
+describe('migrate: a file that fails', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('ends with the code 1 and the place of the failure in its last line, shows the migration as dirty and refuses the next run', async (t) => {
@@ -650,7 +715,7 @@ describe('migrate: a file that fails', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: status', { skip: testDb.skip }, () => {
+describe('migrate: status', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('shows every migration of the build and of the database with the mark and the words of its state', async (t) => {
@@ -695,7 +760,7 @@ describe('migrate: status', { skip: testDb.skip }, () => {
       `✅ 0001_users: applied, batch 1, ${toIsoTime(users.moment)}, ${users.durationMs} ms`,
       `✅ 0002_sessions: applied, batch 2, ${toIsoTime(sessions.moment)}, ${sessions.durationMs} ms`,
     ]);
-    assert.ok(users.age >= 0 && users.age <= RECENT_SECONDS);
+    assert.ok(Math.abs(users.age) <= RECENT_SECONDS, `${users.age} s`);
   });
 
   test('shows the file a migrator is running at this moment as running, not as dirty, and does not wait for that migrator', async (t) => {
@@ -739,7 +804,7 @@ describe('migrate: status', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: another build and another migrator', { skip: testDb.skip }, () => {
+describe('migrate: another build and another migrator', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('warns of a database that is ahead of the build, names what the build does not know and applies what it has', async (t) => {
@@ -932,7 +997,7 @@ describe('migrate: another build and another migrator', { skip: testDb.skip }, (
   });
 });
 
-describe('migrate: verify', { skip: testDb.skip }, () => {
+describe('migrate: verify', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('ends with the code 0 when the database matches its migrations, and with 1 and a line for every difference after a change by hand', async (t) => {
@@ -1005,7 +1070,7 @@ describe('migrate: verify', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: fresh', { skip: testDb.skip }, () => {
+describe('migrate: fresh', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('refuses "fresh" unless APP_MODE=dev, a dry run included, and touches nothing', async (t) => {
@@ -1074,7 +1139,109 @@ describe('migrate: fresh', { skip: testDb.skip }, () => {
   });
 });
 
-describe('migrate: as a process', { skip: testDb.skip }, () => {
+describe('migrate: the cache', { skip }, () => {
+  beforeEach(() => testDb.reset());
+
+  test('bumps the version of every table in the cache Redis after a run that applied or rolled back a file, migrations and seeds alike, and after no run that left the database as it was', async (t) => {
+    const directory = await createMigrationDir(t, { ...USERS, ...SEEDS });
+    const outcomes = await trackVersions([
+      ['--direction=up', '--dry-run'],
+      ['--direction=up'],
+      ['--direction=up'],
+      ['--direction=status'],
+      ['--direction=verify'],
+      ['--direction=up', '--type=seed'],
+      ['--direction=down', '--type=seed', '--dry-run'],
+      ['--direction=down', '--type=seed'],
+      ['--direction=down'],
+      ['--direction=down'],
+    ], { directory });
+
+    assert.deepEqual(outcomes, [
+      ['--direction=up --dry-run', 0, VERSIONS_KEPT],
+      ['--direction=up', 0, VERSIONS_MOVED],
+      ['--direction=up', 0, VERSIONS_KEPT],
+      ['--direction=status', 0, VERSIONS_KEPT],
+      ['--direction=verify', 0, VERSIONS_KEPT],
+      ['--direction=up --type=seed', 0, VERSIONS_MOVED],
+      ['--direction=down --type=seed --dry-run', 0, VERSIONS_KEPT],
+      ['--direction=down --type=seed', 0, VERSIONS_MOVED],
+      ['--direction=down', 0, VERSIONS_MOVED],
+      ['--direction=down', 0, VERSIONS_KEPT],
+    ]);
+  });
+
+  test('bumps them after a run that failed once a file had started, which may have changed the database, and after "fresh" in dev mode; a run refused before any file leaves them', async (t) => {
+    const broken = await createMigrationDir(t, BROKEN);
+    const fresh = await createMigrationDir(t, USERS);
+    const dev = testDb.open({ env: DEV }, t);
+    const failed = await trackVersions([['--direction=up'], ['--direction=up']], { directory: broken });
+    const dropped = await trackVersions([['--direction=fresh']], { directory: fresh, pool: dev });
+
+    assert.deepEqual([...failed, ...dropped], [
+      ['--direction=up', 1, VERSIONS_MOVED],
+      ['--direction=up', 1, VERSIONS_KEPT],
+      ['--direction=fresh', 0, VERSIONS_MOVED],
+    ]);
+  });
+
+  test('warns in one line when the cache Redis does not take the bump: after the verdict of a run, before the failure of one that failed, and not after a run that changed nothing', async (t) => {
+    const pool = testDb.open(CACHE_REDIS_DOWN, t);
+    const directory = await createMigrationDir(t, USERS);
+    const warning = describeStaleCache('Migration', `Cache Redis (${REDIS_DOWN_ENV.APP_REDIS_HOST}:${REDIS_DOWN_ENV.APP_REDIS_PORT})`);
+
+    assert.deepEqual(await migrate(['--direction=up'], { directory, pool }), {
+      code: 0,
+      lines: [target('Migration'), ...describeFiles('Migration', ['0001_users'], 'up'), '🎉 Migration succeeded: 1 up migration done', warning],
+    });
+    assert.deepEqual(await migrate(['--direction=up'], { directory, pool }), {
+      code: 0,
+      lines: [target('Migration'), '⚠️ Migration cancelled: nothing to do'],
+    });
+
+    await writeMigrationFiles(directory, BROKEN);
+
+    assert.deepEqual(await migrate(['--direction=up'], { directory, pool }), {
+      code: 1,
+      lines: [
+        target('Migration'),
+        '⏳ Migration started: 0004_broken.up.sql',
+        warning,
+        "❌ Migration failed: 0004_broken.up.sql: statement 2 failed: Table 'halves' already exists; the migration is left dirty",
+      ],
+    });
+  });
+
+  test('bumps in a cache Redis of its own, not in the main one, warns when that one refuses the bump, and never connects to it for status, verify or a dry run', async (t) => {
+    const fake = await createFakeRedis(t);
+    const pool = testDb.open({ env: { APP_CACHE_REDIS_HOST: LOOPBACK, APP_CACHE_REDIS_PORT: String(fake.port) } }, t);
+    const directory = await createMigrationDir(t, USERS);
+    const mainVersions = await readTableVersions();
+
+    await mapSeries([['--direction=status'], ['--direction=up', '--dry-run']], (args) => migrate(args, { directory, pool }));
+
+    assert.deepEqual(fake.commands, []);
+    assert.deepEqual(await migrate(['--direction=up'], { directory, pool }), {
+      code: 0,
+      lines: [
+        target('Migration'),
+        ...describeFiles('Migration', ['0001_users'], 'up'),
+        '🎉 Migration succeeded: 1 up migration done',
+        describeStaleCache('Migration', `Cache Redis (${LOOPBACK}:${fake.port})`),
+      ],
+    });
+    assert.deepEqual(readSetKeys(fake), TABLES.map((table) => toVersionKey(testRedis.keyPrefix, table)).toSorted());
+    assert.deepEqual(await readTableVersions(), mainVersions);
+
+    const sentCount = fake.commands.length;
+
+    await mapSeries([['--direction=verify'], ['--direction=down', '--dry-run']], (args) => migrate(args, { directory, pool }));
+
+    assert.equal(fake.commands.length, sentCount);
+  });
+});
+
+describe('migrate: as a process', { skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('applies the migrations and the seeds of the repository to an empty database, verifies them and rolls them back to an empty one, each command exiting by itself with the code 0', async (t) => {
@@ -1194,6 +1361,18 @@ describe('migrate: as a process', { skip: testDb.skip }, () => {
     });
     assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES].toSorted());
     assert.deepEqual(await testDb.readRows('SELECT COUNT(*) AS total FROM groups'), [{ total: 0 }]);
+  });
+
+  test('bumps the version of every table under the prefix of its database, as the app keys what it keeps in Redis, and bumps none on a dry run', async (t) => {
+    const prefix = readScriptKeyPrefix(testDb.name);
+    const before = await readTableVersions(prefix);
+    const dryRun = await migrateAsProcess(t, ['--direction=up', '--dry-run']);
+
+    assert.deepEqual([dryRun.code, await readTableVersions(prefix)], [0, before]);
+
+    const run = await migrateAsProcess(t, ['--direction=up']);
+
+    assert.deepEqual([run.code, describeVersionChange(before, await readTableVersions(prefix))], [0, VERSIONS_MOVED]);
   });
 
   test('refuses a flag that npm has swallowed, in one line and before it goes anywhere: nothing is rolled back', async (t) => {

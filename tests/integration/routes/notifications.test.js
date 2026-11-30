@@ -1,10 +1,11 @@
+import { createContext, runInContext } from '#core/context/index.js';
 import { renderNotification } from '#core/notification/render.js';
-import { insertOutboxRow } from '#core/outbox/index.js';
+import { deleteFinishedRows, insertOutboxRow } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
-import { createTestDb } from '#root/tests/helper/db.js';
+import { createTestDb, waitForBlockedSessions } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import {
@@ -78,7 +79,23 @@ const UNLISTED = freezeDeep([
   { ...WELCOME, isDone: false, createdAt: '2026-11-25T11:00:00.000Z' },
 ]);
 
+// The rows the cleanup deletes, and those it keeps beside them.
+const OLD_ROWS = 3;
+const KEPT_ROWS = 2;
+const KEEP_FOR = '1d';
+const OLD_DAYS = 2;
+const CLEANUP_LIMIT = 1000;
+
+// What the locked read of the cleanup ends with, and what the UPDATE of the mark holds, as the server lists it.
+const LOCKED_READ_TEXT = 'FOR UPDATE SKIP LOCKED';
+const MARK_TEXT = 'SET read_at';
+
 const MOMENTS_SQL = 'UPDATE notifications SET created_at = :createdAt, read_at = :readAt WHERE id = :id';
+const AGE_SQL = `
+  UPDATE notifications
+  SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL :days DAY, next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :days DAY
+  WHERE id IN (:ids)
+`;
 const ROW_SQL = 'SELECT id, type, payload, read_at, created_at, updated_at FROM notifications WHERE id = :id';
 const USER_ROWS_SQL = 'SELECT id, read_at, updated_at FROM notifications WHERE user_id = :userId ORDER BY id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
@@ -175,6 +192,33 @@ function readData(response) {
   assert.equal(response.statusCode, 200, response.body);
 
   return response.json().data;
+}
+
+// The cleanup of the notifications on a pool of its own, held after the locked read of its first batch until the test
+// lets it go. The release is a hook ahead of the close of the pool, which does not close while the cleanup waits.
+function startHeldCleanup(t) {
+  const taken = Promise.withResolvers();
+  const released = Promise.withResolvers();
+
+  t.after(() => released.resolve(true));
+
+  const pool = testDb.open({}, t);
+
+  async function query(sql, binding, options) {
+    const result = await pool.db.query(sql, binding, options);
+
+    if (sql.includes(LOCKED_READ_TEXT)) {
+      taken.resolve(result.rows.length);
+      await released.promise;
+    }
+
+    return result;
+  }
+
+  const context = createContext({ config: pool.config, log: pool.context.log, db: Object.freeze({ ...pool.db, query }) });
+  const cleaning = runInContext(context, () => deleteFinishedRows(OUTBOX_QUEUE.NOTIFICATIONS, { keepFor: KEEP_FOR, limit: CLEANUP_LIMIT }));
+
+  return { taken: taken.promise, release: () => released.resolve(true), cleaning };
 }
 
 function pageOf(total, { limit, offset }) {
@@ -364,5 +408,33 @@ describe('PUT /api/v1/notifications/read', { skip: testRedis.skip || testDb.skip
     const user = await signInUser(fastify);
 
     assertNoContent(await send(fastify, user.device, readAllRequest()));
+  });
+
+  test('answers 204 while the cleanup holds old rows of the user between its locked read and its DELETE: the mark waits for them without a deadlock, they go, and the rest are marked read', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const user = await signInUser(fastify);
+    const ids = await insertAll(fastify, user.userId, Array.from({ length: OLD_ROWS + KEPT_ROWS }, () => LISTED[0]));
+    const keptIds = ids.slice(OLD_ROWS);
+
+    // The old rows first in the inbox too: the locked read of the cleanup also holds the row past its range, the first
+    // kept one, and a mark through the inbox that met it first would wait there and never meet an old row.
+    await readAppRows(fastify, AGE_SQL, { ids: ids.slice(0, OLD_ROWS), days: OLD_DAYS });
+    await readAppRows(fastify, AGE_SQL, { ids: keptIds, days: 0 });
+
+    const cleanup = startHeldCleanup(t);
+
+    assert.equal(await cleanup.taken, OLD_ROWS);
+
+    const answering = send(fastify, user.device, readAllRequest());
+
+    await waitForBlockedSessions(testDb, MARK_TEXT, 1);
+    cleanup.release();
+
+    const [response, count] = await Promise.all([answering, cleanup.cleaning]);
+    const rows = await readUserRows(fastify, user.userId);
+
+    assertNoContent(response);
+    assert.equal(count, OLD_ROWS);
+    assert.deepEqual(rows.map((row) => [row.id, row.read_at instanceof Date]), keptIds.toSorted().map((id) => [id, true]));
   });
 });

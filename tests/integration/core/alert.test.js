@@ -13,6 +13,7 @@ import {
   warningOf,
 } from '#root/tests/helper/alert.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
+import { waitFor } from '#root/tests/helper/async.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
 import {
   createAclUser,
@@ -36,7 +37,6 @@ const PAST_WINDOW_MS = 400;
 
 // Long enough that a slot taken a moment ago is still there when the test reads it.
 const LONG_WINDOW = '1s';
-const PAST_LONG_WINDOW_MS = 1300;
 
 const TTL_SLACK_MS = 5000;
 const BURST = 10;
@@ -57,6 +57,15 @@ function toDedupeName(space, dedupeKey) {
 
 function toWindowName(namespace, space, throttleClass = THROTTLE_CLASS.FAILURE) {
   return `alert:${namespace}:${space}:${throttleClass}`;
+}
+
+// A slot ends on the clock of the Redis server, which can step back by seconds (a server in WSL does): the test waits
+// for the server to drop the slots, not for the length of the window on the clock of this process.
+function waitForWindowsEnd(keyPrefix) {
+  return waitFor(
+    async () => (await scanKeys(testRedis.admin, toScanPattern(`${keyPrefix}alert:throttle:`))).length === 0,
+    'the slots of the throttle windows to end',
+  );
 }
 
 function isDelivered(result) {
@@ -132,25 +141,25 @@ async function openInstances(t, {
 
 describe('alert on a Redis shared by processes', { skip: testRedis.skip }, () => {
   test('a message sent through one process throttles the other, and its dedupe mark holds the same alert back there', async (t) => {
-    const { receiver, instances: [first, second] } = await openInstances(t);
+    const { receiver, keyPrefix, instances: [first, second] } = await openInstances(t);
 
     assert.deepEqual(await first.send(failureOf('payments')), DELIVERED_RESULT);
     assert.deepEqual(await second.send(failureOf('mail')), THROTTLED_RESULT);
     assert.deepEqual(await second.send(failureOf('payments')), DEDUPED_RESULT);
 
-    await sleep(PAST_WINDOW_MS);
+    await waitForWindowsEnd(keyPrefix);
 
     assert.deepEqual(await second.send(failureOf('payments')), DEDUPED_RESULT);
     assert.equal(receiver.requests.length, 1);
   });
 
   test('the count one process suppressed is carried by the next message of the other', async (t) => {
-    const { receiver, instances: [first, second] } = await openInstances(t);
+    const { receiver, keyPrefix, instances: [first, second] } = await openInstances(t);
 
     assert.deepEqual(await first.send(failureOf('payments')), DELIVERED_RESULT);
     assert.deepEqual(await Promise.all([second.send(failureOf('mail')), second.send(failureOf('search'))]), [THROTTLED_RESULT, THROTTLED_RESULT]);
 
-    await sleep(PAST_WINDOW_MS);
+    await waitForWindowsEnd(keyPrefix);
 
     assert.deepEqual(await first.send(failureOf('storage')), DELIVERED_RESULT);
     assert.deepEqual(receiver.requests.map((request) => request.body.suppressedCount), [0, 2]);
@@ -166,19 +175,19 @@ describe('alert on a Redis shared by processes', { skip: testRedis.skip }, () =>
   });
 
   test('of two alerts of one dedupe key that pass two windows at the same moment in two processes one goes, and no suppressed count is lost', async (t) => {
-    const { receiver, instances: [first, second] } = await openInstances(t);
+    const { receiver, keyPrefix, instances: [first, second] } = await openInstances(t);
 
     assert.deepEqual(await Promise.all([first.send(failureOf('mail')), second.send(warningOf('mail'))]), [DELIVERED_RESULT, DELIVERED_RESULT]);
     assert.deepEqual(await Promise.all([second.send(failureOf('search')), first.send(warningOf('search'))]), [THROTTLED_RESULT, THROTTLED_RESULT]);
 
-    await sleep(PAST_WINDOW_MS);
+    await waitForWindowsEnd(keyPrefix);
 
     const raced = await Promise.all([
       first.send(failureOf('payments')),
       second.send({ ...failureOf('payments'), throttleClass: THROTTLE_CLASS.WARNING }),
     ]);
 
-    await sleep(PAST_WINDOW_MS);
+    await waitForWindowsEnd(keyPrefix);
 
     const after = await Promise.all([second.send(failureOf('storage')), first.send(warningOf('storage'))]);
 
@@ -211,7 +220,7 @@ describe('alert on a Redis shared by processes', { skip: testRedis.skip }, () =>
     assert.deepEqual(await instance.send(failureOf('mail')), THROTTLED_RESULT);
     assertTtls(await readTtls(keyPrefix), { [paymentsMark]: mark, [internalSlot]: slot, [internalCount]: count });
 
-    await sleep(PAST_LONG_WINDOW_MS);
+    await waitForWindowsEnd(keyPrefix);
 
     assert.equal(isDelivered(await instance.send(failureOf('search'))), false);
     assertTtls(await readTtls(keyPrefix), { [paymentsMark]: mark, [internalSlot]: slot, [internalCount]: count });

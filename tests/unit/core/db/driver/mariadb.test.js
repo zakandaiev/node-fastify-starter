@@ -5,15 +5,26 @@ import {
   SESSION_SQL,
 } from '#core/db/driver/mariadb.js';
 import { DbError } from '#core/db/error.js';
+import { rejectionOf, timeIt } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
+import { createSilentServer } from '#root/tests/helper/redis.js';
+import { convertStringToMs } from '#utils/date.js';
 import { PromisePool } from 'mysql2/promise';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { describe, test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 // A lost connectTimeout would leave the test waiting for the default of the driver: the limit fails it instead.
 const SILENT_SERVER_TEST_TIMEOUT_MS = 5000;
+
+const LOOPBACK = '127.0.0.1';
+
+// A timer may fire a little before its time by the other clock.
+const TIMER_SLACK_MS = 5;
+
+const GIVEN_UP_MESSAGE = 'The caller has given up';
 
 const SERVER = Object.freeze({
   version: '12.3.3-MariaDB-ubu2404',
@@ -274,6 +285,120 @@ describe('createMariadbDriver', () => {
 
     await assert.rejects(driver.withConnection(), /withConnection\(fn\) requires a function/);
     await assert.rejects(driver.begin({}, { isolation: 'SNAPSHOT' }), /requires one of: READ UNCOMMITTED, READ COMMITTED, REPEATABLE READ, SERIALIZABLE/);
+  });
+
+  test('requires the signal of a connection to be an AbortSignal', async (t) => {
+    const driver = createDriver(t);
+    const refusal = { name: 'TypeError', message: 'withConnection(fn, { signal }) requires signal to be an AbortSignal' };
+
+    await Promise.all([{ aborted: false }, 'signal', null].map(async (signal) => {
+      await assert.rejects(driver.withConnection(() => true, { signal }), refusal);
+      await assert.rejects(driver.ping({ signal }), refusal);
+    }));
+  });
+
+  test('opens no connection for a caller whose signal has aborted, and rejects with its reason', async (t) => {
+    const getConnection = t.mock.method(PromisePool.prototype, 'getConnection', async () => createConnection());
+    const driver = createDriver(t);
+    const reason = new Error(GIVEN_UP_MESSAGE);
+    const fn = t.mock.fn();
+
+    assert.equal(await rejectionOf(driver.withConnection(fn, { signal: AbortSignal.abort(reason) })), reason);
+    assert.equal(await rejectionOf(driver.ping({ signal: AbortSignal.abort(reason) })), reason);
+    assert.equal(fn.mock.callCount(), 0);
+    assert.equal(getConnection.mock.callCount(), 0);
+  });
+
+  test('answers at once a caller whose signal aborts while it waits in the queue, frees its place there, and opens no connection when its turn comes', async (t) => {
+    const getConnection = t.mock.method(PromisePool.prototype, 'getConnection', async () => createConnection());
+    const driver = createDriver(t, { connectionLimit: 1, queueLimit: 1 });
+    const holding = Promise.withResolvers();
+    const controller = new AbortController();
+    const reason = new Error(GIVEN_UP_MESSAGE);
+    const fn = t.mock.fn();
+    const first = driver.withConnection(() => holding.promise);
+    const waiting = rejectionOf(driver.withConnection(fn, { signal: controller.signal }));
+    const queued = driver.getStats();
+
+    controller.abort(reason);
+
+    const abandoned = driver.getStats();
+    const next = driver.withConnection(() => 'next');
+    const behind = driver.getStats();
+
+    assert.equal(await waiting, reason);
+
+    holding.resolve('first');
+
+    assert.deepEqual(await Promise.all([first, next]), ['first', 'next']);
+    assert.deepEqual([queued, abandoned, behind].map((stats) => [stats.activeCount, stats.queueLength]), [[1, 1], [1, 0], [1, 1]]);
+    assert.equal(behind.rejectedCount, 0);
+    assert.equal(fn.mock.callCount(), 0);
+    assert.equal(getConnection.mock.callCount(), 2);
+    assert.deepEqual([driver.getStats().activeCount, driver.getStats().queueLength], [0, 0]);
+  });
+
+  test('gives back unused a connection that comes out after the signal has aborted: nothing is sent on it', async (t) => {
+    const opening = Promise.withResolvers();
+    const connection = createConnection();
+    const release = t.mock.method(connection, 'release');
+    const getConnection = t.mock.method(PromisePool.prototype, 'getConnection', () => opening.promise);
+    const driver = createDriver(t);
+    const controller = new AbortController();
+    const reason = new Error(GIVEN_UP_MESSAGE);
+    const fn = t.mock.fn();
+    const running = rejectionOf(driver.withConnection(fn, { signal: controller.signal }));
+
+    await nextTurn();
+    controller.abort(reason);
+    opening.resolve(connection);
+
+    assert.equal(await running, reason);
+    assert.equal(getConnection.mock.callCount(), 1);
+    assert.equal(release.mock.callCount(), 1);
+    assert.deepEqual(connection.calls, []);
+    assert.equal(fn.mock.callCount(), 0);
+    assert.equal(driver.getStats().activeCount, 0);
+  });
+
+  test('keeps a connection alive by TCP keepalive after keepAliveDelay', { timeout: SILENT_SERVER_TEST_TIMEOUT_MS }, async (t) => {
+    const silent = await createSilentServer(t);
+    const setKeepAlive = t.mock.method(net.Socket.prototype, 'setKeepAlive');
+    const driver = createDriver(t, {
+      host: LOOPBACK,
+      port: silent.port,
+      connectTimeout: '0.2s',
+      keepAliveDelay: '45s',
+    });
+
+    await assert.rejects(driver.ping(), (error) => error instanceof DbError && error.code === 'ETIMEDOUT');
+    assert.deepEqual(setKeepAlive.mock.calls.map((call) => call.arguments), [[true, convertStringToMs('45s')]]);
+  });
+
+  test('gives up the check of the server within verifyTimeout, also while its connection still opens', { timeout: SILENT_SERVER_TEST_TIMEOUT_MS }, async (t) => {
+    const silent = await createSilentServer(t);
+    const verifyTimeout = '0.2s';
+    const connectTimeout = '1s';
+    const driver = createMariadbDriver({
+      ...createTestConfig().db,
+      host: LOOPBACK,
+      port: silent.port,
+      connectTimeout,
+      verifyTimeout,
+    });
+
+    // The connection still being opened fails the close as well: the close is not what this test is about.
+    t.after(() => Promise.allSettled([driver.close()]));
+
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(driver.verify()));
+
+    assert.ok(error instanceof DbError);
+    assert.deepEqual({ code: error.code, message: error.message }, {
+      code: 'VERIFY_TIMEOUT',
+      message: 'The database did not answer the check of its server within config.db.verifyTimeout: it took the connection and stayed silent',
+    });
+    assert.ok(durationMs >= convertStringToMs(verifyTimeout) - TIMER_SLACK_MS, `${durationMs} ms`);
+    assert.ok(durationMs < convertStringToMs(connectTimeout), `${durationMs} ms`);
   });
 
   test('gives up on a server that takes the connection and stays silent, after connectTimeout', { timeout: SILENT_SERVER_TEST_TIMEOUT_MS }, async (t) => {

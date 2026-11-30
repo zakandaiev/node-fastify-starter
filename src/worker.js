@@ -5,15 +5,18 @@ import { assertAlertConfig, closeRedisAfterAlerts, logAlertChannels } from '#cor
 import { createContext, runInContext } from '#core/context/index.js';
 import { createDb } from '#core/db/index.js';
 import { assertMigrated } from '#core/db/migrator.js';
+import { createHealthRegistry, createSchedulerCheck, listServiceChecks } from '#core/health/index.js';
 import { startHealthServer } from '#core/health/server.js';
 import { createLogger } from '#core/logger/index.js';
 import { listEnabledChannels } from '#core/notification/channels/index.js';
 import { handleFatalErrors } from '#core/process/index.js';
 import { createRedisClients } from '#core/redis/index.js';
+import { assertScheduleConfig, startScheduler } from '#core/scheduler/index.js';
 import { createStorage } from '#core/storage/index.js';
 import { assertUploadConfig } from '#core/upload/options.js';
 import { assertWorkerConfig, startWorker } from '#core/worker/index.js';
-import { mapSeries } from '#utils/async.js';
+import { mapSeries, settleAll, withTimeout } from '#utils/async.js';
+import { convertStringToMs } from '#utils/date.js';
 
 const SHUTDOWN_SIGNALS = ['SIGTERM', 'SIGINT'];
 const FATAL_REASON = 'fatal error';
@@ -28,6 +31,7 @@ const args = readArgs(['port', 'host']);
 const log = createLogger(config.logger);
 
 assertWorkerConfig(config);
+assertScheduleConfig(config);
 assertAlertConfig(config.alert);
 assertUploadConfig(config.upload);
 
@@ -46,9 +50,16 @@ const context = createContext({
 const state = {
   health: null,
   worker: null,
+  scheduler: null,
   starting: null,
   isStopping: false,
 };
+
+// The checks of the app and the scheduler, which is down until it has started: the health server comes before it.
+const healthRegistry = createHealthRegistry([
+  ...listServiceChecks(context),
+  createSchedulerCheck(() => state.scheduler, config.schedule),
+], { timeout: config.app.healthCheckTimeout, log });
 
 async function openHealthServer() {
   const port = args.port ?? config.worker.healthPort;
@@ -64,6 +75,7 @@ async function openHealthServer() {
     host: args.host ?? config.app.listen.host,
     prefix: config.app.healthPrefix,
     log,
+    registry: healthRegistry,
   });
 
   log.info({ health: { host: health.address.address, port: health.address.port } }, HEALTH_MESSAGE);
@@ -99,6 +111,7 @@ async function start() {
     }
 
     state.worker = startWorker(context);
+    state.scheduler = startScheduler(context);
 
     const { name, version, mode } = config.app;
 
@@ -117,10 +130,20 @@ async function start() {
   }
 }
 
-// The loop and its timers stop before the clients close: an alert they start would hold the close of Redis. The health
-// server goes last, so the process looks alive while it finishes what is under way.
+// Both are told to stop at once, and a stop that fails does not cut short the wait for the other one.
+async function stopWork() {
+  await settleAll([state.scheduler?.stop(), state.worker?.stop()]);
+
+  return true;
+}
+
+const stopTimeoutMs = convertStringToMs(config.worker.stopTimeout);
+
+// The scheduler, the loop and its timers stop before the clients close: an alert they start would hold the close of
+// Redis. Past config.worker.stopTimeout the database closes all the same, and its close cuts a statement that hangs on a
+// silent server. The health server goes last, so the process looks alive while it finishes what is under way.
 const STOP_STEPS = Object.freeze([
-  Object.freeze({ name: 'worker', run: () => state.worker?.stop() }),
+  Object.freeze({ name: 'work', run: () => withTimeout(stopWork, stopTimeoutMs, { isUnref: true }) }),
   Object.freeze({ name: 'database', run: () => db.close() }),
   Object.freeze({ name: 'redis', run: () => closeRedisAfterAlerts(clients) }),
   Object.freeze({ name: 'health', run: () => state.health?.close() }),

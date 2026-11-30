@@ -1,5 +1,7 @@
 import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
 import { COLLATION } from '#enums/collation.js';
+import { JOB } from '#enums/job.js';
+import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
@@ -60,6 +62,10 @@ const TEXT_COLLATIONS = Object.freeze({
   'tasks.dedup_key': MACHINE,
   'tasks.status': MACHINE,
   'tasks.last_error': MACHINE,
+  'job_runs.job': MACHINE,
+  'job_runs.status': MACHINE,
+  'job_runs.result': MACHINE,
+  'job_runs.error': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -103,8 +109,15 @@ const SET_STATUS_SQL = Object.freeze({
   tasks: 'UPDATE tasks SET status = :status WHERE id = :id',
 });
 
+const UNIQUE_JOB_SLOT = Object.freeze({ kind: 'unique', constraint: 'uq_job_runs_job_slot' });
+const INSERT_RUN_SQL = 'INSERT INTO job_runs (id, job, slot, status) VALUES (:id, :job, :slot, :status)';
+const SLOT = '2026-11-29 03:10:00.000';
+const SLOT_MS_LATER = '2026-11-29 03:10:00.001';
+const RUN_RESULT = Object.freeze({ count: 3, isCapped: false, cursor: null });
+
 const ACTOR_MIGRATION = Object.freeze({ id: '0009_audit_logs_actor', name: 'audit_logs_actor' });
 const AVATAR_MIGRATION = Object.freeze({ id: '0010_users_avatar_key', name: 'users_avatar_key' });
+const AVATAR_INDEX_MIGRATION = Object.freeze({ id: '0014_users_avatar_key_index', name: 'users_avatar_key_index' });
 
 // users.avatar_key: a key of the storage, never a URL, and none until the user has an avatar.
 const AVATAR_KEY_COLUMN = Object.freeze({
@@ -191,6 +204,16 @@ async function createTask(userId, { dedupKey = null, payload = JSON.stringify(OU
     type: TASK_TYPE.USER_PROVIDER_PICTURE,
     payload,
     dedupKey,
+  });
+
+  return id;
+}
+
+async function createRun({ job = JOB.SESSION_CLEANUP, slot = SLOT, status = JOB_RUN_STATUS.RUNNING } = {}) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_RUN_SQL, {
+    id, job, slot, status,
   });
 
   return id;
@@ -426,6 +449,22 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
   });
 
+  test('index the users by the key of their avatar in 0014, for the storage cleanup that asks which keys of a batch a user still names; its rollback takes that index off, and nothing else', async () => {
+    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [
+      ['PRIMARY', 'id'],
+      ['idx_users_avatar_key', 'avatar_key'],
+      ['uq_users_email', 'email'],
+    ]);
+    assert.deepEqual(await down({ names: [AVATAR_INDEX_MIGRATION.name] }), { files: [`${AVATAR_INDEX_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [['PRIMARY', 'id'], ['uq_users_email', 'email']]);
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length,
+      differences: [],
+      notes: [`not applied, and so not compared: ${AVATAR_INDEX_MIGRATION.id}`],
+    });
+  });
+
   test('make a session live, not of dev mode and active since its sign-in', async () => {
     const user = await createUser();
     const id = await createSession(user, 'ab'.repeat(32));
@@ -595,6 +634,56 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       ['idx_tasks_ready', 'status, next_attempt_at'],
       ['idx_tasks_user', 'user_id'],
       ['uq_tasks_dedup_key', 'dedup_key'],
+    ]);
+  });
+
+  test('take a status of a run only as running, done, failed or skipped, each spelled so: the statuses of the outbox are not among them', async () => {
+    const id = await createRun();
+
+    function setStatus(status) {
+      return testDb.readRows('UPDATE job_runs SET status = :status WHERE id = :id', { id, status });
+    }
+
+    await mapSeries([JOB_RUN_STATUS.DONE, JOB_RUN_STATUS.FAILED, JOB_RUN_STATUS.SKIPPED, JOB_RUN_STATUS.RUNNING], (status) => setStatus(status));
+    await mapSeries(['RUNNING', 'running ', 'pending', 'cancelled'], (status) => assert.rejects(setStatus(status), FAILED_CHECK));
+    assert.deepEqual(await testDb.readRows('SELECT status FROM job_runs'), [{ status: JOB_RUN_STATUS.RUNNING }]);
+  });
+
+  test('decide a slot of a job once, whatever the status of the second row: the job a millisecond later and another job of the slot are slots of their own', async () => {
+    await createRun();
+    await createRun({ slot: SLOT_MS_LATER });
+    await createRun({ job: JOB.TASK_CLEANUP });
+
+    await assert.rejects(createRun({ status: JOB_RUN_STATUS.SKIPPED }), UNIQUE_JOB_SLOT);
+    assert.deepEqual(await testDb.readRows('SELECT COUNT(*) AS total FROM job_runs'), [{ total: 3 }]);
+  });
+
+  test('make a run with no start, deadline, end, result or error until they are written, and take its result only as JSON', async () => {
+    const id = await createRun();
+
+    function setResult(result) {
+      return testDb.readRows('UPDATE job_runs SET result = :result WHERE id = :id', { id, result });
+    }
+
+    assert.deepEqual(
+      await testDb.readRows('SELECT started_at, deadline_at, finished_at, result, error FROM job_runs WHERE id = :id', { id }),
+      [{
+        started_at: null, deadline_at: null, finished_at: null, result: null, error: null,
+      }],
+    );
+    await assert.rejects(setResult('{"count":'), FAILED_CHECK);
+    await setResult(JSON.stringify(RUN_RESULT));
+    assert.deepEqual(await testDb.readRows('SELECT result FROM job_runs WHERE id = :id', { id }), [{ result: RUN_RESULT }]);
+  });
+
+  test('index a run by its job and slot, unique, by its status for the runs under way and by its slot for the cleanup', async () => {
+    const { tables } = await readOwnStructure();
+
+    assert.deepEqual(readIndexes(tables.job_runs), [
+      ['PRIMARY', 'id'],
+      ['idx_job_runs_slot', 'slot'],
+      ['idx_job_runs_status', 'status'],
+      ['uq_job_runs_job_slot', 'job, slot'],
     ]);
   });
 

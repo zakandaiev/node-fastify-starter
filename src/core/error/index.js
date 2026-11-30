@@ -15,6 +15,7 @@ export class AppError extends Error {
       message,
       validation,
       headers,
+      data,
       cause,
     } = options;
 
@@ -24,6 +25,10 @@ export class AppError extends Error {
 
     if (headers !== undefined && !isObject(headers)) {
       throw new TypeError('AppError(code, { headers }) requires headers to be a plain object');
+    }
+
+    if (data !== undefined && !isObject(data) && !isArray(data)) {
+      throw new TypeError('AppError(code, { data }) requires data to be a plain object or an array');
     }
 
     const entry = ERROR_CATALOG[code];
@@ -40,6 +45,11 @@ export class AppError extends Error {
 
     if (headers) {
       this.headers = headers;
+    }
+
+    // No schema of the route serializes an error body: what goes here is the shape the code built, and the log gets it too.
+    if (data !== undefined) {
+      this.data = data;
     }
   }
 }

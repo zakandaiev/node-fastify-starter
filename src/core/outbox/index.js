@@ -1,20 +1,23 @@
 import { alert } from '#core/alert/index.js';
-import { readErrorCause } from '#core/alert/message.js';
+import { readErrorCause, toErrorText } from '#core/alert/message.js';
 import { getContext } from '#core/context/index.js';
-import { getDb } from '#core/db/index.js';
+import { deleteByIds, getDb } from '#core/db/index.js';
 import { isInTransaction, withTransaction } from '#core/db/transaction.js';
 import { findUniqueViolation } from '#core/error/classify.js';
-import { maskErrorValues } from '#core/error/mask.js';
 import { assertOutboxQueue, OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { publish, REDIS_FAILURE } from '#core/redis/index.js';
 import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { rowToCamel } from '#utils/case.js';
-import { convertStringToMs } from '#utils/date.js';
+import {
+  convertMsToMicroseconds,
+  convertStringToMicroseconds,
+  convertStringToMs,
+  isPositiveDuration,
+} from '#utils/date.js';
 import { isUuid, uuidv7 } from '#utils/id.js';
 import { spread } from '#utils/random.js';
 import { toJsonTree } from '#utils/serialize.js';
-import { cutAddressTails, truncate } from '#utils/string.js';
 import {
   isArray,
   isBoolean,
@@ -22,7 +25,6 @@ import {
   isNumber,
   isObject,
   isPositiveInteger,
-  isString,
 } from '#utils/type.js';
 
 export const WAKE_CHANNEL = 'outbox:wake';
@@ -31,7 +33,6 @@ export const WAKE_CHANNEL = 'outbox:wake';
 export const OUTBOX_DEDUP_KEY_MAX_LENGTH = 255;
 const LAST_ERROR_MAX_LENGTH = 500;
 
-const MICROSECONDS_IN_MS = 1000;
 const LIST_SEPARATOR = ', ';
 const KEY_SEPARATOR = ':';
 
@@ -148,6 +149,14 @@ function buildStatements(queue) {
       ORDER BY next_attempt_at, id
       LIMIT 1
     `,
+    takeFinished: `
+      SELECT id
+      FROM ${table} FORCE INDEX (${queue.readyIndex})
+      WHERE status = :status AND next_attempt_at < CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND
+      ORDER BY next_attempt_at, id
+      LIMIT :limit
+      FOR UPDATE SKIP LOCKED
+    `,
   });
 }
 
@@ -157,37 +166,20 @@ function readStatements(queue, signature) {
   return STATEMENTS.get(assertOutboxQueue(queue, signature));
 }
 
-// No statement on the tables of the outbox is cached, so none of them moves a version of its table: every claim and
-// every outcome would wait for Redis after its commit, and nothing reads those versions.
+// No statement on the tables of the outbox is cached, so these move no version of their table: every claim and every
+// outcome would wait for Redis after its commit, and nothing reads those versions. The cleanup moves it, once a batch.
 function run(sql, binding) {
   return getDb().query(sql, binding);
 }
 
-function toMicroseconds(milliseconds) {
-  return Math.round(milliseconds * MICROSECONDS_IN_MS);
-}
-
 function readSkewMicroseconds() {
-  return toMicroseconds(convertStringToMs(getContext().config.worker.clockSkew));
+  return convertStringToMicroseconds(getContext().config.worker.clockSkew);
 }
 
 function readKind(queue, row) {
   return queue.hasChannel
     ? { type: row.type, channel: row.channel }
     : { type: row.type };
-}
-
-// Short and masked: what the database repeats of the data stays out, and so does the query of an address.
-function toLastError(error) {
-  if (error === null || error === undefined) {
-    return null;
-  }
-
-  const text = isString(error)
-    ? maskErrorValues(error)
-    : readErrorCause(error);
-
-  return truncate(cutAddressTails(text), LAST_ERROR_MAX_LENGTH);
 }
 
 function isTextList(value) {
@@ -368,7 +360,7 @@ export async function claimRows(queue, { filter, limit } = {}) {
     return { token, rows: [] };
   }
 
-  const leaseMicroseconds = toMicroseconds(convertStringToMs(getContext().config.worker.lease));
+  const leaseMicroseconds = convertStringToMicroseconds(getContext().config.worker.lease);
   const rows = await withTransaction(() => takeReady(statements, {
     filter,
     limit,
@@ -439,7 +431,7 @@ async function takeBackExpired(statements, { filter, limit }) {
   const expired = rows.map((row) => ({
     ...rowToCamel(row),
     isFailed: row.attempts >= maxAttempts,
-    delayMicroseconds: toMicroseconds(readBackoffDelay(Math.max(row.attempts, 1))),
+    delayMicroseconds: convertMsToMicroseconds(readBackoffDelay(Math.max(row.attempts, 1))),
   }));
 
   await Promise.all(expired.map((row) => takeBack(statements, row)));
@@ -481,7 +473,7 @@ export async function completeRow(queue, row, { status, error = null } = {}) {
 
   const { affectedRows } = await run(isSuccess ? statements.completeSuccess : statements.completeFinal, {
     status,
-    error: toLastError(error),
+    error: toErrorText(error, LAST_ERROR_MAX_LENGTH),
     id: row.id,
     token: row.claimToken,
     processing: OUTBOX_STATUS.PROCESSING,
@@ -503,8 +495,8 @@ export async function retryRow(queue, row, { error = null, delayMs } = {}) {
 
   const { affectedRows } = await run(statements.retry, {
     pending: OUTBOX_STATUS.PENDING,
-    error: toLastError(error),
-    delayMicroseconds: toMicroseconds(delayMs),
+    error: toErrorText(error, LAST_ERROR_MAX_LENGTH),
+    delayMicroseconds: convertMsToMicroseconds(delayMs),
     id: row.id,
     token: row.claimToken,
     processing: OUTBOX_STATUS.PROCESSING,
@@ -577,4 +569,33 @@ export async function checkStuckOutbox(queue) {
   });
 
   return finding;
+}
+
+async function deleteFinished(statements, [status, ...rest], { table, keepMicroseconds, limit }) {
+  if (status === undefined || limit === 0) {
+    return 0;
+  }
+
+  const { rows } = await run(statements.takeFinished, { status, keepMicroseconds, limit });
+  const count = await deleteByIds(table, rows.map((row) => row.id));
+
+  return count + await deleteFinished(statements, rest, { table, keepMicroseconds, limit: limit - count });
+}
+
+// The age is that of next_attempt_at: every write that makes a row final sets it to its moment, and a row written done at
+// once has the moment of its insert there.
+export async function deleteFinishedRows(queue, { keepFor, limit } = {}) {
+  const signature = 'deleteFinishedRows(queue, { keepFor, limit })';
+  const statements = readStatements(queue, signature);
+
+  if (!isPositiveDuration(keepFor)) {
+    throw new TypeError(`${signature} requires keepFor to be a positive duration, such as "30d"`);
+  }
+
+  assertLimit(limit, signature);
+
+  const statuses = [queue.successStatus, OUTBOX_STATUS.FAILED, OUTBOX_STATUS.CANCELLED];
+  const keepMicroseconds = convertStringToMicroseconds(keepFor);
+
+  return withTransaction(() => deleteFinished(statements, statuses, { table: queue.table, keepMicroseconds, limit }), CLAIM_TRANSACTION);
 }

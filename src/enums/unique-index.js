@@ -4,4 +4,5 @@ export const UNIQUE_INDEX = Object.freeze({
   GROUPS_SLUG: 'uq_groups_slug',
   NOTIFICATIONS_DEDUP_KEY: 'uq_notifications_dedup_key',
   TASKS_DEDUP_KEY: 'uq_tasks_dedup_key',
+  JOB_RUNS_JOB_SLOT: 'uq_job_runs_job_slot',
 });

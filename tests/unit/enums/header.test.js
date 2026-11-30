@@ -1,4 +1,4 @@
-import { HEADER } from '#enums/header.js';
+import { CONNECTION_CLOSE, HEADER } from '#enums/header.js';
 import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -27,5 +27,11 @@ describe('HEADER', () => {
       X_CONTENT_TYPE_OPTIONS: 'x-content-type-options',
       X_ROBOTS_TAG: 'x-robots-tag',
     });
+  });
+});
+
+describe('CONNECTION_CLOSE', () => {
+  test('is the value of Connection that ends the connection after its answer', () => {
+    assert.equal(CONNECTION_CLOSE, 'close');
   });
 });

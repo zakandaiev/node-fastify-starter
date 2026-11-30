@@ -5,7 +5,7 @@ import { formatValidation, normalizeValidation } from '#core/error/validation.js
 import { createEnvelope } from '#core/response/index.js';
 import { CACHE_CONTROL } from '#enums/cache-control.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
-import { HEADER } from '#enums/header.js';
+import { CONNECTION_CLOSE, HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
@@ -26,7 +26,6 @@ import symbols from 'fastify/lib/symbols.js';
 import { STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
 
 const JSON_CONTENT_TYPE = MEDIA_TYPE.JSON_UTF8;
-const CONNECTION_CLOSE = 'close';
 const HTTP_VERSION = 'HTTP/1.1';
 const HTTP_LINE_BREAK = '\r\n';
 
@@ -96,6 +95,7 @@ function describeAppError(error, { appConfig }) {
       ? normalizeValidation(error.validation, appConfig.validation)
       : undefined,
     headers: error.headers,
+    data: error.data,
   };
 }
 
@@ -258,6 +258,7 @@ function sendFailure(failure, request, reply, appConfig) {
   const body = JSON.stringify(createEnvelope({
     code: failure.code,
     message: failure.message,
+    data: failure.data,
     validation: failure.validation,
     requestId: request.id,
     stack: failure.stack,
@@ -373,8 +374,17 @@ function describeFallback(error) {
     : SERVER_FAILURE;
 }
 
-// Nothing of the failed attempt is sent but the headers given here: neither its own nor the reason phrase, the missing
-// body and the chunked framing its writeHead left. A "connection: close" it carried still closes the connection.
+// Fastify puts it on the answer to a body it could not parse, whose rest may follow, and the close of the app on every
+// answer, whose kept socket would hold server.close() until closeTimeout. Read before the raw headers go: getHeader()
+// falls back to them. Node itself writes the close a request asked for.
+function readConnectionClose(reply) {
+  return reply.getHeader(HEADER.CONNECTION) === CONNECTION_CLOSE
+    ? { [HEADER.CONNECTION]: CONNECTION_CLOSE }
+    : {};
+}
+
+// Nothing of the failed attempt is sent but the headers given here and its Connection: close: neither its other headers
+// nor the reason phrase, the missing body and the chunked framing its writeHead left.
 function sendRawFailure(request, reply, { code, statusCode, headers }) {
   const { raw } = reply;
 
@@ -393,6 +403,7 @@ function sendRawFailure(request, reply, { code, statusCode, headers }) {
     message: ERROR_CATALOG[code].message,
     requestId: request.id,
   }));
+  const connection = readConnectionClose(reply);
 
   raw.getHeaderNames().forEach((name) => raw.removeHeader(name));
   reviveResponse(request, reply);
@@ -401,6 +412,7 @@ function sendRawFailure(request, reply, { code, statusCode, headers }) {
     [HEADER.CONTENT_LENGTH]: Buffer.byteLength(body),
     [HEADER.CACHE_CONTROL]: CACHE_CONTROL.NO_STORE,
     ...(isString(request.id) && { [HEADER.REQUEST_ID]: request.id }),
+    ...connection,
     ...headers,
   });
   raw.end(body);

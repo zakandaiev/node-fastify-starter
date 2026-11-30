@@ -108,13 +108,40 @@ describe('buildApp', () => {
     });
   });
 
-  test('does not start with a requestTimeout of zero or below, which Node reads as no timeout at all', async () => {
-    const results = await Promise.allSettled(['0s', '-1s', '0.0004s'].map((requestTimeout) => buildTestApp({ app: { requestTimeout } })));
+  test('does not start with a requestTimeout of zero or below, which Node reads as no timeout at all, nor with such a closeTimeout or fatalShutdownTimeout', async () => {
+    const sections = ['requestTimeout', 'closeTimeout', 'fatalShutdownTimeout'].flatMap((key) => ['0s', '-1s', '0.0004s'].map((duration) => ({ [key]: duration })));
+    const results = await Promise.allSettled(sections.map((app) => buildTestApp({ app })));
 
     results.forEach((result) => {
       assert.equal(result.status, 'rejected');
-      assert.equal(result.reason.message, 'config.app requires requestTimeout to be above zero');
+      assert.equal(result.reason.message, 'config.app requires requestTimeout, closeTimeout, fatalShutdownTimeout to be above zero');
     });
+  });
+
+  test('does not start with a closeTimeout or a fatalShutdownTimeout that is no duration', async () => {
+    const results = await Promise.allSettled(['closeTimeout', 'fatalShutdownTimeout'].map((key) => buildTestApp({ app: { [key]: '5 seconds' } })));
+
+    results.forEach((result) => {
+      assert.equal(result.status, 'rejected');
+      assert.match(result.reason.message, /^convertStringToMs\(value\) requires a number with a unit/);
+    });
+  });
+
+  test('does not start with a closeTimeout that is not shorter than fatalShutdownTimeout, and starts with one just below it', async (t) => {
+    const results = await Promise.allSettled([
+      { closeTimeout: '15s', fatalShutdownTimeout: '15s' },
+      { closeTimeout: '20s', fatalShutdownTimeout: '15s' },
+    ].map((app) => buildTestApp({ app })));
+    const fastify = await buildTestApp({ app: { closeTimeout: '14.999s', fatalShutdownTimeout: '15s' } });
+
+    t.after(() => fastify.close());
+
+    results.forEach((result) => {
+      assert.equal(result.status, 'rejected');
+      assert.equal(result.reason.name, 'TypeError');
+      assert.equal(result.reason.message, 'config.app requires closeTimeout to be shorter than fatalShutdownTimeout: a failed process must not exit in the middle of its close');
+    });
+    assert.equal(fastify.config.app.closeTimeout, '14.999s');
   });
 
   test('uses no deprecated Fastify option', async (t) => {

@@ -1,6 +1,6 @@
 import { getContext } from '#core/context/index.js';
 import { afterCommit } from '#core/db/transaction.js';
-import { REDIS_FAILURE, runRedisSafely } from '#core/redis/index.js';
+import { readInfoField, REDIS_FAILURE, runRedisSafely } from '#core/redis/index.js';
 import { TABLE_DEPENDENTS } from '#enums/table.js';
 import { unique } from '#utils/array.js';
 import { singleFlight } from '#utils/async.js';
@@ -28,7 +28,7 @@ const VERSION_PER_MS = 1000;
 // The run of the server goes into every key that depends on versions: a restart that lost the last writes of its log,
 // or a failover to a replica that lags, turns the versions back, and the entries of the newer ones would come back.
 const SERVER_SECTION = 'server';
-const SERVER_ID_REGEXP = /^run_id:(\w+)\r?$/m;
+const SERVER_ID_FIELD = 'run_id';
 const SERVER_ID_FLIGHT = 'run_id';
 const PENDING_RETRY_FLIGHT = 'pending bumps';
 
@@ -329,7 +329,7 @@ async function fetchServerId(redis) {
 
   return info === REDIS_FAILURE
     ? null
-    : SERVER_ID_REGEXP.exec(info)?.[1] ?? null;
+    : readInfoField(info, SERVER_ID_FIELD);
 }
 
 // Read once for each connection: a run read before the connection dropped must not stand for the one after it.

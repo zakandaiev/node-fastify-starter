@@ -1,4 +1,4 @@
-import { TABLE, TABLE_DEPENDENTS } from '#enums/table.js';
+import { STORAGE_KEY_COLUMNS, TABLE, TABLE_DEPENDENTS } from '#enums/table.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -17,6 +17,7 @@ describe('TABLE', () => {
       SESSIONS: 'sessions',
       NOTIFICATIONS: 'notifications',
       TASKS: 'tasks',
+      JOB_RUNS: 'job_runs',
     });
     assert.ok(Object.isFrozen(TABLE));
   });
@@ -51,6 +52,27 @@ describe('TABLE_DEPENDENTS', () => {
       assert.ok(dependents.length > 0, table);
       assert.ok(dependents.every((dependent) => tables.includes(dependent)), table);
       assert.equal(new Set(dependents).size, dependents.length, table);
+    });
+  });
+});
+
+describe('STORAGE_KEY_COLUMNS', () => {
+  test('names the avatar of a user, and no other column, as a key of the upload storage', () => {
+    assert.deepEqual(STORAGE_KEY_COLUMNS, { [TABLE.USERS]: ['avatar_key'] });
+  });
+
+  test('is frozen, and so is each list of it: a column taken out of it at run time would have the cleanup delete the files it names', () => {
+    assert.ok(isDeepFrozen(STORAGE_KEY_COLUMNS));
+  });
+
+  test('names only tables of TABLE, and for each at least one column in snake_case, each once', () => {
+    const tables = Object.values(TABLE);
+
+    Object.entries(STORAGE_KEY_COLUMNS).forEach(([table, columns]) => {
+      assert.ok(tables.includes(table), table);
+      assert.ok(columns.length > 0, table);
+      columns.forEach((column) => assert.match(column, SNAKE_CASE_REGEXP));
+      assert.equal(new Set(columns).size, columns.length, table);
     });
   });
 });

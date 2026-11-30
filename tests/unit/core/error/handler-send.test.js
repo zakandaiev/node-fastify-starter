@@ -74,7 +74,8 @@ const CHUNKED = 'chunked';
 const CHUNK_SIZE_RADIX = 16;
 const STATUS_LINE_REGEXP = /^HTTP\/1\.1 (\d{3}) (.*)$/;
 
-// Those of Node and of the plugins in front of every route: the error handler sets neither.
+// Those of Node and of the plugins in front of every route: the error handler sets none of them, and only passes on a
+// Connection: close the reply had.
 const NODE_HEADERS = Object.freeze(['date', 'connection', 'keep-alive', ...SECURITY_HEADERS]);
 
 const ERROR_STATUS_MIN = 400;
@@ -526,6 +527,18 @@ async function assertServesNext(port) {
   assert.deepEqual(await requestInTurn(port, []), []);
 }
 
+// Fastify closes the connection after a body it could not parse, whose rest may follow.
+function isUnparsedBody(request) {
+  return request.payload === BROKEN_JSON;
+}
+
+// On a connection of its own, which the server has to close: sendRawRequest() fails on one left open.
+async function requestClosing(port, request) {
+  const [response] = readResponses(await sendRawRequest(port, toRequestText(request)), [request]);
+
+  return response;
+}
+
 describe('handleError: when an onSend hook fails on every body', SUITE_OPTIONS, () => {
   FAILURES.forEach(({ what, breakAnswers, text }) => {
     [MODE.PROD, MODE.DEV].forEach((mode) => {
@@ -542,22 +555,33 @@ describe('handleError: when an onSend hook fails on every body', SUITE_OPTIONS, 
       });
     });
 
-    test(`puts a whole answer on the wire for each request and leaves the connection for the next: ${what}`, async (t) => {
+    test(`puts a whole answer on the wire for each request and leaves the connection for the next, unless Fastify could not parse its body: ${what}`, async (t) => {
       const { fastify } = await startApp(t, breakAnswers);
-      const responses = await requestInTurn(await listen(fastify), REQUESTS);
+      const port = await listen(fastify);
+      const kept = REQUESTS.filter((request) => !isUnparsedBody(request));
+      const closed = REQUESTS.filter((request) => isUnparsedBody(request));
+      const requests = [...kept, ...closed];
+      const responses = [
+        ...await requestInTurn(port, kept),
+        ...await Promise.all(closed.map((request) => requestClosing(port, request))),
+      ];
 
       assert.deepEqual(
-        responses.map((response, index) => ({ what: REQUESTS[index].what, ...response, headers: omit(response.headers, NODE_HEADERS) })),
+        responses.map((response, index) => ({ what: requests[index].what, ...response, headers: omit(response.headers, NODE_HEADERS) })),
         responses.map((response, index) => ({
-          what: REQUESTS[index].what,
+          what: requests[index].what,
           statusCode: 500,
           statusMessage: 'Internal Server Error',
           headers: serverErrorHeaders(response),
           cookies: [],
-          payload: REQUESTS[index].method === HEAD
+          payload: requests[index].method === HEAD
             ? ''
             : JSON.stringify(serverErrorBody(response)),
         })),
+      );
+      assert.deepEqual(
+        responses.map((response) => response.headers.connection),
+        requests.map((request) => (isUnparsedBody(request) ? 'close' : 'keep-alive')),
       );
     });
   });
@@ -863,7 +887,7 @@ describe('handleError: the cookies of an answer that cannot be sent', SUITE_OPTI
     });
   }
 
-  test('survive it, of a success and of an error alike, for they may be those of a rotation that is committed: no other header does', async (t) => {
+  test('survive it, of a success and of an error alike, for they may be those of a rotation that is committed: of the other headers only a Connection: close does', async (t) => {
     const { fastify } = await startApp(t, rejectInHook);
 
     declareCookieRoutes(fastify);

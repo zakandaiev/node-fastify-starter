@@ -1,4 +1,4 @@
-import { assertAuthConfig } from '#core/auth/settings.js';
+import { assertAuthConfig, assertRotateTimeout } from '#core/auth/settings.js';
 import { listJwtSpaces } from '#core/auth/token.js';
 import { createContext } from '#core/context/index.js';
 import { mapSeries } from '#utils/async.js';
@@ -20,6 +20,7 @@ async function useJwt(fastify) {
   const { auth } = fastify.config;
 
   assertAuthConfig(auth);
+  assertRotateTimeout(auth, fastify.config.db);
 
   await mapSeries(listJwtSpaces(auth), (options) => fastify.register(fastifyJwt, options));
 

@@ -28,7 +28,7 @@ import {
   withForm,
 } from '#root/tests/helper/multipart.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
-import { openRawConnection, sendRawRequest } from '#root/tests/helper/socket.js';
+import { openRawConnection, parseRawResponse, sendRawRequest } from '#root/tests/helper/socket.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
@@ -180,9 +180,9 @@ function toRawRequest(body) {
 }
 
 function readRawAnswer(text) {
-  const [statusLine] = text.split(CRLF);
+  const { statusCode, body } = parseRawResponse(text);
 
-  return { status: Number(statusLine.split(' ')[1]), body: JSON.parse(text.slice(text.indexOf('{'))) };
+  return { status: statusCode, body: JSON.parse(body) };
 }
 
 function echo(request, reply) {

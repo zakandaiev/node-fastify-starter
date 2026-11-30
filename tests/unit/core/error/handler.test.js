@@ -7,7 +7,7 @@ import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createLogSink, forgetLines } from '#root/tests/helper/log.js';
-import { sendRawRequest } from '#root/tests/helper/socket.js';
+import { parseRawResponse, sendRawRequest } from '#root/tests/helper/socket.js';
 import { errorEnvelope, successEnvelope } from '#schemas/common/envelope.js';
 import { uuidVersion } from '#utils/id.js';
 import { pick } from '#utils/object.js';
@@ -29,9 +29,6 @@ const KIBIBYTE = 1024;
 const BULK_COUNT = 50000;
 const BULK_BODY_LIMIT = KIBIBYTE * KIBIBYTE;
 const LOG_LINE_MAX_BYTES = 16 * KIBIBYTE;
-
-const HEAD_SEPARATOR = '\r\n\r\n';
-const LINE_SEPARATOR = '\r\n';
 
 const MALFORMED_JSON = '{"name":';
 
@@ -249,18 +246,6 @@ function withoutRequestId(response) {
   const body = response.json();
 
   return { ...body, meta: { ...body.meta, requestId: null } };
-}
-
-function parseRawResponse(text) {
-  const headEnd = text.indexOf(HEAD_SEPARATOR);
-  const [statusLine, ...headerLines] = text.slice(0, headEnd).split(LINE_SEPARATOR);
-  const headers = Object.fromEntries(headerLines.map((line) => {
-    const nameEnd = line.indexOf(':');
-
-    return [line.slice(0, nameEnd).toLowerCase(), line.slice(nameEnd + 1).trim()];
-  }));
-
-  return { statusLine, headers, body: text.slice(headEnd + HEAD_SEPARATOR.length) };
 }
 
 describe('handleError: schema errors', () => {
@@ -1377,6 +1362,17 @@ describe('handleError: 503', () => {
       assertErrorResponse(response, 503, 'SERVICE_UNAVAILABLE_ERROR', { message: 'Service unavailable' });
       assert.equal(response.headers['retry-after'], '60');
     });
+  });
+
+  test('writes the data an error carries into its envelope, after the message and before meta', async (t) => {
+    const fastify = await startApp(t);
+    const data = { status: 'unhealthy', checks: { mariadb: { status: 'down', latencyMs: 3 } } };
+    const [response] = await injectFailures(fastify, [new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, { data })]);
+
+    assert.equal(response.statusCode, 503);
+    assert.equal(response.headers['retry-after'], '60');
+    assert.deepEqual(Object.keys(response.json()), ['status', 'code', 'message', 'data', 'meta']);
+    assert.deepEqual(response.json().data, data);
   });
 
   test('keeps Retry-After the error brings in its headers', async (t) => {

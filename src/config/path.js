@@ -12,7 +12,12 @@ export const absPath = Object.freeze({
   route: nodePath.join(ROOT, 'src/routes'),
   migration: nodePath.join(ROOT, 'migrations'),
   public: nodePath.join(ROOT, 'public'),
-  upload: nodePath.join(ROOT, 'upload'),
+});
+
+// Under the working directory, where .env is read from: a process started elsewhere, such as a worker a test spawns,
+// keeps its files apart, and the storage cleanup of one database never meets the files of another.
+export const workPath = Object.freeze({
+  upload: nodePath.resolve('upload'),
 });
 
 export function resolvePath(...segments) {

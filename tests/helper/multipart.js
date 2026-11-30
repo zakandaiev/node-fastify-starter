@@ -1,6 +1,7 @@
 import { createUploadConfig } from '#config/upload.js';
 import { HEADER } from '#enums/header.js';
 import { PROCESS_UPLOAD_ROOT } from '#root/tests/helper/config.js';
+import { uuidv7At } from '#root/tests/helper/stale.js';
 import { uuidv7 } from '#utils/id.js';
 import { readdir, rm } from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -83,6 +84,11 @@ export function createPdf(size) {
 // that lists its root sees its own files only.
 export function createUploadSection() {
   return { storage: { ...createUploadConfig().storage, root: nodePath.join(PROCESS_UPLOAD_ROOT, uuidv7()) } };
+}
+
+// A key as toStorageKey() would have made it at that moment.
+export function toStorageKeyAt(ms, extension = 'webp') {
+  return `${uuidv7At(ms)}.${extension}`;
 }
 
 export function removeTestUploads() {

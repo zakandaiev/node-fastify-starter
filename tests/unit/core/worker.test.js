@@ -8,12 +8,12 @@ import { convertMsToString, convertStringToMs } from '#utils/date.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-const DURATION_KEYS = Object.freeze(['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'stuckCheckInterval', 'cacheRetryInterval']);
+const DURATION_KEYS = Object.freeze(['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'cacheRetryInterval', 'stopTimeout']);
 const UNREADABLE_DURATIONS = Object.freeze(['0s', '1 minute', undefined, 15]);
 const LEASE = '40s';
 
-function configWith({ worker = {}, notification = {} } = {}) {
-  return createTestConfig({ worker, notification });
+function configWith({ worker = {}, notification = {}, db = {} } = {}) {
+  return createTestConfig({ worker, notification, db });
 }
 
 function assertRefused(sections, message) {
@@ -26,7 +26,9 @@ describe('assertWorkerConfig', () => {
   });
 
   test('requires the result of createConfig()', () => {
-    [undefined, {}, { worker: {} }, { notification: {} }].forEach((config) => {
+    const { worker, notification } = createTestConfig();
+
+    [undefined, {}, { worker: {} }, { notification: {} }, { worker, notification }].forEach((config) => {
       assert.throws(() => assertWorkerConfig(config), /requires the result of createConfig\(\)/);
     });
   });
@@ -38,7 +40,7 @@ describe('assertWorkerConfig', () => {
     UNREADABLE_DURATIONS.forEach((value) => {
       assert.throws(() => assertWorkerConfig(configWith({ notification: { channelTimeout: value } })), TypeError, String(value));
     });
-    assertRefused({ worker: { pollInterval: '0s' } }, /config\.worker requires pollInterval, lease, clockSkew, stuckAfter, stuckCheckInterval, cacheRetryInterval to be above zero/);
+    assertRefused({ worker: { pollInterval: '0s' } }, /config\.worker requires pollInterval, lease, clockSkew, stuckAfter, cacheRetryInterval, stopTimeout to be above zero/);
     assertRefused({ notification: { channelTimeout: '0s' } }, /config\.notification requires channelTimeout to be above zero/);
   });
 
@@ -77,6 +79,14 @@ describe('assertWorkerConfig', () => {
     assertRefused({ worker: { lease: LEASE }, notification: { channelTimeout: convertMsToString(lastRowMs) } }, /config\.worker requires lease to leave the row a drain takes up last more than config\.notification\.channelTimeout/);
     assertRefused({ worker: { lease: LEASE }, notification: { channelTimeout: LEASE } }, /lease to leave the row a drain takes up last/);
     assert.equal(assertWorkerConfig(configWith({ worker: { lease: LEASE }, notification: { channelTimeout: convertMsToString(lastRowMs - 1) } })), true);
+  });
+
+  test('requires a stop to wait longer than a transaction may take: a batch under way ends before the database closes', () => {
+    const message = /^config\.worker requires stopTimeout to be longer than config\.db\.transactionTimeout: a batch under way must end before the database closes under it$/;
+
+    assertRefused({ worker: { stopTimeout: '30s' }, db: { transactionTimeout: '30s' } }, message);
+    assertRefused({ worker: { stopTimeout: '20s' }, db: { transactionTimeout: '30s' } }, message);
+    assert.equal(assertWorkerConfig(configWith({ worker: { stopTimeout: '30.001s' }, db: { transactionTimeout: '30s' } })), true);
   });
 });
 

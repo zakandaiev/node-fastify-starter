@@ -1,3 +1,4 @@
+import { isHealthPassing } from '#core/health/index.js';
 import { createEnvelope } from '#core/response/index.js';
 import { CACHE_CONTROL } from '#enums/cache-control.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
@@ -6,6 +7,7 @@ import { HTTP_METHOD } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import {
+  isArray,
   isFunction,
   isNonEmptyString,
   isNonNegativeInteger,
@@ -15,20 +17,29 @@ import { once } from 'node:events';
 import http from 'node:http';
 
 export const LIVE_PATH = '/live';
+export const READY_PATH = '/ready';
 
+const PATH_SEPARATOR = '/';
 const QUERY_MARK = '?';
-const LIVE_METHODS = Object.freeze([HTTP_METHOD.GET, HTTP_METHOD.HEAD]);
+const METHODS = Object.freeze([HTTP_METHOD.GET, HTTP_METHOD.HEAD]);
 
 const FAILED_MESSAGE = 'The health server failed';
+const CHECKS_FAILED_MESSAGE = 'The health server could not run its checks';
+
+function toErrorBody(code, data) {
+  return JSON.stringify(createEnvelope({ code, message: ERROR_CATALOG[code].message, data }));
+}
 
 const ALIVE_BODY = JSON.stringify(createEnvelope({ data: { isAlive: true } }));
-const NOT_FOUND_BODY = JSON.stringify(createEnvelope({
-  code: ERROR_CODE.NOT_FOUND_ERROR,
-  message: ERROR_CATALOG[ERROR_CODE.NOT_FOUND_ERROR].message,
-}));
+const NOT_FOUND_BODY = toErrorBody(ERROR_CODE.NOT_FOUND_ERROR);
+const SERVER_ERROR_BODY = toErrorBody(ERROR_CODE.SERVER_ERROR);
+
+function isRegistry(registry) {
+  return isObject(registry) && isArray(registry.names) && isFunction(registry.runCheck) && isFunction(registry.runAll);
+}
 
 function assertOptions(options) {
-  const signature = 'startHealthServer({ port, host, prefix, log })';
+  const signature = 'startHealthServer({ port, host, prefix, log, registry })';
 
   if (!isObject(options) || !isNonNegativeInteger(options.port) || !isNonEmptyString(options.host)) {
     throw new TypeError(`${signature} requires a port, 0 for any, and a host`);
@@ -36,6 +47,10 @@ function assertOptions(options) {
 
   if (!isNonEmptyString(options.prefix) || !isFunction(options.log?.error)) {
     throw new TypeError(`${signature} requires the prefix of the health routes and a logger`);
+  }
+
+  if (options.registry !== undefined && !isRegistry(options.registry)) {
+    throw new TypeError(`${signature} requires registry, when given, to be the result of createHealthRegistry()`);
   }
 }
 
@@ -51,12 +66,47 @@ function answer(response, statusCode, body) {
   return true;
 }
 
-function createHandler(livePath) {
+// The envelopes of the routes of the app, without the id of a request: this server gives none.
+function answerResult(response, result) {
+  return isHealthPassing(result)
+    ? answer(response, HTTP_STATUS.OK, JSON.stringify(createEnvelope({ data: result })))
+    : answer(response, HTTP_STATUS.SERVICE_UNAVAILABLE, toErrorBody(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, result));
+}
+
+// A rejection that nobody holds would end the worker: what a check fails with is in its result, and this catches a bug.
+async function answerChecks(response, readResult, log) {
+  try {
+    return answerResult(response, await readResult());
+  } catch (err) {
+    log.error({ err }, CHECKS_FAILED_MESSAGE);
+
+    return answer(response, HTTP_STATUS.INTERNAL_SERVER_ERROR, SERVER_ERROR_BODY);
+  }
+}
+
+function listRoutes({ prefix, registry, log }) {
+  const live = [`${prefix}${LIVE_PATH}`, (response) => answer(response, HTTP_STATUS.OK, ALIVE_BODY)];
+
+  if (!registry) {
+    return new Map([live]);
+  }
+
+  return new Map([
+    live,
+    [`${prefix}${READY_PATH}`, (response) => answerChecks(response, () => registry.runAll(), log)],
+    ...registry.names.map((name) => [`${prefix}${PATH_SEPARATOR}${name}`, (response) => answerChecks(response, () => registry.runCheck(name), log)]),
+  ]);
+}
+
+function createHandler(routes) {
   return function handleRequest(request, response) {
     const [path] = request.url.split(QUERY_MARK);
+    const route = METHODS.includes(request.method)
+      ? routes.get(path)
+      : undefined;
 
-    return path === livePath && LIVE_METHODS.includes(request.method)
-      ? answer(response, HTTP_STATUS.OK, ALIVE_BODY)
+    return route
+      ? route(response)
       : answer(response, HTTP_STATUS.NOT_FOUND, NOT_FOUND_BODY);
   };
 }
@@ -71,12 +121,13 @@ function close(server, state) {
   return state.closing;
 }
 
-// The health server of a process without Fastify, such as the worker: it answers whether the process is alive, and asks
-// no service. Resolves once it listens, and rejects when it cannot, such as on a port that is taken.
+// The health server of a process without Fastify, such as the worker. Without a registry it answers only whether the
+// process is alive; with one it also answers /ready and a route for each check, as the app does. Resolves once it
+// listens, and rejects when it cannot, such as on a port that is taken.
 export async function startHealthServer(options) {
   assertOptions(options);
 
-  const server = http.createServer(createHandler(`${options.prefix}${LIVE_PATH}`));
+  const server = http.createServer(createHandler(listRoutes(options)));
   const state = { closing: null };
 
   server.listen(options.port, options.host);

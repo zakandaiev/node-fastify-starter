@@ -6,6 +6,7 @@ import {
   isNonEmptyString,
   isObject,
   isPositiveInteger,
+  isString,
 } from '#utils/type.js';
 import { takeWindowSlot } from '#utils/window.js';
 import { Pipeline, Redis } from 'ioredis';
@@ -31,6 +32,9 @@ const MAINT_NOTIFICATIONS_OFF = 'disabled';
 const SUBSCRIBER_SUFFIX = ' subscriber';
 const ERROR_KIND_SEPARATOR = ' ';
 const FAILURE_KEY_SEPARATOR = '\n';
+
+const INFO_LINE_REGEXP = /\r?\n/;
+const INFO_FIELD_SEPARATOR = ':';
 
 const MAIN_LABEL = 'Redis';
 const CACHE_LABEL = 'Cache Redis';
@@ -524,6 +528,19 @@ export function createRedisClients(config, { log } = {}) {
     : redis;
 
   return Object.freeze({ redis, cacheRedis });
+}
+
+export function readInfoField(text, name) {
+  if (!isString(text) || !isNonEmptyString(name)) {
+    throw new TypeError('readInfoField(text, name) requires the text INFO answers with and the name of a field');
+  }
+
+  const prefix = `${name}${INFO_FIELD_SEPARATOR}`;
+  const line = text.split(INFO_LINE_REGEXP).find((entry) => entry.startsWith(prefix));
+
+  return line === undefined
+    ? null
+    : line.slice(prefix.length);
 }
 
 // pipeline.exec() resolves also when commands fail: their errors stand in the tuples of the result.

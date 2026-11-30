@@ -2101,16 +2101,16 @@ describe('route contract in the app', () => {
     const fastify = await createApp(t);
 
     assert.throws(() => fastify.get('/health', readRow), /GET \/health\b.*security/);
-    assert.throws(() => fastify.get('/health/ready', { security: PUBLIC }, readRow), /GET \/health\/ready\b.*response/);
+    assert.throws(() => fastify.get('/health/other', { security: PUBLIC }, readRow), /GET \/health\/other\b.*response/);
 
     fastify.get('/health/probe', { schema: { response: { 200: successEnvelope(createItem()) } }, security: PUBLIC }, readRow);
 
-    const [live, health, ready] = await Promise.all(['/health/probe', '/health', '/health/ready'].map((url) => fastify.inject(url)));
+    const [live, health, other] = await Promise.all(['/health/probe', '/health', '/health/other'].map((url) => fastify.inject(url)));
 
     assert.equal(live.statusCode, 200);
     assert.deepEqual(live.json().data, FILTERED_ROW);
     assert.equal(health.statusCode, 404);
-    assert.equal(ready.statusCode, 404);
+    assert.equal(other.statusCode, 404);
   });
 
   test('does not check a route outside the prefixes, whatever its path starts with', async (t) => {

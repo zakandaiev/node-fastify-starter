@@ -3,7 +3,7 @@ import { serializeError } from '#core/logger/index.js';
 import { HEADER } from '#enums/header.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { toJsonTree } from '#utils/serialize.js';
-import { cutAddressTail, truncate } from '#utils/string.js';
+import { cutAddressTail, cutAddressTails, truncate } from '#utils/string.js';
 import { isNonEmptyString, isString } from '#utils/type.js';
 import { URL_MAX_LENGTH } from '#utils/validate.js';
 
@@ -51,6 +51,20 @@ export function readErrorCause(error) {
   } catch {
     return UNREADABLE_CAUSE;
   }
+}
+
+// What a row keeps of a failure, short and masked: what the database repeats of the data stays out, and so does the
+// query of an address. A text is the code's own words.
+export function toErrorText(error, maxLength) {
+  if (error === null || error === undefined) {
+    return null;
+  }
+
+  const text = isString(error)
+    ? maskErrorValues(error)
+    : readErrorCause(error);
+
+  return truncate(cutAddressTails(text), maxLength);
 }
 
 // The same cleaning as a line of the log: sensitive keys hidden, the values the database and the serializer repeat

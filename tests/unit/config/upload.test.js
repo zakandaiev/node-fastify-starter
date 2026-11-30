@@ -1,5 +1,5 @@
 import { createConfig } from '#config/index.js';
-import { absPath } from '#config/path.js';
+import { workPath } from '#config/path.js';
 import { createUploadConfig } from '#config/upload.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { createTestEnv } from '#root/tests/helper/config.js';
@@ -23,11 +23,11 @@ describe('config.upload', () => {
     assert.ok(isDeepFrozen(createUploadConfig()));
   });
 
-  test('stores the files in upload/ of the project through the local driver', () => {
+  test('stores the files in upload/ of the working directory through the local driver', () => {
     const { storage } = createUploadConfig();
 
     assert.equal(storage.driver, 'local');
-    assert.equal(storage.root, absPath.upload);
+    assert.equal(storage.root, workPath.upload);
   });
 
   test('serves the files at /upload/, outside the prefixes whose routes must meet the route contract and outside the docs', () => {

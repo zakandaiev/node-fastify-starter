@@ -5,8 +5,10 @@ import {
   TIME_ZONE_MAX_LENGTH,
   addToDate,
   assertDurations,
+  convertMsToMicroseconds,
   convertMsToString,
   convertMsToWholeSeconds,
+  convertStringToMicroseconds,
   convertStringToMs,
   convertStringToSeconds,
   convertStringToWholeSeconds,
@@ -22,6 +24,7 @@ import {
   isPast,
   isTimeZone,
   isUtcDateTime,
+  readDurationMs,
   nowUtc,
   parseStrictUtc,
   toDate,
@@ -992,6 +995,54 @@ describe('convertMsToWholeSeconds', () => {
       assert.throws(() => convertMsToWholeSeconds(value), {
         name: 'TypeError',
         message: 'convertMsToWholeSeconds(milliseconds) requires a finite number of milliseconds',
+      }, String(value));
+    });
+  });
+});
+
+describe('convertMsToMicroseconds', () => {
+  test('gives the whole microseconds of a number of milliseconds', () => {
+    [[0, 0], [-0, 0], [1, 1000], [1.5, 1500], [0.0004, 0], [0.0006, 1], [-2.5, -2500], [86400000, 86400000000]].forEach(([milliseconds, microseconds]) => {
+      assert.equal(Object.is(convertMsToMicroseconds(milliseconds), microseconds), true, String(milliseconds));
+    });
+  });
+
+  test('throws on what is no finite number', () => {
+    [Number.NaN, Infinity, -Infinity, '1000', null, undefined].forEach((value) => {
+      assert.throws(() => convertMsToMicroseconds(value), {
+        name: 'TypeError',
+        message: 'convertMsToMicroseconds(milliseconds) requires a finite number of milliseconds',
+      }, String(value));
+    });
+  });
+});
+
+describe('readDurationMs', () => {
+  test('gives the milliseconds of a duration, zero and negative ones included', () => {
+    [['0s', 0], ['1.5s', 1500], ['10m', 600000], ['1w', 604800000], ['-2s', -2000]].forEach(([value, milliseconds]) => {
+      assert.equal(readDurationMs(value), milliseconds, value);
+    });
+  });
+
+  test('gives null, never an error, for what is no duration', () => {
+    ['10', '10x', 's', '', null, undefined, 10, {}].forEach((value) => {
+      assert.equal(readDurationMs(value), null, String(value));
+    });
+  });
+});
+
+describe('convertStringToMicroseconds', () => {
+  test('gives the whole microseconds of a duration', () => {
+    [['0s', 0], ['0.25s', 250000], ['1s', 1000000], ['1.5m', 90000000], ['30d', 2592000000000]].forEach(([duration, microseconds]) => {
+      assert.equal(convertStringToMicroseconds(duration), microseconds, duration);
+    });
+  });
+
+  test('throws on what is no duration, with its own name', () => {
+    ['10', '10x', '', null, 10].forEach((value) => {
+      assert.throws(() => convertStringToMicroseconds(value), {
+        name: 'TypeError',
+        message: /^convertStringToMicroseconds\(value\) requires a number with a unit s, m, h, d or w/,
       }, String(value));
     });
   });

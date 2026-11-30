@@ -6,17 +6,19 @@ import { markSessionAlive, markSessionsRevoked } from '#core/auth/registry.js';
 import { isAtMaxAge, issueTokens, verifyRefreshToken } from '#core/auth/token.js';
 import { readUserScopes } from '#core/authz/scope.js';
 import { getContext } from '#core/context/index.js';
-import { isLockConflict, isTransactionTimeout } from '#core/db/error.js';
+import { DbError, isLockConflict, isTransactionTimeout } from '#core/db/error.js';
 import { getDb } from '#core/db/index.js';
 import { createQuery } from '#core/db/query.js';
 import { afterCommit, retryOnLockConflict, withTransaction } from '#core/db/transaction.js';
 import { AppError } from '#core/error/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
+import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { TABLE } from '#enums/table.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { singleFlight } from '#utils/async.js';
+import { convertStringToMs } from '#utils/date.js';
 import { sha256, timingSafeEqual } from '#utils/hash.js';
 
 // By the clock of the database, as every other statement judges a session: what the list, the limit and the revocation
@@ -44,6 +46,9 @@ const REPLAY_MESSAGE = 'A refresh token that had been replaced was used again';
 const REPLAY_TITLE = 'Refresh token replay';
 const REPLAY_KEY = 'session-refresh-replay';
 const KEY_SEPARATOR = ':';
+
+const ROTATE_TIMEOUT_MESSAGE = 'An attempt of the rotation of a refresh token got no connection within config.auth.rotateTimeout: the pool was busy, or the database slow to connect';
+const ROTATE_TIMEOUT_CODE = 'ROTATE_TIMEOUT';
 
 // The refreshes on their way in this process, by the hash of the token presented. Of two that come together the second
 // may read the row a moment after the first has rotated it, and would be taken for a replay.
@@ -113,22 +118,39 @@ async function refuseReplay(session, request) {
   throw new AppError(ERROR_CODE.SESSION_REVOKED);
 }
 
+// Each attempt has a deadline of its own, by a signal: the connection of an UPDATE that has no answer by then is cut, and
+// the attempt fails as that lost connection. A deadline that only stopped waiting would leave the UPDATE in flight, its
+// connection taken, and the refresh would be told a timeout where nobody knows whether the token was rotated.
 async function sendRotation(binding) {
-  const query = createQuery(ROTATE_SQL, binding);
+  const controller = new AbortController();
+  const reason = new DbError(ROTATE_TIMEOUT_MESSAGE, { kind: DB_ERROR_KIND.TIMEOUT, code: ROTATE_TIMEOUT_CODE });
+  const timer = setTimeout(() => controller.abort(reason), convertStringToMs(getContext().config.auth.rotateTimeout));
 
-  await query.execute();
+  timer.unref();
 
-  return query.affectedRows() > 0;
+  try {
+    const query = createQuery(ROTATE_SQL, binding, { signal: controller.signal });
+
+    await query.execute();
+
+    return query.affectedRows() > 0;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-// The same statement once more after a lock conflict: it cannot rotate twice, and what the token is was decided before.
-// What was not sent, or not done, is a 503. A connection lost with the statement on its way leaves nobody knowing
-// whether it was done: that stays a 500, since a client told to come back would come with the old token.
+function isRotateTimeout(error) {
+  return error instanceof DbError && error.code === ROTATE_TIMEOUT_CODE;
+}
+
+// Once more after a lock conflict: the statement cannot rotate twice, and the token was decided before. What was
+// not sent or not done is a 503, a deadline that passed before the UPDATE had a connection among it. A connection
+// lost with the statement on its way leaves its outcome unknown: a 500, as a client told to retry brings the old token.
 async function rotateRow(binding) {
   try {
     return await retryOnLockConflict(() => sendRotation(binding), RETRY_MESSAGE);
   } catch (error) {
-    throw isLockConflict(error) || error?.isConnectFailure === true
+    throw isLockConflict(error) || error?.isConnectFailure === true || isRotateTimeout(error)
       ? createUnavailableError(error)
       : error;
   }

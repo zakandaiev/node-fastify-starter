@@ -38,6 +38,9 @@ import { beforeEach, describe, test } from 'node:test';
 const STATEMENT_TIMEOUT = '0.3s';
 const GIVE_UP_WITHIN_MS = 2000;
 
+// Below the limit of a statement of a pool of the config: a read that ends by then was cut by its signal.
+const ABORT_AFTER = '0.2s';
+
 // How long a file is kept at its gate, by the clock of the server: what is recorded of the file must show it.
 const HELD_FOR = '0.2s';
 const HELD_FOR_MS = convertStringToMs(HELD_FOR);
@@ -1297,6 +1300,26 @@ describe('findPendingMigrations', { skip: testDb.skip }, () => {
     await holder.query('UNLOCK TABLES');
 
     assert.deepEqual(await findPending(directory, impatient), []);
+  });
+
+  test('stops when its signal aborts: the read of its rows that waits for the locked table is cut with its connection', async (t) => {
+    const directory = await createMigrationDir(t, USERS);
+    const pool = testDb.open({}, t);
+    const holder = await connectAdmin();
+
+    t.after(() => holder.end());
+    await up({ directory });
+    await holder.query(`LOCK TABLES \`${testDb.name}\`._migrations WRITE`);
+
+    const signal = AbortSignal.timeout(convertStringToMs(ABORT_AFTER));
+    const error = await rejectionOf(withTimeout(() => pool.run(() => findPendingMigrations({ directory, signal })), GIVE_UP_WITHIN_MS));
+    const { activeCount } = pool.db.getStats();
+
+    await holder.query('UNLOCK TABLES');
+
+    assert.equal(findDbError(error)?.isFatal, true, error.message);
+    assert.equal(activeCount, 0);
+    assert.deepEqual(await findPending(directory, pool), []);
   });
 });
 

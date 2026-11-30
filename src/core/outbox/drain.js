@@ -12,7 +12,7 @@ import {
 } from '#core/outbox/index.js';
 import { assertOutboxQueue } from '#core/outbox/queue.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
-import { mapSeries } from '#utils/async.js';
+import { assertSignal, mapSeries } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 import { isFunction, isNumber, isObject } from '#utils/type.js';
 
@@ -232,9 +232,7 @@ async function recoverAndClaim(state, run) {
 
 // The rows done and not recorded go first, also on a stop: they are what a second attempt would do again.
 async function drain(state, { signal } = {}) {
-  if (signal !== undefined && !(signal instanceof AbortSignal)) {
-    throw new TypeError('drain({ signal }) requires signal to be an AbortSignal');
-  }
+  assertSignal(signal, 'drain({ signal })');
 
   const { config, log } = getContext();
   const run = {

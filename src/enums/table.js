@@ -8,6 +8,7 @@ export const TABLE = Object.freeze({
   SESSIONS: 'sessions',
   NOTIFICATIONS: 'notifications',
   TASKS: 'tasks',
+  JOB_RUNS: 'job_runs',
 });
 
 // The tables whose rows a delete in a table reaches through a foreign key (ON DELETE CASCADE or SET NULL): the server
@@ -15,4 +16,10 @@ export const TABLE = Object.freeze({
 export const TABLE_DEPENDENTS = Object.freeze({
   [TABLE.USERS]: Object.freeze([TABLE.USER_IDENTITIES, TABLE.USER_GROUPS, TABLE.SESSIONS, TABLE.NOTIFICATIONS, TABLE.TASKS]),
   [TABLE.GROUPS]: Object.freeze([TABLE.GROUP_SCOPES, TABLE.USER_GROUPS]),
+});
+
+// The columns that hold a key of the upload storage: a file none of them names is an orphan of the storage cleanup. A
+// test compares it with the columns of the migrations.
+export const STORAGE_KEY_COLUMNS = Object.freeze({
+  [TABLE.USERS]: Object.freeze(['avatar_key']),
 });

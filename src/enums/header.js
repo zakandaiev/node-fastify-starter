@@ -28,3 +28,5 @@ export const HEADER = Object.freeze({
   X_REAL_IP: 'x-real-ip',
   X_ROBOTS_TAG: 'x-robots-tag',
 });
+
+export const CONNECTION_CLOSE = 'close';

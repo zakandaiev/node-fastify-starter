@@ -1,3 +1,4 @@
+import { DbError } from '#core/db/error.js';
 import { createQuery } from '#core/db/query.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { createSchema } from '#core/schema/create-schema.js';
@@ -5,14 +6,14 @@ import { FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { readRequestId } from '#root/tests/helper/app.js';
-import { rejectionOf } from '#root/tests/helper/async.js';
+import { rejectionOf, timeIt } from '#root/tests/helper/async.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as groupSchema from '#schemas/entity/group.js';
 import * as userSchema from '#schemas/entity/user.js';
-import { toDate } from '#utils/date.js';
+import { convertStringToMs, toDate } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
@@ -24,6 +25,11 @@ const { run } = testDb;
 const PUBLIC = Object.freeze({ auth: false });
 const QUERY_VALUES_MESSAGE = 'Database query with its values';
 const BAD_FIELD_CODE = 'ER_BAD_FIELD_ERROR';
+
+// Well below the wait for a table of the pool: a statement that ends by then was cut by its signal.
+const ABORT_AFTER = '0.2s';
+const PROMPT_MS = 2500;
+const HANG_TIMEOUT_MS = 10000;
 
 const LIST_SQL = 'SELECT id, first_name, status, created_at FROM users';
 const GROUPED_SQL = 'SELECT status, COUNT(*) AS user_count FROM users GROUP BY status ORDER BY user_count DESC';
@@ -260,6 +266,25 @@ describe('createQuery on MariaDB', { skip: testDb.skip }, () => {
 
     assert.equal(code, BAD_FIELD_CODE);
     assert.deepEqual(await testDb.readRows('SELECT name FROM groups WHERE slug = :slug', group), [{ name: group.name }]);
+  });
+
+  test('a signal that aborts cuts the statement of a page and its count, each with its connection, while both wait for a table another session holds', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const keeper = await testDb.openKeeper(t);
+    const pool = testDb.open({}, t);
+
+    await keeper.lockTables(['users'], 'WRITE');
+
+    const signal = AbortSignal.timeout(convertStringToMs(ABORT_AFTER));
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(pool.run(() => createQuery(LIST_SQL, {}, { signal }).paginate({}).execute())));
+    const { activeCount } = pool.db.getStats();
+
+    await keeper.release();
+
+    assert.ok(error instanceof DbError);
+    assert.deepEqual({ message: error.message, isFatal: error.isFatal }, { message: 'The connection was closed with a statement in flight', isFatal: true });
+    assert.ok(durationMs < PROMPT_MS, `${Math.round(durationMs)} ms`);
+    assert.equal(activeCount, 0);
+    assert.equal((await pool.run(() => createQuery(LIST_SQL).paginate({}).execute())).getPagination().total, USERS.length);
   });
 
   test('a total in the payload of the client is ignored: the server counts the rows', async () => {

@@ -63,10 +63,23 @@ describe('AppError', () => {
     assert.equal(detailed.headers, headers);
   });
 
+  test('carries data only when it is given, a plain object or an array', () => {
+    const report = { status: 'unhealthy', checks: { mariadb: { status: 'down', latencyMs: 2 } } };
+    const list = [{ name: 'mariadb' }];
+
+    assert.equal(Object.hasOwn(new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR), 'data'), false);
+    assert.equal(Object.hasOwn(new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, { data: undefined }), 'data'), false);
+    assert.equal(new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, { data: report }).data, report);
+    assert.equal(new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, { data: list }).data, list);
+  });
+
   test('rejects options, validation and headers of a wrong type', () => {
     assert.throws(() => new AppError(ERROR_CODE.SERVER_ERROR, 'Boom'), /requires options to be a plain object/);
     assert.throws(() => new AppError(ERROR_CODE.SERVER_ERROR, null), /requires options to be a plain object/);
     assert.throws(() => new AppError(ERROR_CODE.VALIDATION_ERROR, { validation: 'email' }), /requires validation to be an array/);
     assert.throws(() => new AppError(ERROR_CODE.RATE_LIMIT_ERROR, { headers: [['retry-after', '1']] }), /requires headers to be a plain object/);
+    ['down', 0, null, new Map()].forEach((data) => {
+      assert.throws(() => new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR, { data }), /requires data to be a plain object or an array/, String(data));
+    });
   });
 });

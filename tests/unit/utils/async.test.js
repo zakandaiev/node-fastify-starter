@@ -1,9 +1,13 @@
 import { absPath } from '#config/path.js';
 import {
+  assertSignal,
+  createTimeoutError,
   isTimeoutError,
   mapSeries,
   pLimit,
   retry,
+  runBatches,
+  settleAll,
   singleFlight,
   sleep,
   withTimeout,
@@ -474,6 +478,76 @@ describe('withTimeout', SUITE, () => {
   });
 });
 
+describe('assertSignal', SUITE, () => {
+  test('passes no signal and an AbortSignal, aborted or not', () => {
+    [undefined, new AbortController().signal, AbortSignal.abort(), AbortSignal.timeout(LONG_MS)].forEach((signal) => {
+      assert.equal(assertSignal(signal, 'run(options)'), true);
+    });
+  });
+
+  test('throws on anything else, naming the call it was given', () => {
+    NOT_SIGNALS.forEach((signal) => {
+      assert.throws(() => assertSignal(signal, 'run(options)'), {
+        name: 'TypeError',
+        message: 'run(options) requires signal to be an AbortSignal',
+      }, String(signal));
+    });
+  });
+});
+
+describe('settleAll', SUITE, () => {
+  test('gives the values in the order of the list, a plain value and undefined among them', async () => {
+    assert.deepEqual(await settleAll([Promise.resolve(1), 2, undefined, sleep(SHORT_MS).then(() => 3)]), [1, 2, undefined, 3]);
+    assert.deepEqual(await settleAll([]), []);
+  });
+
+  test('waits for every promise, then rejects with the first failure of the list', async () => {
+    const order = [];
+    const first = new Error('first');
+    const second = new Error('second');
+    const result = settleAll([
+      sleep(SHORT_MS).then(() => order.push('slow')),
+      Promise.reject(second).catch((error) => {
+        order.push('second');
+        throw error;
+      }),
+      Promise.reject(first),
+    ]);
+
+    await assert.rejects(result, (error) => error === second);
+    assert.deepEqual(order, ['second', 'slow']);
+    await assert.rejects(settleAll([Promise.reject(first), Promise.reject(second)]), (error) => error === first);
+  });
+
+  test('throws on what is no list', async () => {
+    await Promise.all([null, undefined, 'promises', Promise.resolve([])].map((promises) => assert.rejects(settleAll(promises), {
+      name: 'TypeError',
+      message: 'settleAll(promises) requires a list of promises or values',
+    })));
+  });
+});
+
+describe('createTimeoutError', SUITE, () => {
+  test('makes the error a deadline aborts with, which isTimeoutError() tells apart', () => {
+    const error = createTimeoutError('The job ran past its timeout');
+
+    assert.ok(error instanceof DOMException);
+    assert.equal(error.message, 'The job ran past its timeout');
+    assert.equal(isTimeoutError(error), true);
+  });
+
+  test('starts the stack at its caller, so the frames kept go to the code that set the deadline', () => {
+    function setDeadline() {
+      return createTimeoutError('The job ran past its timeout');
+    }
+
+    const [header, firstFrame] = setDeadline().stack.split('\n');
+
+    assert.equal(header, 'TimeoutError: The job ran past its timeout');
+    assert.match(firstFrame, /^\s+at setDeadline /);
+  });
+});
+
 describe('isTimeoutError', SUITE, () => {
   test('is true for the error of withTimeout() and for that of AbortSignal.timeout()', async () => {
     const errors = await Promise.all([
@@ -912,6 +986,118 @@ describe('mapSeries', SUITE, () => {
     await Promise.all(NOT_FUNCTIONS.map((notFn) => assert.rejects(mapSeries([1], notFn), errorNaming(TypeError, 'mapSeries'))));
 
     assert.equal(fn.mock.callCount(), 0);
+  });
+});
+
+// A batch that does what the list says, one entry for each call, and the last entry again once the list has run out.
+function batchesOf(t, done) {
+  return t.mock.fn(async ({ batch }) => done[Math.min(batch, done.length - 1)]);
+}
+
+describe('runBatches', SUITE, () => {
+  test('runs batch after batch until one does less than batchSize, calling each with the limit and its index from 0', async (t) => {
+    const runBatch = batchesOf(t, [3, 3, 1]);
+
+    assert.deepEqual(await runBatches(runBatch, { batchSize: 3, maxBatches: 10 }), { count: 7, batches: 3, isCapped: false });
+    assert.deepEqual(attemptsOf(runBatch), [{ limit: 3, batch: 0 }, { limit: 3, batch: 1 }, { limit: 3, batch: 2 }]);
+  });
+
+  test('ends after one batch that did nothing', async (t) => {
+    const runBatch = batchesOf(t, [0]);
+
+    assert.deepEqual(await runBatches(runBatch, { batchSize: 5, maxBatches: 3 }), { count: 0, batches: 1, isCapped: false });
+    assert.equal(runBatch.mock.callCount(), 1);
+  });
+
+  test('stops at its ceiling: maxBatches full batches, the last of them full, leave the rest capped', async (t) => {
+    const runBatch = batchesOf(t, [2]);
+
+    assert.deepEqual(await runBatches(runBatch, { batchSize: 2, maxBatches: 3 }), { count: 6, batches: 3, isCapped: true });
+    assert.equal(runBatch.mock.callCount(), 3);
+  });
+
+  test('is capped by its ceiling only when the last batch it may run is full', async (t) => {
+    assert.deepEqual(await runBatches(batchesOf(t, [2, 1]), { batchSize: 2, maxBatches: 2 }), { count: 3, batches: 2, isCapped: false });
+    assert.deepEqual(await runBatches(batchesOf(t, [1]), { batchSize: 1, maxBatches: 1 }), { count: 1, batches: 1, isCapped: true });
+  });
+
+  test('reads the signal before each batch: one aborted during a batch lets it end and count, and starts no other', async (t) => {
+    const controller = new AbortController();
+    const runBatch = t.mock.fn(async ({ batch, limit }) => {
+      if (batch === 1) {
+        controller.abort();
+      }
+
+      return limit;
+    });
+
+    assert.deepEqual(await runBatches(runBatch, { batchSize: 4, maxBatches: 10, signal: controller.signal }), { count: 8, batches: 2, isCapped: true });
+    assert.equal(runBatch.mock.callCount(), 2);
+  });
+
+  test('runs no batch with a signal already aborted, and is not capped when the batch the abort came in ended the work', async (t) => {
+    const runBatch = batchesOf(t, [1]);
+    const controller = new AbortController();
+
+    assert.deepEqual(await runBatches(runBatch, { batchSize: 1, maxBatches: 5, signal: AbortSignal.abort() }), { count: 0, batches: 0, isCapped: true });
+    assert.equal(runBatch.mock.callCount(), 0);
+
+    assert.deepEqual(await runBatches(async () => {
+      controller.abort();
+
+      return 0;
+    }, { batchSize: 1, maxBatches: 5, signal: controller.signal }), { count: 0, batches: 1, isCapped: false });
+  });
+
+  test('rejects with the failure of a batch, thrown or rejected, and runs no batch after it', async (t) => {
+    const error = new Error('boom');
+    const rejecting = t.mock.fn(async ({ batch, limit }) => {
+      if (batch === 1) {
+        throw error;
+      }
+
+      return limit;
+    });
+    const throwing = t.mock.fn(() => {
+      throw error;
+    });
+
+    assert.equal(await rejectionOf(runBatches(rejecting, { batchSize: 2, maxBatches: 5 })), error);
+    assert.equal(rejecting.mock.callCount(), 2);
+    assert.equal(await rejectionOf(runBatches(throwing, { batchSize: 2, maxBatches: 5 })), error);
+    assert.equal(throwing.mock.callCount(), 1);
+  });
+
+  test('rejects with a TypeError for a batch that resolves with anything but an integer from 0 to its limit', async () => {
+    const results = [-1, 1.5, 4, Number.NaN, Infinity, '2', 2n, null, undefined, { count: 2 }];
+
+    await Promise.all(results.map((result) => assert.rejects(
+      runBatches(async () => result, { batchSize: 3, maxBatches: 2 }),
+      errorNaming(TypeError, 'runBatches'),
+      String(result),
+    )));
+  });
+
+  test('rejects with a TypeError for a wrong call, without a call of the batch', async (t) => {
+    const runBatch = t.mock.fn();
+    const options = { batchSize: 2, maxBatches: 2 };
+
+    await Promise.all(NOT_FUNCTIONS.map((fn) => assert.rejects(runBatches(fn, options), errorNaming(TypeError, 'runBatches'))));
+    await Promise.all([0, -1, 1.5, Number.NaN, '2', 2n, null, undefined].flatMap((value) => [
+      assert.rejects(runBatches(runBatch, { ...options, batchSize: value }), errorNaming(TypeError, 'runBatches')),
+      assert.rejects(runBatches(runBatch, { ...options, maxBatches: value }), errorNaming(TypeError, 'runBatches')),
+    ]));
+    await Promise.all(NOT_SIGNALS.map((signal) => assert.rejects(runBatches(runBatch, { ...options, signal }), errorNaming(TypeError, 'runBatches'))));
+    await assert.rejects(runBatches(runBatch), errorNaming(TypeError, 'runBatches'));
+    await assert.rejects(runBatches(runBatch, null), TypeError);
+
+    assert.equal(runBatch.mock.callCount(), 0);
+  });
+
+  test('runs many batches without growing the stack', async () => {
+    const result = await runBatches(({ limit }) => limit, { batchSize: 1, maxBatches: 20_000 });
+
+    assert.deepEqual(result, { count: 20_000, batches: 20_000, isCapped: true });
   });
 });
 

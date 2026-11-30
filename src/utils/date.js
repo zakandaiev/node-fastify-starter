@@ -175,12 +175,15 @@ export function parseStrictUtc(value) {
 }
 
 const WHOLE_SECONDS_MIN = 1;
+const MICROSECONDS_IN_MS = 1000;
 
 const SECONDS_SIGNATURE = 'convertStringToSeconds(value)';
 const WHOLE_SECONDS_SIGNATURE = 'convertStringToWholeSeconds(value)';
 const MS_SIGNATURE = 'convertStringToMs(value)';
+const MICROSECONDS_SIGNATURE = 'convertStringToMicroseconds(value)';
 
-function readDurationMs(value) {
+// For a value that may hold no duration: its milliseconds, or null where convertStringToMs() would throw.
+export function readDurationMs(value) {
   if (!isString(value)) {
     return null;
   }
@@ -223,6 +226,19 @@ export function convertMsToWholeSeconds(milliseconds) {
 
 export function convertStringToWholeSeconds(value) {
   return convertMsToWholeSeconds(toDurationMs(value, WHOLE_SECONDS_SIGNATURE));
+}
+
+// For "INTERVAL :value MICROSECOND" of SQL: the server takes a whole number there.
+export function convertMsToMicroseconds(milliseconds) {
+  if (!isNumber(milliseconds)) {
+    throw new TypeError('convertMsToMicroseconds(milliseconds) requires a finite number of milliseconds');
+  }
+
+  return Math.round(milliseconds * MICROSECONDS_IN_MS) || 0;
+}
+
+export function convertStringToMicroseconds(value) {
+  return convertMsToMicroseconds(toDurationMs(value, MICROSECONDS_SIGNATURE));
 }
 
 export function convertMsToString(milliseconds) {

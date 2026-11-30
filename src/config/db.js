@@ -21,6 +21,15 @@ export function createDbConfig(env) {
     // settles would keep a connection of the pool for good.
     transactionTimeout: '30s',
 
+    // The check of the server at the start gives up then, on a server that greets and never answers: the process
+    // stops instead of hanging. A close waits that long for the statements under way, then cuts their connections.
+    verifyTimeout: '10s',
+    closeTimeout: '5s',
+
+    // TCP keepalive of a connection that waits: a NAT or a balancer that drops an idle connection after minutes keeps
+    // it, and a host that vanished is found sooner than after the two hours of the system default.
+    keepAliveDelay: '30s',
+
     // The first is how long a migrator waits for another one, the second how long a statement of a migration
     // file waits for a table another session holds: without it that is a day, with every query on the table behind it.
     migrationLockTimeout: '5m',
@@ -30,5 +39,8 @@ export function createDbConfig(env) {
     // closes it after its own wait_timeout otherwise, and the lock goes with it.
     migrationIdleTimeout: '1d',
     migrationReferencePrefix: 'migration_verify_',
+
+    // A reference database of "verify" older than this was left by a run that was killed: the next run drops it.
+    migrationReferenceStaleAfter: '1d',
   });
 }

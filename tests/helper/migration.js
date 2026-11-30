@@ -1,3 +1,4 @@
+import { createRedisConfig } from '#config/redis.js';
 import {
   getMigrationStatus,
   migrateDown,
@@ -6,9 +7,10 @@ import {
 } from '#core/db/migrator.js';
 import { MIGRATION_DIRECTION } from '#enums/migration-direction.js';
 import { waitFor } from '#root/tests/helper/async.js';
-import { TEST_ENV } from '#root/tests/helper/config.js';
+import { createTestEnv, TEST_ENV } from '#root/tests/helper/config.js';
 import { DATABASE_PREFIX, killSession, toLikePattern } from '#root/tests/helper/db.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import { connectAdmin as connectRedisAdmin, readRedisEnv, removeKeys } from '#root/tests/helper/redis.js';
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -17,8 +19,14 @@ import { parseArgs } from 'node:util';
 const MIGRATE = 'scripts/migrate.js';
 const LOCK_PREFIX = 'migrator:';
 
+const CHANGING_DIRECTIONS = Object.freeze([MIGRATION_DIRECTION.UP, MIGRATION_DIRECTION.DOWN, MIGRATION_DIRECTION.FRESH]);
+
 const BY_HAND_REGEXP = /(?:DELETE FROM|UPDATE) _migrations .*?version = \d+(?: AND is_dirty = TRUE)?/g;
 const KILL_REGEXP = /KILL \d+/;
+
+const VARCHAR_REGEXP = /^varchar\((\d+)\)$/;
+const LIST_CHECK_REGEXP = /^`\w+`(?: collate \w+)? in \((.+)\)$/;
+const QUOTED_VALUE_REGEXP = /'([^']*)'/g;
 
 // The files of the repository, in their order, as a test of the script or of an entrypoint on them names them.
 export const REPOSITORY_MIGRATIONS = Object.freeze([
@@ -34,6 +42,8 @@ export const REPOSITORY_MIGRATIONS = Object.freeze([
   '0010_users_avatar_key',
   '0011_notifications',
   '0012_tasks',
+  '0013_job_runs',
+  '0014_users_avatar_key_index',
 ]);
 export const REPOSITORY_SEEDS = Object.freeze(['0001_groups']);
 
@@ -48,6 +58,7 @@ export const REPOSITORY_TABLES = Object.freeze([
   'sessions',
   'notifications',
   'tasks',
+  'job_runs',
 ]);
 
 // The words of the migrator that more than one test file compares a message with.
@@ -139,6 +150,39 @@ export async function listTableNames(pool) {
   return rows.map((row) => row.name).toSorted();
 }
 
+// "check" and "column" are cells of readStructure(). A check of a column that lists its values reads as
+// "`status` collate utf8mb4_nopad_bin in ('pending',...)"; null for a check without a list, or no check.
+export function readCheckedList(check) {
+  const list = check && LIST_CHECK_REGEXP.exec(check.clause)?.[1];
+
+  return list
+    ? [...list.matchAll(QUOTED_VALUE_REGEXP)].map(([, value]) => value)
+    : null;
+}
+
+// Sorted, as a test compares them with an enum.
+export function readCheckedValues(check) {
+  const values = readCheckedList(check);
+
+  assert.ok(values, `No list of values in the check ${check?.clause}`);
+
+  return values.toSorted();
+}
+
+export function readVarcharLength(column) {
+  const length = VARCHAR_REGEXP.exec(column.type)?.[1];
+
+  assert.ok(length, `The column is ${column.type}, not a varchar`);
+
+  return Number(length);
+}
+
+export function assertFitsVarchar(values, column) {
+  const length = readVarcharLength(column);
+
+  values.forEach((value) => assert.ok(value.length <= length, `${value} does not fit varchar(${length})`));
+}
+
 // The first line of every run of the script that goes to a database: where it is going, by the config it was given.
 export function describeTarget(label, config) {
   const {
@@ -207,23 +251,56 @@ export function createMigrationEvents() {
 }
 
 // In every spelling the script takes: "--direction=make" and "--direction make".
-function isMakeForReal(args) {
+function readRunArgs(args) {
   const { values } = parseArgs({
     args,
     strict: false,
     options: { direction: { type: 'string', multiple: true }, 'dry-run': { type: 'boolean' } },
   });
 
-  return (values.direction ?? []).includes(MIGRATION_DIRECTION.MAKE) && !values['dry-run'];
+  return { directions: values.direction ?? [], isDryRun: Boolean(values['dry-run']) };
 }
 
-// The script as npm runs it. Started in the root of the project it would work on the database of the developer,
-// and "make" would write into the repository: so the database must be one of the tests, in the .env and in
-// "systemEnv" (a variable of the shell wins over the file), and "make" is let through as a dry run only.
-export async function runMigrateProcess(t, env, args, systemEnv = {}) {
-  const names = [env.APP_DATABASE_NAME, systemEnv.APP_DATABASE_NAME ?? env.APP_DATABASE_NAME];
+function isMakeForReal(args) {
+  const { directions, isDryRun } = readRunArgs(args);
 
-  if (!names.every((name) => String(name).startsWith(DATABASE_PREFIX))) {
+  return directions.includes(MIGRATION_DIRECTION.MAKE) && !isDryRun;
+}
+
+// The runs that open Redis, to bump the versions of the tables there: no other one reaches it.
+function isChangingRun(args) {
+  const { directions, isDryRun } = readRunArgs(args);
+
+  return directions.some((direction) => CHANGING_DIRECTIONS.includes(direction)) && !isDryRun;
+}
+
+// The prefix of the keys a run of the script writes in Redis: the app keys what it keeps there by its database.
+export function readScriptKeyPrefix(database) {
+  return createRedisConfig(createTestEnv({ APP_DATABASE_NAME: database })).keyPrefix;
+}
+
+// The admin goes whatever the removal ends with: it would reconnect for ever and hold the test file open.
+async function removeKeysAfter(t, prefix) {
+  const admin = connectRedisAdmin();
+
+  t.after(async () => {
+    try {
+      await removeKeys(admin, prefix);
+    } finally {
+      admin.disconnect();
+    }
+  });
+
+  await admin.connect();
+}
+
+// The script as npm runs it. From the project root it would work on the developer's database and "make" would write
+// into the repository, so: a test database in the .env and in "systemEnv" (a shell variable wins over the file),
+// "make" as a dry run only; a run that may change the database has the Redis keys of its prefix removed after the test.
+export async function runMigrateProcess(t, env, args, systemEnv = {}) {
+  const database = systemEnv.APP_DATABASE_NAME ?? env.APP_DATABASE_NAME;
+
+  if (![env.APP_DATABASE_NAME, database].every((name) => String(name).startsWith(DATABASE_PREFIX))) {
     throw new Error(`runMigrateProcess(t, env, args) works on a database of the tests only: APP_DATABASE_NAME must start with ${DATABASE_PREFIX}`);
   }
 
@@ -231,5 +308,9 @@ export async function runMigrateProcess(t, env, args, systemEnv = {}) {
     throw new Error('runMigrateProcess(t, env, args) runs --direction=make with --dry-run only: the files would be written into the repository');
   }
 
-  return runNode(MIGRATE, { args, cwd: await createWorkDir(t, { ...TEST_ENV, ...env }), env: systemEnv });
+  if (isChangingRun(args)) {
+    await removeKeysAfter(t, readScriptKeyPrefix(database));
+  }
+
+  return runNode(MIGRATE, { args, cwd: await createWorkDir(t, { ...TEST_ENV, ...readRedisEnv(), ...env }), env: systemEnv });
 }

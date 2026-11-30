@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  opendir,
   readdir,
   readFile,
   rm,
@@ -27,6 +28,15 @@ const PADDING = 'xx';
 
 const BYTES = Buffer.from('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n', 'latin1');
 const OTHER_BYTES = Buffer.from('%PDF-2.0\n', 'latin1');
+
+const LIST_SIGNATURE = 'storage.list({ after, limit })';
+const LIST_REFUSAL = `${LIST_SIGNATURE} requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)`;
+
+// More than twice the limit of the listings that read them: the names held are sorted and cut on the way.
+const MANY_KEYS = 30;
+const LIST_LIMIT = 4;
+
+const FOREIGN_NAMES = Object.freeze(['notes.txt', `${UUID}.exe`, `${UUID.toUpperCase()}.png`, UUID, `.${UUID}.png`]);
 
 const BAD_KEYS = [
   '../x.png',
@@ -78,6 +88,39 @@ async function readFileHandlePrototype() {
   return Object.getPrototypeOf(handle);
 }
 
+async function readDirPrototype() {
+  const dir = await opendir(directory);
+
+  await dir.close();
+
+  return Object.getPrototypeOf(dir);
+}
+
+// Every handle the listings open reads these names, in this order, as files: the order of a disk is its own.
+function feedNames(t, prototype, names) {
+  const left = new WeakMap();
+
+  return t.mock.method(prototype, 'read', async function readFed() {
+    if (!left.has(this)) {
+      left.set(this, [...names]);
+    }
+
+    const name = left.get(this).shift();
+
+    return name === undefined
+      ? null
+      : { name, isFile: () => true };
+  });
+}
+
+async function putKeys(storage, count) {
+  const keys = Array.from({ length: count }, (unused, index) => toStorageKey(index % 2 ? 'png' : 'webp'));
+
+  await Promise.all(keys.map((key) => storage.put(key, BYTES)));
+
+  return keys.toSorted();
+}
+
 function assertStableFailure(error, verb, filePath) {
   assert.equal(error.message, `Storage failed to ${verb} a file: ${error.cause.code}`);
   assert.match(error.cause.code, /^E[A-Z]+$/);
@@ -87,11 +130,11 @@ function assertStableFailure(error, verb, filePath) {
 }
 
 describe('createLocalStorage', () => {
-  test('gives a frozen adapter of put, get, delete, exists and url', () => {
+  test('gives a frozen adapter of put, get, delete, exists, list and url', () => {
     const { storage } = openStorage();
 
     assert.ok(Object.isFrozen(storage));
-    assert.deepEqual(Object.keys(storage), ['put', 'get', 'delete', 'exists', 'url']);
+    assert.deepEqual(Object.keys(storage), ['put', 'get', 'delete', 'exists', 'list', 'url']);
   });
 
   test('requires an absolute root: a relative one would follow the working directory of the process', () => {
@@ -291,6 +334,120 @@ describe('url', () => {
 
     assert.equal(storage.url(key), `https://app.test/upload/${key}`);
     assert.equal(existsSync(root), false);
+  });
+});
+
+describe('list', () => {
+  async function walk(storage, cursor = null, pages = []) {
+    const page = await storage.list({ after: cursor, limit: LIST_LIMIT });
+
+    return page.length
+      ? walk(storage, page.at(-1), [...pages, page])
+      : pages;
+  }
+
+  test('gives the keys of the store in ascending order and no other name of the root: no foreign file, no folder, nothing below it', async () => {
+    const { root, storage } = openStorage();
+    const keys = await putKeys(storage, LIST_LIMIT);
+
+    await Promise.all(FOREIGN_NAMES.map((name) => writeFile(nodePath.join(root, name), 'foreign')));
+    await mkdir(nodePath.join(root, toStorageKey('png')));
+    await placeFile(nodePath.join(root, 'nested', toStorageKey('png')));
+
+    assert.deepEqual(await storage.list({ limit: MANY_KEYS }), keys);
+  });
+
+  test('gives at most limit keys, those past after only: a walk from one listing to the next reads the store whole, once', async () => {
+    const { storage } = openStorage();
+    const keys = await putKeys(storage, MANY_KEYS);
+    const pages = await walk(storage);
+
+    assert.deepEqual(pages.flat(), keys);
+    assert.deepEqual(pages.map((page) => page.length), [4, 4, 4, 4, 4, 4, 4, 2]);
+    assert.deepEqual(await storage.list({ after: keys.at(-1), limit: LIST_LIMIT }), []);
+  });
+
+  test('keeps the smallest keys past after whatever order the disk gives the names in', async (t) => {
+    const { storage } = openStorage();
+
+    await storage.put(toStorageKey('png'), BYTES);
+
+    const keys = Array.from({ length: MANY_KEYS }, () => toStorageKey('webp'));
+    const stride = 7;
+    const scrambled = keys.map((key, index) => keys[(index * stride) % keys.length]);
+    const sorted = keys.toSorted();
+
+    feedNames(t, await readDirPrototype(), [...FOREIGN_NAMES.slice(0, 2), ...scrambled, ...FOREIGN_NAMES.slice(2)]);
+
+    assert.notDeepEqual(scrambled, sorted);
+    assert.deepEqual(scrambled.toSorted(), sorted);
+    assert.deepEqual(await storage.list({ limit: LIST_LIMIT }), sorted.slice(0, LIST_LIMIT));
+    assert.deepEqual(await storage.list({ after: sorted[10], limit: LIST_LIMIT }), sorted.slice(11, 11 + LIST_LIMIT));
+    assert.deepEqual(await storage.list({ after: sorted.at(-3), limit: LIST_LIMIT }), sorted.slice(-2));
+    assert.deepEqual(await storage.list({ after: sorted.at(-1), limit: LIST_LIMIT }), []);
+    assert.deepEqual(await storage.list({ limit: MANY_KEYS }), sorted);
+  });
+
+  test('gives no key for a root that is not there, nor for one that is a file, and makes no root', async () => {
+    const missing = openStorage();
+    const filed = openStorage();
+
+    await placeFile(filed.root);
+
+    assert.deepEqual(await missing.storage.list({ limit: LIST_LIMIT }), []);
+    assert.equal(existsSync(nodePath.dirname(missing.root)), false);
+    assert.deepEqual(await filed.storage.list({ limit: LIST_LIMIT }), []);
+  });
+
+  test('closes its handle on every path: a listing, an empty one and one that fails, which tells the code alone', async (t) => {
+    const prototype = await readDirPrototype();
+    const closing = t.mock.method(prototype, 'close');
+    const { root, storage } = openStorage();
+    const [key] = await putKeys(storage, 1);
+    const failure = Object.assign(new Error(`EIO: i/o error, scandir '${root}'`), { code: 'EIO' });
+
+    // By the handles a close was called on: the promise of close() calls the method once more, with a callback.
+    async function assertClosed(count) {
+      const dirs = [...new Set(closing.mock.calls.map((call) => call.this))];
+
+      assert.equal(dirs.length, count);
+      await Promise.all(dirs.map((dir) => assert.rejects(dir.close(), { code: 'ERR_DIR_CLOSED' })));
+    }
+
+    assert.deepEqual(await storage.list({ limit: 1 }), [key]);
+    await storage.delete(key);
+    assert.deepEqual(await storage.list({ limit: 1 }), []);
+    assert.deepEqual(await openStorage().storage.list({ limit: 1 }), []);
+    await assertClosed(2);
+
+    t.mock.method(prototype, 'read', async () => {
+      throw failure;
+    });
+
+    await assert.rejects(storage.list({ limit: 1 }), (error) => {
+      assert.equal(error.message, 'Storage failed to list the files: EIO');
+      assert.equal(error.cause, failure);
+
+      return true;
+    });
+    await assertClosed(3);
+  });
+
+  test('refuses a limit that is not a positive integer and an after that is not a key, before it reads anything', async (t) => {
+    const { storage } = openStorage();
+
+    await storage.put(toStorageKey('png'), BYTES);
+
+    const reading = t.mock.method(await readDirPrototype(), 'read');
+    const limits = [undefined, null, 0, -1, 1.5, '3', Number.NaN, Infinity];
+    const cursors = ['', 'x', UUID, `${UUID}.exe`, `${UUID.toUpperCase()}.png`, 1, {}, [toStorageKey('png')]];
+
+    await Promise.all([
+      ...limits.map((limit) => assert.rejects(storage.list({ limit }), { name: 'TypeError', message: LIST_REFUSAL })),
+      ...cursors.map((cursor) => assert.rejects(storage.list({ after: cursor, limit: 1 }), { name: 'TypeError', message: LIST_REFUSAL })),
+      assert.rejects(storage.list(), { name: 'TypeError', message: LIST_REFUSAL }),
+    ]);
+    assert.equal(reading.mock.callCount(), 0);
   });
 });
 

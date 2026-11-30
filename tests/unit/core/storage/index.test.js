@@ -13,7 +13,7 @@ import { after, describe, test } from 'node:test';
 
 const BASE_URL = 'https://app.test';
 const SECTION = Object.freeze({ driver: 'local', publicPath: '/upload/', maxAge: '365d' });
-const METHODS = ['put', 'get', 'delete', 'exists', 'url'];
+const METHODS = ['put', 'get', 'delete', 'exists', 'list', 'url'];
 
 const log = Object.freeze({});
 
@@ -39,7 +39,7 @@ describe('createStorage', () => {
     assert.equal(config.upload.storage.root, PROCESS_UPLOAD_ROOT);
   });
 
-  test('stores through that driver: a file put is read back, found and deleted', async () => {
+  test('stores through that driver: a file put is read back, found, listed and deleted', async () => {
     const root = createRootPath();
     const storage = createStorage({ ...SECTION, root }, { baseUrl: BASE_URL });
     const key = toStorageKey('pdf');
@@ -49,8 +49,10 @@ describe('createStorage', () => {
 
     assert.deepEqual(await storage.get(key), bytes);
     assert.equal(await storage.exists(key), true);
+    assert.deepEqual(await storage.list({ limit: 1 }), [key]);
     assert.equal(await storage.delete(key), true);
     assert.equal(await storage.exists(key), false);
+    assert.deepEqual(await storage.list({ limit: 1 }), []);
     assert.equal(storage.url(key), `${BASE_URL}/upload/${key}`);
   });
 

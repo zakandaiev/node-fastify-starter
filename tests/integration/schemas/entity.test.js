@@ -1,6 +1,11 @@
 import { readStructure } from '#core/db/structure.js';
 import { createTestDb } from '#root/tests/helper/db.js';
-import { bindMigrator } from '#root/tests/helper/migration.js';
+import {
+  assertFitsVarchar,
+  bindMigrator,
+  readCheckedList,
+  readVarcharLength,
+} from '#root/tests/helper/migration.js';
 import { properties as groupProperties, unique as groupUnique } from '#schemas/entity/group.js';
 import { properties as notificationProperties } from '#schemas/entity/notification.js';
 import { properties as sessionProperties } from '#schemas/entity/session.js';
@@ -18,10 +23,6 @@ const NULL_TYPE = 'null';
 
 const INDEX_PART_SEPARATOR = ', ';
 const INDEX_COLUMN_REGEXP = /^\w+/;
-
-const VARCHAR_REGEXP = /^varchar\((\d+)\)$/;
-const LIST_CHECK_REGEXP = /^`\w+`(?: collate \w+)? in \((.+)\)$/;
-const QUOTED_VALUE_REGEXP = /'([^']*)'/g;
 
 const SESSION_COMPUTED_FIELDS = Object.freeze(['isCurrent']);
 const SESSION_UNTOLD_COLUMNS = Object.freeze(['user_id', 'refresh_token_hash', 'revoked_at', 'created_at', 'updated_at']);
@@ -50,7 +51,7 @@ const NOTIFICATION_UNTOLD_COLUMNS = Object.freeze([
   'updated_at',
 ]);
 
-// What a type of a column says of its property, in the words of JSON Schema.
+// What a type of a column says of its property, in the words of JSON Schema: any other than a varchar has to be added.
 const TYPES = Object.freeze({
   uuid: { type: 'string', pattern: UUID_REGEXP.source },
   'datetime(3)': { type: 'string', format: 'date-time-utc' },
@@ -60,40 +61,24 @@ const TYPES = Object.freeze({
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
 
-function describeType(columnType) {
-  const length = VARCHAR_REGEXP.exec(columnType)?.[1];
-
-  if (length) {
-    return { type: 'string', maxLength: Number(length) };
-  }
-
-  assert.ok(Object.hasOwn(TYPES, columnType), `This test does not know the column type ${columnType} yet`);
-
-  return TYPES[columnType];
-}
-
-// A check of a column that lists its values, such as "`status` collate utf8mb4_nopad_bin in ('active','blocked')",
-// gives the enum.
-function readCheckedValues(check) {
-  const list = check && LIST_CHECK_REGEXP.exec(check.clause)?.[1];
-
-  return list
-    ? { enum: [...list.matchAll(QUOTED_VALUE_REGEXP)].map(([, value]) => value) }
-    : {};
+function describeType(cells) {
+  return Object.hasOwn(TYPES, cells.type)
+    ? TYPES[cells.type]
+    : { type: 'string', maxLength: readVarcharLength(cells) };
 }
 
 // A list of values says more than a length: each of them has to fit the column, the schema names the list alone.
 function describeColumn(cells, check) {
-  const { maxLength, ...described } = describeType(cells.type);
-  const checked = readCheckedValues(check);
+  const { maxLength, ...described } = describeType(cells);
+  const values = readCheckedList(check);
   const type = cells.nullable === NULLABLE
     ? [described.type, NULL_TYPE]
     : described.type;
 
-  if (checked.enum) {
-    checked.enum.forEach((value) => assert.ok(value.length <= maxLength, `${value} does not fit ${cells.type}`));
+  if (values) {
+    assertFitsVarchar(values, cells);
 
-    return { ...described, type, ...checked };
+    return { ...described, type, enum: values };
   }
 
   return compact({ ...described, type, maxLength });
@@ -104,9 +89,7 @@ function describeColumn(cells, check) {
 function describeCodeList(property, cells) {
   const { maxLength, ...described } = describeColumn(cells);
 
-  property.enum
-    .filter((value) => value !== null)
-    .forEach((value) => assert.ok(value.length <= maxLength, `${value} does not fit ${cells.type}`));
+  assertFitsVarchar(property.enum.filter((value) => value !== null), cells);
 
   return described;
 }

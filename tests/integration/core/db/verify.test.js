@@ -1,4 +1,5 @@
 import { findDbError } from '#core/db/error.js';
+import { now } from '#core/db/index.js';
 import { readDatabaseDefaults, readStructure } from '#core/db/structure.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
@@ -19,6 +20,8 @@ import {
   removeMigrationFiles,
   writeMigrationFiles,
 } from '#root/tests/helper/migration.js';
+import { uuidv7At } from '#root/tests/helper/stale.js';
+import { convertStringToMs } from '#utils/date.js';
 import { isUuid } from '#utils/id.js';
 import { mapValues } from '#utils/object.js';
 import assert from 'node:assert/strict';
@@ -29,6 +32,10 @@ const HANG_TIMEOUT_MS = 10000;
 
 // The longest prefix a pool takes: a UUID follows it in the name of a database, and a name holds 64 characters.
 const REFERENCE_PREFIX_MAX_LENGTH = 28;
+
+// Below the hour after which the setup of every test file drops a database of the tests: no other file takes the
+// stale reference of the test away first.
+const REFERENCE_STALE_AFTER = '10m';
 
 const TEAMS = Object.freeze({
   '0001_teams.up.sql': `
@@ -422,8 +429,34 @@ async function migrateOutOfOrder(directory) {
   await up({ directory });
 }
 
+// A database named as "verify" names its reference, made at that moment: the dashes of the UUID are underscores.
+function toReferenceNameAt(ms) {
+  return `${testDb.config.db.migrationReferencePrefix}${uuidv7At(ms).replaceAll('-', '_')}`;
+}
+
 describe('verifyMigrations', { skip: testDb.skip }, () => {
   beforeEach(() => Promise.all([testDb.reset(), dropReferences()]));
+
+  test('drops first the references that killed runs left, older than migrationReferenceStaleAfter, and says so in a note', async (t) => {
+    const directory = await createMigrationDir(t, SCHEMA);
+    const pool = testDb.open({ db: { migrationReferenceStaleAfter: REFERENCE_STALE_AFTER } }, t);
+    const migrator = bindMigrator(pool);
+    const nowMs = (await pool.run(() => now())).getTime();
+    const staleAfterMs = convertStringToMs(REFERENCE_STALE_AFTER);
+    const stale = toReferenceNameAt(nowMs - 2 * staleAfterMs);
+    const young = toReferenceNameAt(nowMs - staleAfterMs / 2);
+    const foreign = `${testDb.config.db.migrationReferencePrefix}notes`;
+
+    t.after(dropReferences);
+    await Promise.all([stale, young, foreign].map((name) => testDb.runAsAdmin(`CREATE DATABASE \`${name}\``)));
+    await migrator.up({ directory });
+
+    const result = await migrator.verify({ directory });
+
+    assert.deepEqual(result.differences, []);
+    assert.deepEqual(result.notes, [`dropped the database ${stale} that an earlier run of "verify" left behind`]);
+    assert.deepEqual(await listReferenceNames(testDb), [foreign, young].toSorted());
+  });
 
   test('finds nothing in a database its migrations have built, whatever rows it holds, and tells of every file it builds from', async (t) => {
     const directory = await createMigrationDir(t, SCHEMA);

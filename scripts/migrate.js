@@ -2,8 +2,9 @@ import { readArgs } from '#config/arg.js';
 import { initEnv } from '#config/env.js';
 import { createConfig } from '#config/index.js';
 import { absPath } from '#config/path.js';
+import { closeRedisAfterAlerts } from '#core/alert/index.js';
+import { invalidateCacheTables, retryPendingCacheBumps } from '#core/cache/index.js';
 import { createContext, runInContext } from '#core/context/index.js';
-import { findDbError } from '#core/db/error.js';
 import { createDb } from '#core/db/index.js';
 import { makeMigrations, MIGRATION_DIRECTORY } from '#core/db/migration-file.js';
 import {
@@ -13,10 +14,13 @@ import {
   migrateUp,
   verifyMigrations,
 } from '#core/db/migrator.js';
+import { describeError } from '#core/error/describe.js';
 import { createLogger } from '#core/logger/index.js';
+import { createRedisClients } from '#core/redis/index.js';
 import { MIGRATION_DIRECTION } from '#enums/migration-direction.js';
 import { MIGRATION_STATE } from '#enums/migration-state.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { TABLE } from '#enums/table.js';
 import { toUtcIso } from '#utils/date.js';
 import nodePath from 'node:path';
 import { argv } from 'node:process';
@@ -68,9 +72,10 @@ const STATE_TEXTS = Object.freeze({
 // The lines of the migrator are the output: a query of the pool is not logged beside them, a warning is.
 const LOG_LEVEL = 'warn';
 
-const ARG_ERROR_PREFIX = 'ERR_PARSE_ARGS';
-const LINE_BREAK = '\n';
-const LINE_BREAKS_REGEXP = /\s*\n\s*/g;
+const CHANGING_DIRECTIONS = Object.freeze([UP, DOWN, FRESH]);
+
+// Every table: which of them the files changed is not known, and an entry cached before the run must not be read after it.
+const CACHED_TABLES = Object.freeze(Object.values(TABLE));
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -110,10 +115,13 @@ function countFiles(files, direction, type) {
   return count(files.length, `${direction} ${type}`);
 }
 
-function createEvents({ label, print }) {
+function createEvents({ label, print, startedFiles }) {
   return {
     onLockWait: () => print(`⏳ ${label} waiting: another migrator holds the lock of the database`),
-    onFileStart: (file) => print(`⏳ ${label} started: ${file}`),
+    onFileStart: (file) => {
+      startedFiles.push(file);
+      print(`⏳ ${label} started: ${file}`);
+    },
     onFileFinish: (file, durationMs) => print(`✅ ${label} finished: ${file} (${durationMs} ms)`),
   };
 }
@@ -255,35 +263,74 @@ function printTarget({ label, print }, config) {
   print(`⏳ ${label} target: ${user}@${host}:${port}/${database} (APP_MODE=${config.app.mode})`);
 }
 
+// Only a run that may change the database opens Redis. With a cache Redis of its own the main client is made beside
+// it, and is never connected.
+function createCacheClients({ direction, isDryRun }, redisConfig, log) {
+  return CHANGING_DIRECTIONS.includes(direction) && !isDryRun
+    ? createRedisClients(redisConfig, { log })
+    : null;
+}
+
+// A file that started counts: a run that failed on it may have changed the database all the same.
+async function bumpTableVersions(job, { cacheRedis, config }) {
+  if (!cacheRedis || !job.startedFiles.length) {
+    return false;
+  }
+
+  await cacheRedis.whenReady();
+
+  const isBumped = await invalidateCacheTables(CACHED_TABLES) || await retryPendingCacheBumps(cacheRedis);
+
+  if (!isBumped) {
+    job.print(`⚠️ ${job.label} cache not invalidated: ${cacheRedis.label} (${cacheRedis.address}) did not take the new versions of the tables: the cache serves what it held before the run until each entry's TTL ends (${config.cache.defaultTtl} unless the query set its own)`);
+  }
+
+  return isBumped;
+}
+
+// The warning of a bump comes before the line of a failure: what went wrong with the run itself is the last line.
+async function runAndBump(job, context) {
+  try {
+    return await COMMANDS[job.options.direction](job);
+  } finally {
+    await bumpTableVersions(job, context);
+  }
+}
+
 // The server is checked before anything is read or written on it; "fresh" may be refused before the database
 // is looked for, and what it runs afterwards goes through connections that are each checked.
 async function runCommand(job, config) {
+  const log = createLogger({ level: LOG_LEVEL });
   const db = createDb(config.db);
-  const context = createContext({ config, log: createLogger({ level: LOG_LEVEL }), db });
   const { direction } = job.options;
 
   printTarget(job, config);
+
+  const clients = createCacheClients(job.options, config.redis, log);
+  const context = createContext({
+    config,
+    log,
+    db,
+    cacheRedis: clients?.cacheRedis,
+  });
 
   try {
     if (direction !== FRESH) {
       await db.verify();
     }
 
-    return await runInContext(context, () => COMMANDS[direction](job));
+    // Before the run, so that the client is ready by its end; after the check of the server, so that a database that
+    // does not answer leaves Redis alone.
+    clients?.cacheRedis.connect();
+
+    return await runInContext(context, () => runAndBump(job, context));
   } finally {
+    if (clients) {
+      await closeRedisAfterAlerts(clients);
+    }
+
     await db.close();
   }
-}
-
-// The words of the database behind a 503 that a request would be answered with, in one line: of an error of
-// the arguments, which Node writes in several, the first; of any other the whole, since the server and the
-// lexer quote a piece of the file with its line breaks.
-function describeError(error) {
-  const text = findDbError(error)?.message ?? error.message;
-
-  return String(error.code).startsWith(ARG_ERROR_PREFIX)
-    ? text.split(LINE_BREAK)[0]
-    : text.replaceAll(LINE_BREAKS_REGEXP, ' ').trim();
 }
 
 // Resolves with the exit code and never rejects: whatever went wrong is the last line it prints.
@@ -303,6 +350,7 @@ export async function runMigrate({
       selection: { ...selection, directory },
       label: readLabel(options),
       print,
+      startedFiles: [],
     };
 
     label = job.label;

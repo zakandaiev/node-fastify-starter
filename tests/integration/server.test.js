@@ -96,6 +96,24 @@ describe('server', { skip: testDb.skip }, () => {
     assert.equal(cache.cache.redis, ready.redis.address);
   });
 
+  test('answers /health/ready 200 healthy once Redis is ready: the database, Redis and the migrations of the build', { skip: redisSkip }, async (t) => {
+    const { server, port } = await startServer(t);
+
+    await Promise.all([waitForOutput(server, STARTED), waitForOutput(server, MAIN_READY)]);
+
+    const response = await fetch(`http://127.0.0.1:${port}/health/ready`);
+    const { data } = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(data.status, 'healthy');
+    assert.deepEqual(Object.fromEntries(Object.entries(data.checks).map(([name, check]) => [name, check.status])), {
+      mariadb: 'ready',
+      redis: 'ready',
+      migration: 'ready',
+    });
+  });
+
   test('connects a Redis of its own for the cache as well', { skip: redisSkip }, async (t) => {
     const { server } = await startServer(t, compact({
       APP_CACHE_REDIS_HOST: redisEnv.APP_REDIS_HOST,

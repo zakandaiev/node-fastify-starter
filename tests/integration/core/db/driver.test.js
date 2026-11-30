@@ -2,10 +2,12 @@ import { SESSION_SQL } from '#core/db/driver/mariadb.js';
 import { DbError } from '#core/db/error.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
-import { rejectionOf } from '#root/tests/helper/async.js';
-import { createTestDb } from '#root/tests/helper/db.js';
+import { rejectionOf, timeIt, waitFor } from '#root/tests/helper/async.js';
+import { countSessionsLeft, createTestDb, findSessionId } from '#root/tests/helper/db.js';
 import { createLogSink } from '#root/tests/helper/log.js';
-import { convertStringToSeconds } from '#utils/date.js';
+import { createTcpProxy } from '#root/tests/helper/redis.js';
+import { getServiceAddress } from '#root/tests/helper/service.js';
+import { convertStringToMs, convertStringToSeconds } from '#utils/date.js';
 import { omit } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
@@ -15,6 +17,17 @@ const HANG_TIMEOUT_MS = 5000;
 
 const CLOCK_TOLERANCE_MS = 5000;
 const SECRET = 'john@example.com';
+
+// A timer may fire a little before its time by the other clock, and an answer that is due comes well within this.
+const TIMER_SLACK_MS = 5;
+const PROMPT_MS = 2500;
+
+const ABORT_AFTER = '0.2s';
+const VERIFY_TIMEOUT = '0.5s';
+const CLOSE_TIMEOUT = '1s';
+
+const ABORTED_MESSAGE = 'The connection was closed with a statement in flight';
+const OUTLASTING_MARK = 'outlasts_the_close';
 
 const testDb = await createTestDb();
 const { db, run } = testDb;
@@ -713,5 +726,123 @@ describe('db: service', { skip: testDb.skip }, () => {
     assert.equal(await closing.db.close(), false);
     await assert.rejects(closing.run(() => closing.db.query('SELECT 1')), DbError);
     await assert.rejects(closing.db.ping(), /Pool is closed/);
+  });
+});
+
+describe('db: deadlines', { skip: testDb.skip }, () => {
+  // Through a relay the test can freeze: the connection is open and its session set, then the server goes silent.
+  async function openSilenced(t, sections) {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ ...sections, env: proxy.databaseEnv }, t);
+
+    await pool.db.ping();
+    proxy.freeze();
+
+    return { proxy, pool };
+  }
+
+  function assertCut(error) {
+    assert.ok(error instanceof DbError);
+    assert.deepEqual({ message: error.message, isFatal: error.isFatal, isConnectFailure: error.isConnectFailure }, {
+      message: ABORTED_MESSAGE,
+      isFatal: true,
+      isConnectFailure: undefined,
+    });
+  }
+
+  function assertPrompt(durationMs, deadline) {
+    const deadlineMs = convertStringToMs(deadline);
+
+    assert.ok(durationMs >= deadlineMs - TIMER_SLACK_MS && durationMs < deadlineMs + PROMPT_MS, `${Math.round(durationMs)} ms`);
+  }
+
+  async function readConnectionId(pool) {
+    const { rows: [row] } = await pool.run(() => pool.db.query('SELECT CONNECTION_ID() AS id'));
+
+    return row.id;
+  }
+
+  test('ping() whose signal aborts on a connection gone silent cuts that connection: it fails as a lost connection, and its slot is free', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const { proxy, pool } = await openSilenced(t, { db: { connectionLimit: 1 } });
+    const signal = AbortSignal.timeout(convertStringToMs(ABORT_AFTER));
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(pool.db.ping({ signal })));
+    const stats = pool.db.getStats();
+
+    proxy.thaw();
+
+    assertCut(error);
+    assertPrompt(durationMs, ABORT_AFTER);
+    assert.deepEqual([stats.activeCount, stats.queueLength], [0, 0]);
+    assert.equal(await pool.db.ping(), true);
+  });
+
+  test('a statement whose signal aborts while the server runs it is cut with its connection, and the pool goes on', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const single = testDb.open({ db: { connectionLimit: 1 } }, t);
+    const signal = AbortSignal.timeout(convertStringToMs(ABORT_AFTER));
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(single.run(() => single.db.query('SELECT SLEEP(2) AS waited', {}, { signal }))));
+
+    assertCut(error);
+    assertPrompt(durationMs, ABORT_AFTER);
+    assert.equal(single.db.getStats().activeCount, 0);
+    assert.deepEqual(await single.readRows('SELECT 1 AS alive'), [{ alive: 1 }]);
+  });
+
+  test('db.query() takes no signal inside withTransaction(): the transaction has a deadline of its own', async () => {
+    await assert.rejects(run(() => withTransaction(() => db.query('SELECT 1', {}, { signal: new AbortController().signal }))), {
+      name: 'TypeError',
+      message: 'db.query(sql, binding, { signal }) takes no signal inside withTransaction(): the transaction has a deadline of its own',
+    });
+    assert.equal(db.getStats().activeCount, 0);
+  });
+
+  test('verify() gives up within verifyTimeout on a server that has greeted and gone silent: the error names the limit, and the connection is cut', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const { proxy, pool } = await openSilenced(t, { db: { connectionLimit: 1, verifyTimeout: VERIFY_TIMEOUT } });
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(pool.db.verify()));
+
+    await waitFor(() => pool.db.getStats().activeCount === 0, 'the connection of the check to be cut');
+    proxy.thaw();
+
+    assert.ok(error instanceof DbError);
+    assert.deepEqual({ code: error.code, message: error.message }, {
+      code: 'VERIFY_TIMEOUT',
+      message: 'The database did not answer the check of its server within config.db.verifyTimeout: it took the connection and stayed silent',
+    });
+    assertPrompt(durationMs, VERIFY_TIMEOUT);
+    assert.match(await pool.db.verify(), /MariaDB/);
+  });
+
+  test('close() says goodbye to an idle connection and cuts the one whose statement outlasts closeTimeout: that statement fails, and no socket is left', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv, db: { closeTimeout: CLOSE_TIMEOUT } }, t);
+    const ids = await Promise.all([readConnectionId(pool), readConnectionId(pool)]);
+    const running = rejectionOf(pool.run(() => pool.db.query(`SELECT SLEEP(3) AS ${OUTLASTING_MARK}`)));
+    const busy = await findSessionId(testDb, OUTLASTING_MARK);
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(pool.db.close()));
+    const lost = await running;
+
+    await waitFor(() => proxy.countConnections() === 0, 'every socket of the pool to close');
+
+    assert.equal(new Set(ids).size, 2);
+    assert.ok(error instanceof DbError);
+    assert.deepEqual({ code: error.code, message: error.message }, {
+      code: 'CLOSE_TIMEOUT',
+      message: 'The pool of the database did not close within config.db.closeTimeout: 1 of its connections were cut',
+    });
+    assertPrompt(durationMs, CLOSE_TIMEOUT);
+    assert.ok(lost instanceof DbError && lost.isFatal === true, lost.message);
+    assert.equal(await countSessionsLeft(testDb, ids.filter((id) => id !== busy)), 0);
+  });
+
+  test('close() settles within closeTimeout when the server has gone silent and keeps the connections open: they are cut', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const { proxy, pool } = await openSilenced(t, { db: { closeTimeout: CLOSE_TIMEOUT } });
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(pool.db.close()));
+
+    proxy.thaw();
+
+    assert.ok(error instanceof DbError);
+    assert.equal(error.code, 'CLOSE_TIMEOUT');
+    assert.match(error.message, /within config\.db\.closeTimeout: 1 of its connections were cut$/);
+    assertPrompt(durationMs, CLOSE_TIMEOUT);
+    assert.equal(await pool.db.close(), false);
   });
 });

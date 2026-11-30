@@ -21,8 +21,10 @@ import {
   wrapSelect,
 } from '#core/db/sql.js';
 import { TABLE } from '#enums/table.js';
+import { assertSignal, settleAll } from '#utils/async.js';
 import { rowToCamel, snakeToCamelKey } from '#utils/case.js';
 import { objectHash } from '#utils/hash.js';
+import { compact } from '#utils/object.js';
 import { isBoolean, isNonNegativeInteger, isObject } from '#utils/type.js';
 
 const SIGNATURE = 'createQuery(sql, binding, options)';
@@ -41,8 +43,6 @@ const PAGE_SQL = `:${PAGE_LIMIT_KEY} OFFSET :${PAGE_OFFSET_KEY}`;
 
 const TABLE_NAMES = Object.freeze(Object.values(TABLE));
 
-const REJECTED = 'rejected';
-
 function assertTimeLimit(isTimeLimited, isSelectStatement) {
   if (!isBoolean(isTimeLimited)) {
     throw new TypeError(`${SIGNATURE} requires isTimeLimited to be a boolean`);
@@ -55,7 +55,7 @@ function assertTimeLimit(isTimeLimited, isSelectStatement) {
   return true;
 }
 
-function createState(sql, binding, isTimeLimited) {
+function createState(sql, binding, { isTimeLimited, signal }) {
   assertOneStatement(sql, SIGNATURE);
 
   const isSelectStatement = isSelect(sql);
@@ -65,12 +65,14 @@ function createState(sql, binding, isTimeLimited) {
   }
 
   assertTimeLimit(isTimeLimited, isSelectStatement);
+  assertSignal(signal, SIGNATURE);
 
   return {
     sql,
     binding: { ...binding },
     isSelect: isSelectStatement,
     isTimeLimited,
+    signal,
     steps: new Set(),
     cache: null,
     filter: null,
@@ -126,6 +128,10 @@ function assertTables(tables) {
 // The ttl is checked here, not left to wrapCache(): with a text filter in effect the cache is skipped, and a wrong
 // ttl would fail only the requests without one.
 function readCacheOptions(state, { tables, ttl }) {
+  if (state.signal !== undefined) {
+    throw new TypeError(`${CACHE_SIGNATURE} takes a query without a signal: the callers of one key share one read, and a write cut by its signal may commit all the same, with no bump of its tables`);
+  }
+
   assertCacheTables(tables, CACHE_SIGNATURE);
   assertTables(tables);
 
@@ -308,19 +314,12 @@ function toResult(main, count) {
 // Both settle before execute() does: inside a transaction the count waits behind the statement, and a caller that
 // catches the failure of the statement would end its transaction while the count still runs.
 async function runStatements(db, { sql, binding, countSql }, options) {
-  const outcomes = await Promise.allSettled([
+  const [main, count] = await settleAll([
     db.query(sql, binding, options),
     countSql === null
       ? null
       : db.query(countSql, binding, options),
   ]);
-  const failed = outcomes.find((outcome) => outcome.status === REJECTED);
-
-  if (failed !== undefined) {
-    throw failed.reason;
-  }
-
-  const [main, count] = outcomes.map((outcome) => outcome.value);
 
   return { main, count };
 }
@@ -366,7 +365,10 @@ async function runQuery(state) {
 
   const db = getDb();
   const statement = buildStatement(state);
-  const options = { isTimeLimited: state.isTimeLimited || (state.isSelect && state.cache !== null) };
+  const options = compact({
+    isTimeLimited: state.isTimeLimited || (state.isSelect && state.cache !== null),
+    signal: state.signal,
+  });
 
   state.result = state.isSelect
     ? await runSelect(db, state, statement, options)
@@ -459,8 +461,8 @@ function createReaders(state) {
 
 // Every step is optional, comes in any order and at most once, and only before execute(): the SQL is built
 // from all of them when the query runs.
-export function createQuery(sql, binding = {}, { isTimeLimited = false } = {}) {
-  const state = createState(sql, binding, isTimeLimited);
+export function createQuery(sql, binding = {}, { isTimeLimited = false, signal } = {}) {
+  const state = createState(sql, binding, { isTimeLimited, signal });
   const query = {
     cache({ tables, ttl } = {}) {
       addCache(state, { tables, ttl });

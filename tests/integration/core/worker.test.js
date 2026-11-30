@@ -15,7 +15,6 @@ import {
   accept,
   createAlertReceiver,
   NO_THROTTLE,
-  readBlock,
   readTitles,
 } from '#root/tests/helper/alert.js';
 import { waitFor } from '#root/tests/helper/async.js';
@@ -73,14 +72,11 @@ const HANG_TIMEOUT_MS = 15000;
 const FULL_BATCH = 2;
 const BACKLOG = 2 * FULL_BATCH + 1;
 
-const UNKNOWN_TYPE = 'user.unknown';
-const STUCK_TITLE = 'Task outbox is stuck';
 const UNRECORDED_TITLE = 'Notification was done but not recorded';
 const DRAINED_MESSAGE = 'Outbox rows processed';
 const RETRIED_TABLE = 'worker_retried';
 
 const ROW_SQL = 'SELECT status, attempts, claim_token, next_attempt_at <= CURRENT_TIMESTAMP(3) AS is_due FROM notifications WHERE id = :id';
-const STUCK_TASK_SQL = `INSERT INTO tasks (id, type, payload, next_attempt_at) VALUES (:id, '${UNKNOWN_TYPE}', '{}', CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR)`;
 const EXPIRED_TASK_SQL = `
   INSERT INTO tasks (id, type, payload, status, claim_token, attempts, next_attempt_at)
   VALUES (:id, :type, '{}', :status, :token, 1, CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR)
@@ -367,16 +363,10 @@ describe('startWorker: stop', { skip: testDb.skip || testRedis.skip }, () => {
     });
   });
 
-  test('clears every timer and unsubscribes: after it neither a wake, nor the poll, nor the watch of stuck rows starts anything', async (t) => {
-    const receiver = await createAlertReceiver(t, accept);
+  test('clears every timer and unsubscribes: after it neither a wake nor the poll starts anything', async (t) => {
     const smtp = await openSmtp(t);
     const redis = openRedis('stopped');
-    const worker = openWorker(t, {
-      redis,
-      smtp,
-      receiver,
-      worker: { pollInterval: FAST, stuckCheckInterval: FAST, cacheRetryInterval: FAST },
-    });
+    const worker = openWorker(t, { redis, smtp, worker: { pollInterval: FAST, cacheRetryInterval: FAST } });
     const user = await insertUser();
     const started = launch(t, worker);
 
@@ -386,12 +376,10 @@ describe('startWorker: stop', { skip: testDb.skip || testRedis.skip }, () => {
 
     const id = await notifyEmail(worker, user);
 
-    await testDb.readRows(STUCK_TASK_SQL, { id: uuidv7() });
     await sleep(SETTLE_MS);
 
     assert.deepEqual(pick(await readRow(id), ['status', 'attempts']), { status: OUTBOX_STATUS.PENDING, attempts: 0 });
     assert.deepEqual(smtp.messages, []);
-    assert.deepEqual(receiver.requests, []);
     assert.equal(await started.stop(), true);
   });
 
@@ -430,23 +418,6 @@ describe('startWorker: stop', { skip: testDb.skip || testRedis.skip }, () => {
 });
 
 describe('startWorker: timers', { skip: testDb.skip || testRedis.skip }, () => {
-  test('the watch of stuck rows alerts a row that has waited too long, by its age', async (t) => {
-    const receiver = await createAlertReceiver(t, accept);
-    const worker = openWorker(t, { redis: openRedis('stuck'), receiver, worker: { stuckCheckInterval: FAST } });
-
-    await testDb.readRows(STUCK_TASK_SQL, { id: uuidv7() });
-
-    const started = launch(t, worker);
-    const [alert] = await waitFor(() => receiver.requests.length > 0 && receiver.requests, 'the alert of the stuck row');
-    const error = readBlock(alert.body, 'Error');
-
-    assert.ok(readTitles(receiver).every((title) => title === STUCK_TITLE), readTitles(receiver).join(', '));
-    assert.equal(alert.body.title, STUCK_TITLE);
-    assert.deepEqual(pick(error, ['table', 'status', 'type']), { table: 'tasks', status: OUTBOX_STATUS.PENDING, type: UNKNOWN_TYPE });
-    assert.ok(error.waitedMs > 0);
-    await started.stop();
-  });
-
   test('the retry of the cache bumps a table whose bump failed, with no read of the table', async (t) => {
     const redis = openRedis('retry');
     const worker = openWorker(t, { redis, worker: { cacheRetryInterval: FAST } });

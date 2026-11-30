@@ -1,10 +1,11 @@
 import { isStorageKey } from '#core/storage/key.js';
-import { isNonEmptyString, isString } from '#utils/type.js';
+import { isNonEmptyString, isPositiveInteger, isString } from '#utils/type.js';
 import { isWebUrl } from '#utils/validate.js';
 import {
   access,
   mkdir,
   open,
+  opendir,
   readFile,
   unlink,
 } from 'node:fs/promises';
@@ -18,11 +19,12 @@ const NEW_FILE_FLAG = 'wx';
 const MISSING_CODES = Object.freeze(['ENOENT', 'ENOTDIR']);
 const UNKNOWN_CODE = 'UNKNOWN';
 
-const VERB = Object.freeze({
-  WRITE: 'write',
-  READ: 'read',
-  DELETE: 'delete',
-  CHECK: 'check',
+const OPERATION = Object.freeze({
+  WRITE: 'write a file',
+  READ: 'read a file',
+  DELETE: 'delete a file',
+  CHECK: 'check a file',
+  LIST: 'list the files',
 });
 
 const SIGNATURE = Object.freeze({
@@ -31,8 +33,13 @@ const SIGNATURE = Object.freeze({
   GET: 'storage.get(key)',
   DELETE: 'storage.delete(key)',
   EXISTS: 'storage.exists(key)',
+  LIST: 'storage.list({ after, limit })',
   URL: 'storage.url(key)',
 });
+
+// A listing sorts the names it holds and keeps the smallest once they pass this many times its limit: memory stays
+// bounded, and a sort comes once for each limit of names, not for each name.
+const LIST_BUFFER_FACTOR = 2;
 
 // Segments of letters, digits, "_" and "-": an address that needs no encoding, and no dot segment to lead out of it.
 const PUBLIC_PATH_REGEXP = /^(?:\/[\w-]+)+\/$/;
@@ -60,8 +67,8 @@ function assertKey(key, signature) {
 
 // The text of an error of fs names the path, and with it the UUID of the file: an alert told by its message would
 // never repeat.
-function toStorageError(verb, error) {
-  return new Error(`Storage failed to ${verb} a file: ${error?.code ?? UNKNOWN_CODE}`, { cause: error });
+function toStorageError(operation, error) {
+  return new Error(`Storage failed to ${operation}: ${error?.code ?? UNKNOWN_CODE}`, { cause: error });
 }
 
 function toFilePath(state, key) {
@@ -99,7 +106,7 @@ async function writeNewFile(filePath, bytes) {
   }
 }
 
-async function runOnFile(verb, action, missingResult) {
+async function runOnFile(operation, action, missingResult) {
   try {
     return await action();
   } catch (error) {
@@ -107,7 +114,7 @@ async function runOnFile(verb, action, missingResult) {
       return missingResult;
     }
 
-    throw toStorageError(verb, error);
+    throw toStorageError(operation, error);
   }
 }
 
@@ -122,20 +129,20 @@ async function put(state, key, bytes) {
     await prepareRoot(state);
     await writeNewFile(toFilePath(state, key), bytes);
   } catch (error) {
-    throw toStorageError(VERB.WRITE, error);
+    throw toStorageError(OPERATION.WRITE, error);
   }
 }
 
 async function get(state, key) {
   assertKey(key, SIGNATURE.GET);
 
-  return runOnFile(VERB.READ, () => readFile(toFilePath(state, key)), null);
+  return runOnFile(OPERATION.READ, () => readFile(toFilePath(state, key)), null);
 }
 
 async function remove(state, key) {
   assertKey(key, SIGNATURE.DELETE);
 
-  return runOnFile(VERB.DELETE, async () => {
+  return runOnFile(OPERATION.DELETE, async () => {
     await unlink(toFilePath(state, key));
 
     return true;
@@ -145,11 +152,84 @@ async function remove(state, key) {
 async function exists(state, key) {
   assertKey(key, SIGNATURE.EXISTS);
 
-  return runOnFile(VERB.CHECK, async () => {
+  return runOnFile(OPERATION.CHECK, async () => {
     await access(toFilePath(state, key));
 
     return true;
   }, false);
+}
+
+function keepSmallest(names, limit) {
+  return names.toSorted().slice(0, limit);
+}
+
+function addName(listing, entry) {
+  const { name } = entry;
+
+  if (!entry.isFile() || !isStorageKey(name) || (listing.after !== null && name <= listing.after)) {
+    return false;
+  }
+
+  listing.names.push(name);
+
+  if (listing.names.length > listing.limit * LIST_BUFFER_FACTOR) {
+    listing.names = keepSmallest(listing.names, listing.limit);
+  }
+
+  return true;
+}
+
+// A step settles the promise of the whole listing instead of returning the next step: a recursion that returns its next
+// step keeps a promise for every name of the directory until the last one, and the root holds far more than the limit.
+async function readEntries(dir, listing) {
+  try {
+    const entry = await dir.read();
+
+    if (entry === null) {
+      listing.settled.resolve(keepSmallest(listing.names, listing.limit));
+
+      return true;
+    }
+
+    addName(listing, entry);
+    readEntries(dir, listing);
+  } catch (error) {
+    listing.settled.reject(error);
+  }
+
+  return false;
+}
+
+// The order of a directory is the disk's own: every name of it is read to find the smallest past "after".
+async function readKeys(dir, { after, limit }) {
+  const settled = Promise.withResolvers();
+
+  readEntries(dir, {
+    after,
+    limit,
+    names: [],
+    settled,
+  });
+
+  try {
+    const keys = await settled.promise;
+
+    await dir.close();
+
+    return keys;
+  } catch (error) {
+    await Promise.allSettled([dir.close()]);
+
+    throw error;
+  }
+}
+
+async function list(state, { after = null, limit } = {}) {
+  if (!isPositiveInteger(limit) || (after !== null && !isStorageKey(after))) {
+    throw new TypeError(`${SIGNATURE.LIST} requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)`);
+  }
+
+  return runOnFile(OPERATION.LIST, async () => readKeys(await opendir(state.root), { after, limit }), []);
 }
 
 function url(state, key) {
@@ -172,6 +252,7 @@ export function createLocalStorage({ root, publicPath, baseUrl } = {}) {
     get: get.bind(null, state),
     delete: remove.bind(null, state),
     exists: exists.bind(null, state),
+    list: list.bind(null, state),
     url: url.bind(null, state),
   });
 }

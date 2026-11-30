@@ -92,3 +92,18 @@ export const errorEnvelope = freezeDeep({
     meta,
   },
 });
+
+// The documentation of an error that carries data, such as the 503 of /health/ready: an error body goes out as the
+// string the error handler built, so this schema never serializes it.
+export function errorDataEnvelope(data) {
+  return {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: [RESPONSE_STATUS.ERROR] },
+      code: { type: 'string', enum: Object.values(ERROR_CODE) },
+      message: { type: 'string' },
+      data,
+      meta,
+    },
+  };
+}

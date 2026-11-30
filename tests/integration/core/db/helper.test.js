@@ -1,4 +1,5 @@
 import {
+  deleteByIds,
   insertReturning,
   now,
   updateReturning,
@@ -18,6 +19,8 @@ import {
 } from 'node:test';
 
 const CLOCK_TOLERANCE_MS = 5000;
+const QUERY_MESSAGE = 'Database query';
+const DELETE_SQL = 'DELETE FROM `members` FORCE INDEX (PRIMARY) WHERE id IN (:ids)';
 
 const testDb = await createTestDb();
 const { db, run } = testDb;
@@ -107,6 +110,37 @@ describe('db helpers', { skip: testDb.skip }, () => {
       await assert.rejects(run(() => upsert('members', row, { update: [] })), TypeError);
       await assert.rejects(run(() => upsert('members', row, { update: ['visits'] })), /requires every field of "update" to be a field of the row/);
       assert.deepEqual(await readMembers(), []);
+    });
+  });
+
+  describe('deleteByIds', () => {
+    test('deletes the rows of the ids and gives their count, an id with no row counted out', async () => {
+      const [anna, bob] = await Promise.all(['anna@example.com', 'bob@example.com', 'cleo@example.com']
+        .map((email) => run(() => insertReturning('members', { email }, { returning: ['id', 'email'] }))));
+
+      assert.equal(await run(() => deleteByIds('members', [anna.id, bob.id, uuidv7()])), 2);
+      assert.deepEqual((await readMembers()).map((member) => member.email), ['cleo@example.com']);
+    });
+
+    test('sends no statement for an empty list, and refuses ids that are no UUIDs', async (t) => {
+      const sink = createLogSink();
+      const pool = testDb.open({ logger: { level: 'info', stream: sink.stream } }, t);
+
+      assert.equal(await pool.run(() => deleteByIds('members', [])), 0);
+      assert.deepEqual(sink.lines.filter((line) => line.msg === QUERY_MESSAGE), []);
+      await Promise.all([null, 'id', ['1'], [uuidv7(), 2]].map((ids) => assert.rejects(pool.run(() => deleteByIds('members', ids)), {
+        name: 'TypeError',
+        message: 'deleteByIds(table, ids) requires the ids of the rows: a list of UUIDs',
+      })));
+    });
+
+    test('names the primary key, so the server reads no other row of the table', async (t) => {
+      const sink = createLogSink();
+      const pool = testDb.open({ logger: { level: 'info', stream: sink.stream } }, t);
+
+      await pool.run(() => deleteByIds('members', [uuidv7()]));
+
+      assert.deepEqual(sink.lines.filter((line) => line.msg === QUERY_MESSAGE).map((line) => line.sql), [DELETE_SQL]);
     });
   });
 

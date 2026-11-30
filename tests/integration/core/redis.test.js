@@ -1,6 +1,7 @@
 import { findContext } from '#core/context/index.js';
 import {
   publish,
+  readInfoField,
   REDIS_FAILURE,
   runRedisSafely,
 } from '#core/redis/index.js';
@@ -93,6 +94,15 @@ describe('createRedis on a Redis', { skip: testRedis.skip }, () => {
     assert.equal(await run(() => runRedisSafely((client) => client.set('greeting', 'hello', 'PX', 60000), 'Redis write failed')), 'OK');
     assert.equal(await testRedis.admin.get(`${testRedis.keyPrefix}greeting`), 'hello');
     assert.equal(await testRedis.admin.get('greeting'), null);
+  });
+
+  test('reads a field of INFO by its name: the eviction policy in its memory section, the run in its server section', async () => {
+    const { run } = testRedis;
+    const [memory, server] = await Promise.all(['memory', 'server'].map((section) => run(() => runRedisSafely((client) => client.info(section), 'Redis info failed'))));
+
+    assert.match(readInfoField(memory, 'maxmemory_policy'), /^(?:noeviction|allkeys-\w+|volatile-\w+)$/);
+    assert.match(readInfoField(server, 'run_id'), /^[0-9a-f]{40}$/);
+    assert.equal(readInfoField(memory, 'run_id'), null);
   });
 
   test('gives back the values of a pipeline it runs', async () => {

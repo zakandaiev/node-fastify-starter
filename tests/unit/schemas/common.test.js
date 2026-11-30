@@ -7,7 +7,12 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
-import { errorEnvelope, listEnvelope, successEnvelope } from '#schemas/common/envelope.js';
+import {
+  errorDataEnvelope,
+  errorEnvelope,
+  listEnvelope,
+  successEnvelope,
+} from '#schemas/common/envelope.js';
 import {
   dateTimeUtc,
   email,
@@ -1215,6 +1220,22 @@ describe('listEnvelope', () => {
     const body = serialize(listEnvelope(ITEM_SCHEMA), reverseKeys(envelope));
 
     assert.deepEqual(Object.keys(body), ['status', 'message', 'data', 'pagination', 'sort', 'filters', 'meta']);
+  });
+});
+
+describe('errorDataEnvelope', () => {
+  test('documents an error with the data the code built, every code of the catalogue', () => {
+    const data = { type: 'object', properties: { status: { type: 'string' } } };
+    const envelope = createEnvelope({
+      code: ERROR_CODE.SERVICE_UNAVAILABLE_ERROR,
+      message: 'Service unavailable',
+      data: { status: 'unhealthy' },
+      requestId: REQUEST_ID,
+    });
+
+    assert.deepEqual([...errorDataEnvelope(data).properties.code.enum].sort(), Object.values(ERROR_CODE).sort());
+    assert.equal(errorDataEnvelope(data).properties.data, data);
+    assert.deepEqual(serialize(errorDataEnvelope(data), envelope), envelope);
   });
 });
 

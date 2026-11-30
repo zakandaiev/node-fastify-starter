@@ -1,4 +1,5 @@
 import { readArgs } from '#config/arg.js';
+import { JOB } from '#enums/job.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -116,5 +117,37 @@ describe('readArgs: migrations', () => {
     assert.deepEqual(readArgs(NAMES, []), {});
     assert.throws(() => readArgs(NAMES, ['--dry-run=true']), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
     assert.throws(() => readArgs(NAMES, ['--dry-run', 'true']), { code: 'ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL' });
+  });
+});
+
+describe('readArgs: jobs', () => {
+  const NAMES = ['name'];
+  const CHOICE_MESSAGE = `--name must be one of: ${Object.values(JOB).join(', ')}`;
+
+  test('reads every job of JOB as it is, and leaves the name out when it is not given', () => {
+    Object.values(JOB).forEach((name) => {
+      assert.deepEqual(readArgs(NAMES, [`--name=${name}`]), { name });
+      assert.deepEqual(readArgs(NAMES, ['--name', name]), { name });
+    });
+    assert.deepEqual(readArgs(NAMES, []), {});
+  });
+
+  test('refuses a name outside JOB, as it is spelled', () => {
+    ['', 'SESSION.CLEANUP', 'session', 'session_cleanup', ' session.cleanup', 'session.cleanup,task.cleanup'].forEach((name) => {
+      assert.throws(() => readArgs(NAMES, [`--name=${name}`]), { message: CHOICE_MESSAGE }, name);
+    });
+    assert.throws(() => readArgs(NAMES, ['--name']), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
+  });
+
+  test('refuses a name that is given twice, the same one too: no job is run in place of another', () => {
+    assert.throws(() => readArgs(NAMES, ['--name=session.cleanup', '--name=task.cleanup']), { message: '--name is given twice: session.cleanup, task.cleanup' });
+    assert.throws(() => readArgs(NAMES, ['--name=task.cleanup', '--name', 'task.cleanup']), { message: '--name is given twice: task.cleanup, task.cleanup' });
+  });
+
+  test('refuses a name that npm has taken for itself: one written before "--" never reaches the script', () => {
+    assert.throws(
+      () => readArgs(NAMES, [], { npm_config_name: 'session.cleanup' }),
+      { message: '--name was given to npm, not to the script: put it after "--", as in "npm run <script> -- --name"' },
+    );
   });
 });

@@ -1,4 +1,5 @@
 import { readSystemEnv } from '#config/env.js';
+import { JOB } from '#enums/job.js';
 import { MIGRATION_DIRECTION } from '#enums/migration-direction.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { argv } from 'node:process';
@@ -47,6 +48,10 @@ function toMigrationType(values, name) {
   return toChoice(values, name, Object.values(MIGRATION_TYPE));
 }
 
+function toJobName(values, name) {
+  return toChoice(values, name, Object.values(JOB));
+}
+
 // A list given twice is one list: of a repeated argument parseArgs would keep the last value only,
 // and "--names-exclude=a --names-exclude=b" would silently exclude "b" alone.
 function toNames(values, name) {
@@ -68,6 +73,7 @@ const ARGS = Object.freeze({
   names: { type: STRING, multiple: true, parse: toNames },
   'names-exclude': { type: STRING, multiple: true, parse: toNames },
   'dry-run': { type: BOOLEAN },
+  name: { type: STRING, multiple: true, parse: toJobName },
 });
 
 function parseValue(name, value) {

@@ -3,11 +3,14 @@ import { issueTokens } from '#core/auth/token.js';
 import { assertActiveUser, lockUsers } from '#core/auth/user.js';
 import { readUserScopes } from '#core/authz/scope.js';
 import { getContext } from '#core/context/index.js';
+import { deleteByIds } from '#core/db/index.js';
 import { createQuery } from '#core/db/query.js';
 import { afterCommit, withTransaction } from '#core/db/transaction.js';
 import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
-import { nowUtc } from '#utils/date.js';
+import { TABLE } from '#enums/table.js';
+import { convertStringToMicroseconds, isPositiveDuration, nowUtc } from '#utils/date.js';
 import { assertUuid, uuidv7 } from '#utils/id.js';
+import { isPositiveInteger } from '#utils/type.js';
 
 // Under REPEATABLE READ a locking read fails once another session has changed its row since the first plain read of
 // the transaction, and every refresh of the user changes one. A transaction around these calls names both, and only the
@@ -44,6 +47,17 @@ const LIST_SQL = `
   ORDER BY rotated_at DESC, id DESC
 `;
 
+// The cleanup names its index too: without it the server may read a small table whole and sort it, locking every ended
+// session, not the limit alone.
+const LOCK_ENDED_SQL = `
+  SELECT id
+  FROM sessions FORCE INDEX (idx_sessions_expires)
+  WHERE expires_at < CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND
+  ORDER BY expires_at, id
+  LIMIT :limit
+  FOR UPDATE SKIP LOCKED
+`;
+
 const NO_SID = '00000000-0000-0000-0000-000000000000';
 
 function assertUserId(userId, signature) {
@@ -54,8 +68,8 @@ function assertSid(sid, signature) {
   return assertUuid(sid, signature, 'a session');
 }
 
-// No statement on sessions is cached, so none of them moves a version of the table: a refresh of anyone would move it,
-// and the marks of the registry would wait for Redis behind it.
+// No statement on sessions is cached, so these move no version of the table: a refresh of anyone would move it, and the
+// marks of the registry would wait for Redis behind it. Only the delete of the cleanup moves it, once a batch.
 async function run(sql, binding) {
   const query = createQuery(sql, binding);
 
@@ -179,4 +193,21 @@ export async function listSessions(userId) {
   assertUserId(userId, 'listSessions(userId)');
 
   return (await run(LIST_SQL, { userId })).fetchAll();
+}
+
+async function deleteEnded(keepMicroseconds, limit) {
+  const rows = (await run(LOCK_ENDED_SQL, { keepMicroseconds, limit })).fetchAll();
+
+  return deleteByIds(TABLE.SESSIONS, rows.map((row) => row.id));
+}
+
+// By expires_at alone: a revoked session expires as a live one does.
+export async function deleteEndedSessions({ keepFor, limit } = {}) {
+  if (!isPositiveDuration(keepFor) || !isPositiveInteger(limit)) {
+    throw new TypeError('deleteEndedSessions({ keepFor, limit }) requires keepFor to be a positive duration, such as "30d", and limit a positive integer');
+  }
+
+  const keepMicroseconds = convertStringToMicroseconds(keepFor);
+
+  return withTransaction(() => deleteEnded(keepMicroseconds, limit), SESSION_TRANSACTION);
 }

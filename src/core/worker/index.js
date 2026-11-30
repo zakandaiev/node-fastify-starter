@@ -2,7 +2,7 @@ import { retryPendingCacheBumps } from '#core/cache/index.js';
 import { runInContext } from '#core/context/index.js';
 import { createNotificationDrain } from '#core/notification/drain.js';
 import { readLastRowLeaseMs } from '#core/outbox/drain.js';
-import { checkStuckOutbox, WAKE_CHANNEL } from '#core/outbox/index.js';
+import { WAKE_CHANNEL } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { createTaskDrain } from '#core/task/drain.js';
 import { mapSeries } from '#utils/async.js';
@@ -14,7 +14,7 @@ import {
   isPositiveInteger,
 } from '#utils/type.js';
 
-const WORKER_DURATION_KEYS = Object.freeze(['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'stuckCheckInterval', 'cacheRetryInterval']);
+const WORKER_DURATION_KEYS = Object.freeze(['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'cacheRetryInterval', 'stopTimeout']);
 const NOTIFICATION_DURATION_KEYS = Object.freeze(['channelTimeout']);
 const COUNT_KEYS = Object.freeze(['batchSize', 'maxAttempts']);
 
@@ -29,12 +29,11 @@ const QUEUES = Object.freeze([
 
 const DRAINED_MESSAGE = 'Outbox rows processed';
 const DRAIN_FAILED_MESSAGE = 'A drain of the worker failed: the next wake or poll tries again';
-const STUCK_CHECK_FAILED_MESSAGE = 'The outbox could not be checked for stuck rows: the next check tries again';
 const CACHE_RETRY_FAILED_MESSAGE = 'The failed bumps of the cache could not be retried: the next retry tries again';
 
 // For the entrypoint as well, before it connects: a setting nobody can read must stop the worker at its start.
 export function assertWorkerConfig(config) {
-  if (!isObject(config?.worker) || !isObject(config?.notification)) {
+  if (!isObject(config?.worker) || !isObject(config?.notification) || !isObject(config?.db)) {
     throw new TypeError('assertWorkerConfig(config) requires the result of createConfig()');
   }
 
@@ -61,6 +60,10 @@ export function assertWorkerConfig(config) {
 
   if (convertStringToMs(notification.channelTimeout) >= readLastRowLeaseMs(convertStringToMs(worker.lease))) {
     throw new TypeError('config.worker requires lease to leave the row a drain takes up last more than config.notification.channelTimeout');
+  }
+
+  if (convertStringToMs(worker.stopTimeout) <= convertStringToMs(config.db.transactionTimeout)) {
+    throw new TypeError('config.worker requires stopTimeout to be longer than config.db.transactionTimeout: a batch under way must end before the database closes under it');
   }
 
   return true;
@@ -151,43 +154,36 @@ async function runRound(state) {
   return finishRound(state);
 }
 
-// Armed again once the job is done: a slow one never runs beside itself.
-function scheduleJob(state, job) {
+// Armed again once its work is done: a slow one never runs beside itself.
+function armTimer(state, timer) {
   if (state.isStopped) {
     return false;
   }
 
-  job.timer = setTimeout(() => runJob(state, job), job.intervalMs);
-  job.timer.unref();
+  timer.handle = setTimeout(() => runTimer(state, timer), timer.intervalMs);
+  timer.handle.unref();
 
   return true;
 }
 
-async function runJob(state, job) {
-  job.timer = null;
-  job.work = runQuietly(state, job.run, job.message);
-  await job.work;
-  job.work = null;
+async function runTimer(state, timer) {
+  timer.handle = null;
+  timer.work = runQuietly(state, timer.run, timer.message);
+  await timer.work;
+  timer.work = null;
 
-  return scheduleJob(state, job);
+  return armTimer(state, timer);
 }
 
-function createJobs(context) {
-  const { worker } = context.config;
-
+// A timer is for what only this process knows: the marks of the failed bumps live in its memory. Work on the database
+// goes to the jobs of config.schedule, each slot of which runs once whatever the number of workers.
+function createTimers(context) {
   return [
     {
-      intervalMs: convertStringToMs(worker.stuckCheckInterval),
-      run: () => Promise.all(QUEUES.map(({ queue }) => checkStuckOutbox(queue))),
-      message: STUCK_CHECK_FAILED_MESSAGE,
-      timer: null,
-      work: null,
-    },
-    {
-      intervalMs: convertStringToMs(worker.cacheRetryInterval),
+      intervalMs: convertStringToMs(context.config.worker.cacheRetryInterval),
       run: () => retryPendingCacheBumps(context.cacheRedis),
       message: CACHE_RETRY_FAILED_MESSAGE,
-      timer: null,
+      handle: null,
       work: null,
     },
   ];
@@ -199,9 +195,9 @@ async function stopOnce(state) {
   state.isStopped = true;
   state.controller.abort();
   clearTimeout(state.pollTimer);
-  state.jobs.forEach((job) => clearTimeout(job.timer));
+  state.timers.forEach((timer) => clearTimeout(timer.handle));
   state.unsubscribe?.();
-  await Promise.all([state.round, ...state.jobs.map((job) => job.work)]);
+  await Promise.all([state.round, ...state.timers.map((timer) => timer.work)]);
 
   // A pass with the signal aborted only records what was done and not recorded: this process alone knows it. In the
   // context of the worker, since a signal calls the stop outside it.
@@ -225,7 +221,7 @@ function start(context) {
     pollTimer: null,
     round: null,
     isRunAgain: false,
-    jobs: createJobs(context),
+    timers: createTimers(context),
     unsubscribe: null,
     isStopped: false,
     stopping: null,
@@ -235,14 +231,14 @@ function start(context) {
   state.unsubscribe = context.redis
     ? context.redis.subscribe(WAKE_CHANNEL, () => startRound(state))
     : null;
-  state.jobs.forEach((job) => scheduleJob(state, job));
+  state.timers.forEach((timer) => armTimer(state, timer));
   startRound(state);
 
   return Object.freeze({ stop: () => stop(state) });
 }
 
-// The loop of the outbox: a round of the drains at the start, on every wake and after each poll interval, and the
-// timers of the stuck rows and of the failed bumps of the cache. Everything runs in the context it is given.
+// The loop of the outbox: a round of the drains at the start, on every wake and after each poll interval, and the timer
+// of the failed bumps of the cache. Everything runs in the context it is given.
 export function startWorker(context) {
   if (!isObject(context) || !isObject(context.config) || !context.db) {
     throw new TypeError('startWorker(context) requires the context of the worker, with its database');
