@@ -7,9 +7,11 @@ import {
   escapeRegExp,
   formatBytes,
   mask,
+  maskEmail,
   normalizeEmail,
   normalizePhone,
   stripHtml,
+  toMailbox,
   truncate,
 } from '#utils/string.js';
 import assert from 'node:assert/strict';
@@ -948,6 +950,78 @@ describe('normalizeEmail', () => {
     assert.equal(result, '');
     assert.equal(normalizeEmail(`${'a'.repeat(309)}@example.com`), '');
     assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
+  });
+});
+
+describe('maskEmail', () => {
+  test('keeps the first character of the local part and the whole domain, and hides the rest of the local part', () => {
+    assert.equal(maskEmail('anna.smith@example.com'), 'a*********@example.com');
+    assert.equal(maskEmail('anna+news@mail.example.com'), 'a********@mail.example.com');
+    assert.equal(maskEmail('ab@example.com'), 'a*@example.com');
+  });
+
+  test('masks the address in the form it is stored in: trimmed, in lower case and in NFC', () => {
+    assert.equal(maskEmail('  Anna@Example.COM '), 'a***@example.com');
+    assert.equal(maskEmail('E\u{301}va@example.com'), '\u{E9}**@example.com');
+  });
+
+  test('hides the whole local part of one character: its first character is all of it', () => {
+    assert.equal(maskEmail('a@example.com'), '*@example.com');
+    assert.equal(maskEmail(`${GRIN}@example.com`), '*@example.com');
+  });
+
+  test('counts the local part in code points, so an emoji is never split', () => {
+    assert.equal(maskEmail(`${GRIN}anna@example.com`), `${GRIN}****@example.com`);
+    assert.ok(maskEmail(`${GRIN}${GRIN}@example.com`).isWellFormed());
+  });
+
+  test('hides the whole value when no local part comes before an "@"', () => {
+    assert.equal(maskEmail('annasmith'), '*********');
+    assert.equal(maskEmail('@example.com'), '************');
+  });
+
+  test('returns an empty string for an empty value and for one longer than an address may be, as normalizeEmail does', () => {
+    assert.equal(maskEmail(''), '');
+    assert.equal(maskEmail(null), '');
+    assert.equal(maskEmail(undefined), '');
+    assert.equal(maskEmail(`${'a'.repeat(309)}@example.com`), '');
+  });
+});
+
+describe('toMailbox', () => {
+  test('cuts the tag from the first "+" of the local part: the mail of "anna+news@" reaches the mailbox of "anna@"', () => {
+    assert.equal(toMailbox('anna+news@example.com'), 'anna@example.com');
+    assert.equal(toMailbox('anna+news+2026@example.com'), 'anna@example.com');
+    assert.equal(toMailbox('anna+@example.com'), 'anna@example.com');
+    assert.equal(toMailbox('anna@example.com'), 'anna@example.com');
+  });
+
+  test('gives one mailbox for every spelling of it: trimmed, in lower case and in NFC', () => {
+    assert.equal(toMailbox('  Anna+News@Example.COM '), 'anna@example.com');
+    assert.equal(toMailbox('Jose\u{301}+promo@example.com'), 'jos\u{E9}@example.com');
+    assert.equal(toMailbox('ANNA@EXAMPLE.COM'), toMailbox('anna+promo@example.com'));
+  });
+
+  test('keeps a local part that begins with "+": it has no tag', () => {
+    assert.equal(toMailbox('+anna@example.com'), '+anna@example.com');
+    assert.equal(toMailbox('+@example.com'), '+@example.com');
+  });
+
+  test('cuts a tag of the local part alone: a "+" after the "@" stays', () => {
+    assert.equal(toMailbox('anna@mail+news.example.com'), 'anna@mail+news.example.com');
+    assert.equal(toMailbox('an+na@mail+news.example.com'), 'an@mail+news.example.com');
+  });
+
+  test('keeps the dots of a local part: only some providers ignore them', () => {
+    assert.equal(toMailbox('anna.smith@gmail.com'), 'anna.smith@gmail.com');
+    assert.notEqual(toMailbox('anna.smith@gmail.com'), toMailbox('annasmith@gmail.com'));
+  });
+
+  test('gives what has no local part to cut as normalizeEmail gives it: a value with no "@", an empty one, one longer than an address may be', () => {
+    assert.equal(toMailbox('Anna+News'), 'anna+news');
+    assert.equal(toMailbox(''), '');
+    assert.equal(toMailbox(null), '');
+    assert.equal(toMailbox(`${'a'.repeat(309)}+news@example.com`), '');
   });
 });
 

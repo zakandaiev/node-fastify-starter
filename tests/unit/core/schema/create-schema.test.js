@@ -1,12 +1,18 @@
 import { PAGINATION } from '#config/pagination.js';
 import { SCHEMA_LIMITS } from '#config/schema.js';
+import { AppError } from '#core/error/index.js';
 import { addErrorResponses, createSchema } from '#core/schema/create-schema.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { FILTER_OPERATOR, FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
-import { buildTestApp } from '#root/tests/helper/app.js';
+import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
 import { createHoled, isDeepFrozen } from '#root/tests/helper/object.js';
-import { errorEnvelope, listEnvelope, successEnvelope } from '#schemas/common/envelope.js';
+import {
+  errorDataEnvelope,
+  errorEnvelope,
+  listEnvelope,
+  successEnvelope,
+} from '#schemas/common/envelope.js';
 import {
   dateTimeUtc,
   email,
@@ -36,11 +42,11 @@ const USERS_URL = `${PROBE_URL}/users`;
 const GROUPS_URL = `${PROBE_URL}/groups`;
 const ITEMS_URL = `${PROBE_URL}/items`;
 
-const CONFLICT_DESCRIPTION = 'Conflict: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED';
+const CONFLICT_DESCRIPTION = 'Conflict: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED';
 const ERROR_STATUSES = Object.freeze([...new Set(Object.values(ERROR_CATALOG).map((entry) => entry.statusCode))]);
 
 const RESPONSE_SIGNATURE = 'createSchema(...sources).response(409)';
-const CONFLICT_CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED';
+const CONFLICT_CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED';
 const PROTECTED_DESCRIPTION = 'Conflict: GROUP_PROTECTED, NO_CHANGES';
 const NO_CODE_REFUSAL = 'no code of src/enums/error-code.js answers with this status';
 
@@ -110,6 +116,17 @@ const USER_ROW = Object.freeze({ ...userSchema.example, passwordHash: 'row-secre
 const LIST_FIELDS = Object.freeze(['id', 'firstName', 'status', 'createdAt']);
 const ITEM_FIELDS = Object.freeze(['id', 'firstName', 'status']);
 
+// The fields an error of a code may carry, with an example of attemptsLeft alone: resendIn has none to show.
+const ATTEMPTS_LEFT = 2;
+const ATTEMPTS_SOURCE = freezeDeep({
+  properties: {
+    attemptsLeft: { type: 'integer', minimum: 0, description: 'Wrong codes the code still takes' },
+    resendIn: { type: 'integer', minimum: 0, description: 'Seconds until another code may be sent' },
+  },
+  example: { attemptsLeft: ATTEMPTS_LEFT },
+});
+const CODES_URL = `${PROBE_URL}/codes`;
+
 const LIST_USERS_SCHEMA = createSchema(userSchema, paginationSchema)
   .query(['limit', 'offset', 'sort', 'firstName', 'status', 'createdAt'])
   .response(HTTP_STATUS.OK, { data: LIST_FIELDS, format: 'array' })
@@ -173,6 +190,10 @@ function readResponse(statusCode, options, ...sources) {
 
 function readErrorResponse(statusCode, options) {
   return buildWithSuccess(createSchema(userSchema).response(statusCode, options)).response[statusCode];
+}
+
+function readErrorDataResponse(options) {
+  return buildWithSuccess(createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, options)).response[HTTP_STATUS.CONFLICT];
 }
 
 function assertRefused(run, reason, name) {
@@ -890,9 +911,61 @@ describe('createSchema: response', () => {
     }]);
   });
 
-  test('refuses data or a format on an error status: its body is the error envelope', () => {
-    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.NOT_FOUND, { data: ['id'] }), /\.response\(404\) is an error: its body is the error envelope, without "data"/);
-    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.UNPROCESSABLE_ENTITY, { format: 'object' }), /\.response\(422\) is an error/);
+  test('refuses a format on an error status, with data or without: its body is the error envelope, with data as an object if any', () => {
+    [
+      [HTTP_STATUS.NOT_FOUND, { format: 'object' }],
+      [HTTP_STATUS.UNPROCESSABLE_ENTITY, { format: 'object' }],
+      [HTTP_STATUS.CONFLICT, { format: 'array', data: ['attemptsLeft'] }],
+      [HTTP_STATUS.CONFLICT, { format: 'object', data: ['attemptsLeft'], codes: [ERROR_CODE.CODE_INVALID] }],
+    ].forEach(([statusCode, options]) => {
+      assertRefused(
+        () => createSchema(ATTEMPTS_SOURCE).response(statusCode, options),
+        `createSchema(...sources).response(${statusCode}) is an error: its body is the error envelope, with "data" as an object if any`,
+        `${statusCode} ${inspect(options)}`,
+      );
+    });
+  });
+
+  test('describes an error with data by the error envelope with the fields it names as its data, and an example of the first code that carries their example', () => {
+    assert.deepEqual(readErrorDataResponse({ codes: [ERROR_CODE.CODE_INVALID, ERROR_CODE.CODE_EXPIRED], data: ['attemptsLeft'] }), {
+      ...errorDataEnvelope({ type: 'object', properties: pick(ATTEMPTS_SOURCE.properties, ['attemptsLeft']) }),
+      description: 'Conflict: CODE_INVALID, CODE_EXPIRED',
+      examples: [{ ...createErrorExample(ERROR_CODE.CODE_INVALID), data: pick(ATTEMPTS_SOURCE.example, ['attemptsLeft']) }],
+    });
+  });
+
+  test('describes an error with data alike when it names every code of its status and when it names none, and keeps a description of its own', () => {
+    const described = readErrorDataResponse({ data: ['attemptsLeft'] });
+
+    assert.deepEqual(readErrorDataResponse({ codes: listStatusCodes(HTTP_STATUS.CONFLICT), data: ['attemptsLeft'] }), described);
+    assert.equal(described.description, CONFLICT_DESCRIPTION);
+    assert.deepEqual(described.examples, [{ ...createErrorExample(ERROR_CODE.NO_CHANGES), data: { attemptsLeft: ATTEMPTS_LEFT } }]);
+    assert.deepEqual(readErrorDataResponse({ data: ['attemptsLeft'], description: 'A wrong code' }), { ...described, description: 'A wrong code' });
+  });
+
+  test('leaves the data out of the example of an error when the sources give no example of its fields', () => {
+    const response = readErrorDataResponse({ codes: [ERROR_CODE.CODE_INVALID], data: ['resendIn'] });
+
+    assert.deepEqual(response.properties.data, { type: 'object', properties: pick(ATTEMPTS_SOURCE.properties, ['resendIn']) });
+    assert.deepEqual(response.examples, [createErrorExample(ERROR_CODE.CODE_INVALID)]);
+  });
+
+  test('refuses data of an error that is not a list of field names, or names a field not in the sources, as it refuses that of a success', () => {
+    [null, [], 'attemptsLeft', {}].forEach((data) => {
+      assertRefused(
+        () => createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.CODE_INVALID], data }),
+        /\.response\(code, \{ data \}\) requires "data" to be a list of field names/,
+        inspect(data),
+      );
+    });
+    assertRefused(() => createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, { data: ['attemptsLeft', 'codeHash'] }), /names a field that is not there: "codeHash"/);
+  });
+
+  test('refuses the codes of another status beside data as it refuses them alone', () => {
+    assertRefused(
+      () => createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.NOT_FOUND_ERROR], data: ['attemptsLeft'] }),
+      `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`,
+    );
   });
 
   test('describes an error status by the codes a route names of it, in the order given, with an example of the first one', () => {
@@ -1363,6 +1436,25 @@ describe('createSchema in a route of the app', () => {
       createEntry('createdAtFrom', '2026-11-01T00:00:00', 'format', 'date-time-utc'),
       createEntry('createdAtTo', '2026-11-20T12:00:00+02:00', 'format', 'date-time-utc'),
     ]);
+  });
+
+  test('answers an error with data as the docs of its status describe it: the AppError of a handler goes out with its code, its message and its data', async (t) => {
+    const fastify = await createApp(t);
+    const schema = createSchema(ATTEMPTS_SOURCE)
+      .response(HTTP_STATUS.NO_CONTENT)
+      .response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.CODE_INVALID], data: ['attemptsLeft'] })
+      .defaultResponses()
+      .build();
+
+    fastify.get(CODES_URL, { schema, security: PUBLIC }, async () => {
+      throw new AppError(ERROR_CODE.CODE_INVALID, { data: { attemptsLeft: ATTEMPTS_LEFT } });
+    });
+
+    const response = await fastify.inject(CODES_URL);
+
+    assert.equal(response.statusCode, HTTP_STATUS.CONFLICT);
+    assert.deepEqual(response.json(), errorBody(response, ERROR_CODE.CODE_INVALID, ERROR_CATALOG.CODE_INVALID.message, { attemptsLeft: ATTEMPTS_LEFT }));
+    assert.deepEqual(schema.response[HTTP_STATUS.CONFLICT].examples, [omit(response.json(), ['meta'])]);
   });
 
   test('answers 404 for an id in upper case or without hyphens in the path', async (t) => {

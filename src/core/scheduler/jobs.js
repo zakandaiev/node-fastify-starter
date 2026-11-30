@@ -5,6 +5,7 @@ import { checkStuckOutbox, deleteFinishedRows } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { deleteOldRuns } from '#core/scheduler/runs.js';
 import { removeOrphanFiles } from '#core/storage/cleanup.js';
+import { deleteOldVerificationCodes } from '#core/verification/index.js';
 import { JOB } from '#enums/job.js';
 import { runBatches } from '#utils/async.js';
 
@@ -48,5 +49,6 @@ export const JOB_HANDLERS = Object.freeze({
   [JOB.TASK_CLEANUP]: toRowCleanup(deleteFinishedTasks),
   [JOB.STORAGE_CLEANUP]: Object.freeze({ run: removeOrphanFiles, requires: FILE_CLEANUP_SETTINGS, isResumable: true }),
   [JOB.JOB_RUN_CLEANUP]: toRowCleanup(deleteOldRuns),
+  [JOB.VERIFICATION_CODE_CLEANUP]: toRowCleanup(deleteOldVerificationCodes),
   [JOB.ALERT_CANARY]: Object.freeze({ run: sendAlertCanary, isEnabled: hasAlertChannel, offReason: CANARY_OFF_REASON }),
 });

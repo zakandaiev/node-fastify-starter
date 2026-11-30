@@ -28,7 +28,18 @@ import { inspect } from 'node:util';
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
 
-const LOCKED_FIELDS = Object.freeze(['id', 'email', 'emailVerifiedAt', 'firstName', 'lastName', 'locale', 'timezone', 'avatarKey', 'status']);
+const LOCKED_FIELDS = Object.freeze([
+  'id',
+  'email',
+  'emailVerifiedAt',
+  'emailUndeliverableAt',
+  'firstName',
+  'lastName',
+  'locale',
+  'timezone',
+  'avatarKey',
+  'status',
+]);
 
 const VERIFIED_AT = parseStrictUtc('2026-11-01T10:00:00.000Z');
 
@@ -55,6 +66,7 @@ async function insertLockedUser(fields = {}) {
   const row = {
     email: null,
     emailVerifiedAt: null,
+    emailUndeliverableAt: null,
     firstName: null,
     lastName: null,
     locale: null,
@@ -104,7 +116,7 @@ function listWrongPairs() {
 }
 
 describe('ACCOUNT_FIELDS', () => {
-  test('names, frozen, the fields of a locked row in the order of its columns: the id, the email, when it was verified, the names, the language, the time zone, the key of the avatar and the status', () => {
+  test('names, frozen, the fields of a locked row in the order of its columns: the id, the email, when it was verified and when it was refused for good, the names, the language, the time zone, the key of the avatar and the status', () => {
     assert.deepEqual(ACCOUNT_FIELDS, LOCKED_FIELDS);
     assert.equal(Object.isFrozen(ACCOUNT_FIELDS), true);
   });

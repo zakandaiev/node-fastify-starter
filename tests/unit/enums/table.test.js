@@ -18,6 +18,7 @@ describe('TABLE', () => {
       NOTIFICATIONS: 'notifications',
       TASKS: 'tasks',
       JOB_RUNS: 'job_runs',
+      VERIFICATION_CODES: 'verification_codes',
     });
     assert.ok(Object.isFrozen(TABLE));
   });
@@ -35,7 +36,14 @@ describe('TABLE_DEPENDENTS', () => {
     const sorted = Object.fromEntries(Object.entries(TABLE_DEPENDENTS).map(([table, dependents]) => [table, dependents.toSorted()]));
 
     assert.deepEqual(sorted, {
-      [TABLE.USERS]: [TABLE.NOTIFICATIONS, TABLE.SESSIONS, TABLE.TASKS, TABLE.USER_GROUPS, TABLE.USER_IDENTITIES],
+      [TABLE.USERS]: [
+        TABLE.NOTIFICATIONS,
+        TABLE.SESSIONS,
+        TABLE.TASKS,
+        TABLE.USER_GROUPS,
+        TABLE.USER_IDENTITIES,
+        TABLE.VERIFICATION_CODES,
+      ],
       [TABLE.GROUPS]: [TABLE.GROUP_SCOPES, TABLE.USER_GROUPS],
     });
   });

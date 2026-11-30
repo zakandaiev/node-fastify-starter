@@ -1,6 +1,9 @@
 import { getContext } from '#core/context/index.js';
+import { createQuery } from '#core/db/query.js';
 import { CHANNEL_FAILURE } from '#core/notification/channels/failure.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
+import { TABLE } from '#enums/table.js';
 import { convertStringToMs } from '#utils/date.js';
 import { compact } from '#utils/object.js';
 import {
@@ -23,6 +26,9 @@ export const EMAIL_FAILURE_REASON = Object.freeze({
   CLIENT: 'client',
   SENDER: 'sender',
 });
+
+// The key of notify({ to }) that names an address of its own.
+const CONTACT_FIELD = 'email';
 
 const IMPLICIT_TLS_PORT = 465;
 const TLS_MIN_VERSION = 'TLSv1.2';
@@ -70,6 +76,20 @@ const CERTIFICATE_FAILURE_CODES = Object.freeze([
   'HOSTNAME_MISMATCH',
   'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
+
+// A refusal for good marks the confirmed address, and the next delivery clears the mark: the classifier takes a mailbox
+// that is full for a while for one refused for good too. The address in the condition keeps a code that went to a mistyped
+// new address from marking the stored one.
+const MARK_REFUSED_SQL = `
+  UPDATE users
+  SET email_undeliverable_at = CURRENT_TIMESTAMP(3)
+  WHERE id = :userId AND email = :recipient AND email_verified_at IS NOT NULL AND email_undeliverable_at IS NULL
+`;
+const MARK_DELIVERED_SQL = `
+  UPDATE users
+  SET email_undeliverable_at = NULL
+  WHERE id = :userId AND email = :recipient AND email_undeliverable_at IS NOT NULL
+`;
 
 // The code and the command of nodemailer differ at every stage of a session: 421 is matched by the reply alone.
 const CLOSING_REPLY_CODE = 421;
@@ -241,18 +261,46 @@ async function send(message, recipient) {
   return { messageId: info.messageId ?? null };
 }
 
+async function writeMark(sql, binding) {
+  const query = await createQuery(sql, binding).cache({ tables: [TABLE.USERS] }).execute();
+
+  return query.affectedRows() > 0;
+}
+
+function markRefused({ userId, recipient }) {
+  return writeMark(MARK_REFUSED_SQL, { userId, recipient });
+}
+
+// Most deliveries go to an address without the mark, and write nothing.
+async function markDelivered({ userId, user, recipient }) {
+  if (!user?.emailUndeliverableAt) {
+    return false;
+  }
+
+  return writeMark(MARK_DELIVERED_SQL, { userId, recipient });
+}
+
 export const emailChannel = Object.freeze({
   name: NOTIFICATION_CHANNEL.EMAIL,
   isImmediate: false,
+  contact: CONTACT_FIELD,
   isEnabled(config) {
     return config.notification.email !== null;
   },
-  // The address the user has confirmed, as it is now: the right to a channel is a confirmed contact.
-  readRecipient(user) {
+  // An address of the row's own, such as one a code confirms; otherwise the one the user has confirmed, as it is now: the
+  // right to a channel is a confirmed contact.
+  readRecipient(user, address = null) {
+    if (address !== null) {
+      return toValidEmail(address);
+    }
+
     return user?.emailVerifiedAt
       ? toValidEmail(user.email)
       : null;
   },
   send,
   classify: classifyEmailError,
+  markRefused,
+  markDelivered,
+  undeliverableType: NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE,
 });

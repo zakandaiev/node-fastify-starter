@@ -1,16 +1,25 @@
 import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
 import { assertRouteContract } from '#core/schema/route.js';
 import { FILE_CHECK } from '#enums/file-check.js';
+import { HEADER } from '#enums/header.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
-import { getUserSchema, getUsersSchema } from '#root/src/routes/v1/users/controller.js';
+import {
+  getEmailCodeSchema,
+  getUserSchema,
+  getUsersSchema,
+  postEmailCodeSchema,
+  putEmailSchema,
+} from '#root/src/routes/v1/users/controller.js';
 import useUserRoutes from '#root/src/routes/v1/users/index.js';
-import { describeAnswer, successBody } from '#root/tests/helper/app.js';
+import { describeAnswer, errorBody, successBody } from '#root/tests/helper/app.js';
+import { createTestConfig } from '#root/tests/helper/config.js';
 import {
   assertHeadsRefused,
   assertRefused,
   bothWays,
   buildOpenApp,
+  DEV_ENV,
   describeRefusal,
   expectStatuses,
   FORBIDDEN,
@@ -19,11 +28,13 @@ import {
   listBadBodies,
   listDeclaredRoutes,
   listHeadTwins,
+  listOperations,
   listWrongRequests,
   OUTAGE,
   probeGuard,
   readDocumentedOperations,
   readFailureLines,
+  readSpec,
   REFUSED_CONNECTION,
   UNAUTHENTICATED,
   UNAVAILABLE,
@@ -41,8 +52,9 @@ import { avatarPart, patchMeFormRequest } from '#root/tests/helper/route.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
 import * as userSchema from '#schemas/entity/user.js';
 import { mapSeries } from '#utils/async.js';
+import { convertMsToWholeSeconds, convertStringToMs } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
-import { freezeDeep, pick } from '#utils/object.js';
+import { freezeDeep, omit, pick } from '#utils/object.js';
 import { convertStringToBytes } from '#utils/string.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -157,6 +169,50 @@ const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS])
 
 const SCOPED_HEAD_REQUESTS = freezeDeep(HEAD_REQUESTS.filter(([, request]) => request.url !== ME_URL));
 
+// The settings of SMTP turn the email channel on, and with it the routes that confirm an email by a code.
+const SMTP_ENV = Object.freeze({ APP_SMTP_HOST: 'smtp.example.com', APP_SMTP_PORT: '587', APP_SMTP_FROM: 'noreply@app.test' });
+
+const EMAIL_URL = `${ME_URL}/email`;
+const EMAIL_CODE_URL = `${EMAIL_URL}/code`;
+const MOVED_EMAIL_URL = `${MOVED_PREFIX}/me/email`;
+const NEW_EMAIL = 'anna.new@example.com';
+const CODE = '048213';
+const CODE_LENGTH = 6;
+const CODE_PATTERN = '^[0-9]{6}$';
+const LETTER_CODE = '04821a';
+const SPACED_CODE = ' 48213';
+const ARABIC_INDIC_ZERO = 0x0660;
+const FOREIGN_DIGITS_CODE = Array.from(CODE, (digit) => String.fromCodePoint(ARABIC_INDIC_ZERO + Number(digit))).join('');
+const DELIVERY_STATES = Object.freeze(['pending', 'sent', 'undeliverable']);
+const CLIENT_IP = '203.0.113.10';
+const OTHER_CLIENT_IP = '203.0.113.20';
+
+const EMAIL_REQUESTS = freezeDeep([
+  ['GET /me/email/code', { method: 'GET', url: EMAIL_CODE_URL }],
+  ['POST /me/email/code', { method: 'POST', url: EMAIL_CODE_URL, payload: { email: NEW_EMAIL } }],
+  ['PUT /me/email', { method: 'PUT', url: EMAIL_URL, payload: { email: NEW_EMAIL, code: CODE } }],
+]);
+const EMAIL_BODY_REQUESTS = freezeDeep(EMAIL_REQUESTS.filter(([, request]) => request.payload !== undefined));
+const EMAIL_HEAD_REQUESTS = freezeDeep(listHeadTwins(EMAIL_REQUESTS));
+
+// Bodies the validation of each route refuses: a guest is refused before it looks at them.
+const EMAIL_WRONG_BODIES = freezeDeep([
+  ['POST /me/email/code of no address', { method: 'POST', url: EMAIL_CODE_URL, payload: { email: NOT_AN_ADDRESS } }],
+  ['PUT /me/email of a code with a letter', { method: 'PUT', url: EMAIL_URL, payload: { email: NEW_EMAIL, code: LETTER_CODE } }],
+]);
+
+const RATE_LIMITED = Object.freeze({ code: 'RATE_LIMIT_ERROR', message: 'Rate limit exceeded' });
+const CONFLICT_DESCRIPTIONS = Object.freeze({
+  [`GET ${EMAIL_CODE_URL}`]: 'Conflict: CODE_EXPIRED',
+  [`POST ${EMAIL_CODE_URL}`]: 'Conflict: NO_CHANGES',
+  [`PUT ${EMAIL_URL}`]: 'Conflict: CODE_INVALID, CODE_EXPIRED, CONTACT_TAKEN',
+});
+const TOO_MANY_DESCRIPTION = 'Too Many Requests: RATE_LIMIT_ERROR';
+const CONTACT_CHECK_REFUSAL = /^config\.rateLimit\.routes\.contactCheck requires max to be a whole number not below config\.verification\.maxAttempts/;
+
+// The email of a body that confirms an address, as that of a user but never null.
+const ADDRESS_FIELD = freezeDeep({ ...userSchema.properties.email, type: 'string' });
+
 // What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
 // database.
 const GUARD_PROBES = freezeDeep({
@@ -246,6 +302,59 @@ async function buildUploadApp(build, t, sections = {}) {
   const fastify = await build(t, { ...sections, upload: { ...sections.upload, ...createUploadSection() } });
 
   return { fastify, root: fastify.config.upload.storage.root };
+}
+
+function repeat(count, value) {
+  return Array.from({ length: count }, () => value);
+}
+
+// A request from the loopback that names no client is one of the own network, which no limit counts.
+function from(ip) {
+  return { [HEADER.X_FORWARDED_FOR]: ip };
+}
+
+function isEmailRoute({ url }) {
+  return url.startsWith(MOVED_EMAIL_URL);
+}
+
+function describeRoutes(routes) {
+  return routes.map(({ method, url, security }) => [method, url, security]);
+}
+
+function createEntry(column, columnValue, operator, operatorValue) {
+  return {
+    column,
+    columnValue,
+    operator,
+    operatorValue,
+  };
+}
+
+async function readEmailOperations(t) {
+  const response = await readSpec(await buildDownApp(t, { env: { ...DEV_ENV, ...SMTP_ENV } }));
+
+  assert.equal(response.statusCode, 200);
+
+  return listOperations(response.json().paths, EMAIL_URL);
+}
+
+function describeLimited(response, window) {
+  const retryAfter = Number(response.headers[HEADER.RETRY_AFTER]);
+  const windowSeconds = convertMsToWholeSeconds(convertStringToMs(window));
+
+  return {
+    statusCode: response.statusCode,
+    body: response.json(),
+    isRetryAfterInWindow: Number.isInteger(retryAfter) && retryAfter > 0 && retryAfter <= windowSeconds,
+  };
+}
+
+function expectLimited(response) {
+  return {
+    statusCode: 429,
+    body: errorBody(response, RATE_LIMITED.code, RATE_LIMITED.message),
+    isRetryAfterInWindow: true,
+  };
 }
 
 describe('routes of users: who may call them', () => {
@@ -669,5 +778,256 @@ describe('routes of users: what they say', () => {
 
     assert.deepEqual(one.json(), successBody(one, user));
     assert.deepEqual(list.json(), successBody(list, [pick(user, LIST_FIELDS)]));
+  });
+});
+
+describe('routes of users: an email confirmed by a code, where they are', () => {
+  test('without the settings of SMTP the folder declares none of them, and each path is the 404 of an unknown one to a signed-in user and to a guest: a frontend reads there that this server sends no email', async (t) => {
+    const fastify = await buildDownApp(t);
+    const routes = await listDeclaredRoutes(fastify, useUserRoutes, MOVED_PREFIX);
+    const { headers } = issueFor(fastify, NO_SCOPES);
+    const [signedIn, guest, heads] = await Promise.all([
+      injectAs(fastify, { headers }, EMAIL_REQUESTS),
+      Promise.all(EMAIL_REQUESTS.map(([, request]) => fastify.inject(request))),
+      injectAs(fastify, { headers }, EMAIL_HEAD_REQUESTS),
+    ]);
+
+    assert.deepEqual(routes.filter((route) => isEmailRoute(route)), []);
+    assertRefused([...signedIn, ...guest], NOT_FOUND, [...EMAIL_REQUESTS, ...EMAIL_REQUESTS].map(([name]) => name));
+    assertHeadsRefused(heads, NOT_FOUND, EMAIL_HEAD_REQUESTS.map(([name]) => name));
+  });
+
+  test('with the settings of SMTP the folder declares, beside the routes it always has, GET /me/email/code with its HEAD twin, POST /me/email/code and PUT /me/email for any signed-in user, the POST and the PUT each with a limit of its own, contactCode and contactCheck of config.rateLimit.routes, all by the contract', async (t) => {
+    const fastify = await buildDownApp(t, { env: SMTP_ENV });
+    const routes = await listDeclaredRoutes(fastify, useUserRoutes, MOVED_PREFIX);
+    const always = await listDeclaredRoutes(await buildDownApp(t), useUserRoutes, MOVED_PREFIX);
+    const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
+
+    assert.deepEqual(describeRoutes(routes.filter((route) => isEmailRoute(route))), [
+      ['GET', `${MOVED_EMAIL_URL}/code`, OWN],
+      ['HEAD', `${MOVED_EMAIL_URL}/code`, OWN],
+      ['POST', `${MOVED_EMAIL_URL}/code`, { auth: true, rateLimit: contactCode }],
+      ['PUT', MOVED_EMAIL_URL, { auth: true, rateLimit: contactCheck }],
+    ]);
+    assert.deepEqual(describeRoutes(routes.filter((route) => !isEmailRoute(route))), describeRoutes(always));
+    routes.forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+
+  test('the limits are 3 codes sent a minute and 5 codes typed, enough for every attempt a code takes', async (t) => {
+    const fastify = await buildDownApp(t, { env: SMTP_ENV });
+    const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
+
+    assert.deepEqual(contactCode, { max: 3, window: '1m' });
+    assert.deepEqual(contactCheck, { max: 5, window: '1m' });
+    assert.equal(contactCheck.max >= fastify.config.verification.maxAttempts, true);
+  });
+
+  test('the app does not start, with the settings of SMTP or without, when a code takes more attempts than contactCheck takes requests: the limiter would refuse a code the database still takes', async (t) => {
+    const { contactCheck } = createTestConfig().rateLimit.routes;
+    const verification = { maxAttempts: contactCheck.max + 1 };
+
+    await Promise.all([{}, SMTP_ENV].map((env) => assert.rejects(
+      buildDownApp(t, { env, verification }),
+      (error) => error instanceof TypeError && CONTACT_CHECK_REFUSAL.test(error.message),
+    )));
+  });
+});
+
+describe('routes of users: an email confirmed by a code, who may call them', () => {
+  test('a guest gets 401 that names the Bearer scheme from each, before a body over bodyLimit, invalid JSON or a body its validation refuses is looked at', async (t) => {
+    const fastify = await buildDownApp(t, { env: SMTP_ENV });
+    const requests = [...EMAIL_REQUESTS, ...listBadBodies(fastify, EMAIL_BODY_REQUESTS, 'email'), ...EMAIL_WRONG_BODIES];
+    const responses = await Promise.all(requests.map(([, request]) => fastify.inject(request)));
+    const heads = await Promise.all(EMAIL_HEAD_REQUESTS.map(([, request]) => fastify.inject(request)));
+
+    assertRefused(responses, UNAUTHENTICATED, requests.map(([name]) => name));
+    assertHeadsRefused(heads, UNAUTHENTICATED, EMAIL_HEAD_REQUESTS.map(([name]) => name));
+  });
+
+  test('a signed-in user needs no scope: with Redis and the database down a token with none passes the guard as far as the check of its session, which answers 503 with Retry-After', async (t) => {
+    const fastify = await buildDownApp(t, { env: SMTP_ENV });
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), EMAIL_REQUESTS);
+
+    assertRefused(responses, UNAVAILABLE, EMAIL_REQUESTS.map(([name]) => name));
+  });
+
+  test('POST /me/email/code takes contactCode.max requests a minute and PUT /me/email contactCheck.max, each on a counter of its own kept for the user of the token wherever the user is: the requests the guard refuses count too, and another user behind the same address and a guest there keep their own', async (t) => {
+    const fastify = await buildDownApp(t, { env: SMTP_ENV });
+    const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
+    const anna = issueFor(fastify, NO_SCOPES).headers;
+    const olha = issueFor(fastify, NO_SCOPES).headers;
+    const sends = [
+      ...repeat(contactCode.max + 1, ['Anna', { ...anna, ...from(CLIENT_IP) }]),
+      ['Anna from another address', { ...anna, ...from(OTHER_CLIENT_IP) }],
+      ['Olha behind the same address', { ...olha, ...from(CLIENT_IP) }],
+      ['a guest behind the same address', from(CLIENT_IP)],
+    ];
+    const sent = await mapSeries(sends, ([, headers]) => fastify.inject({
+      method: 'POST',
+      url: EMAIL_CODE_URL,
+      payload: { email: NEW_EMAIL },
+      headers,
+    }));
+    const checked = await mapSeries(repeat(contactCheck.max + 1, { ...anna, ...from(CLIENT_IP) }), (headers) => fastify.inject({
+      method: 'PUT',
+      url: EMAIL_URL,
+      payload: { email: NEW_EMAIL, code: CODE },
+      headers,
+    }));
+
+    assert.deepEqual(sent.map((response, index) => [sends[index][0], response.statusCode]), [
+      ...repeat(contactCode.max, ['Anna', 503]),
+      ['Anna', 429],
+      ['Anna from another address', 429],
+      ['Olha behind the same address', 503],
+      ['a guest behind the same address', 401],
+    ]);
+    assert.deepEqual(checked.map((response) => response.statusCode), [...repeat(contactCheck.max, 503), 429]);
+    assert.deepEqual(describeLimited(sent[contactCode.max], contactCode.window), expectLimited(sent[contactCode.max]));
+    assert.deepEqual(describeLimited(checked.at(-1), contactCheck.window), expectLimited(checked.at(-1)));
+  });
+});
+
+describe('routes of users: an email confirmed by a code, what they refuse before the database', () => {
+  test('with Redis alive and the database down, GET /me/email/code, POST /me/email/code of an email in capitals with spaces around it and PUT /me/email of a code with a leading zero pass the validation: each reaches the database and answers the 500 of its outage', async (t) => {
+    const sink = createLogSink();
+    const fastify = await buildOpenApp(t, { env: SMTP_ENV, logger: { level: 'error', stream: sink.stream } });
+    const entries = [
+      ['GET /me/email/code', { method: 'GET', url: EMAIL_CODE_URL }],
+      ['POST /me/email/code of an email in capitals with spaces around it', { method: 'POST', url: EMAIL_CODE_URL, payload: { email: PADDED_EMAIL } }],
+      ['PUT /me/email of a code with a leading zero', { method: 'PUT', url: EMAIL_URL, payload: { email: PADDED_EMAIL, code: CODE } }],
+    ];
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), entries);
+
+    assertRefused(responses, OUTAGE, entries.map(([name]) => name));
+    assert.deepEqual(readFailureLines(sink, responses), entries.map(() => [REFUSED_CONNECTION]));
+  });
+
+  test('an email that is null, left out or no address is 422 on either, and on PUT /me/email a code left out or other than a text of exactly six digits, while the database is down', async (t) => {
+    const fastify = await buildOpenApp(t, { env: SMTP_ENV });
+    const entries = [
+      ['POST of a null email', EMAIL_CODE_URL, { email: null }, createEntry('email', null, 'type', 'string')],
+      ['POST without an email', EMAIL_CODE_URL, {}, createEntry('email', null, 'required', null)],
+      ['POST of no address', EMAIL_CODE_URL, { email: NOT_AN_ADDRESS }, createEntry('email', NOT_AN_ADDRESS, 'format', 'email')],
+      ['PUT of a null email', EMAIL_URL, { email: null, code: CODE }, createEntry('email', null, 'type', 'string')],
+      ['PUT without an email', EMAIL_URL, { code: CODE }, createEntry('email', null, 'required', null)],
+      ['PUT of no address', EMAIL_URL, { email: NOT_AN_ADDRESS, code: CODE }, createEntry('email', NOT_AN_ADDRESS, 'format', 'email')],
+      ['PUT without a code', EMAIL_URL, { email: NEW_EMAIL }, createEntry('code', null, 'required', null)],
+      ['PUT of a code as a number', EMAIL_URL, { email: NEW_EMAIL, code: Number(CODE) }, createEntry('code', Number(CODE), 'type', 'string')],
+      ['PUT of a code of seven digits', EMAIL_URL, { email: NEW_EMAIL, code: `${CODE}0` }, createEntry('code', `${CODE}0`, 'maxLength', CODE_LENGTH)],
+      ['PUT of a code with a letter', EMAIL_URL, { email: NEW_EMAIL, code: LETTER_CODE }, createEntry('code', LETTER_CODE, 'pattern', CODE_PATTERN)],
+      ['PUT of a code with a space', EMAIL_URL, { email: NEW_EMAIL, code: SPACED_CODE }, createEntry('code', SPACED_CODE, 'pattern', CODE_PATTERN)],
+      ['PUT of a code of digits of another script', EMAIL_URL, { email: NEW_EMAIL, code: FOREIGN_DIGITS_CODE }, createEntry('code', FOREIGN_DIGITS_CODE, 'pattern', CODE_PATTERN)],
+    ];
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), entries.map(([name, url, payload]) => [name, {
+      method: url === EMAIL_URL ? 'PUT' : 'POST',
+      url,
+      payload,
+    }]));
+
+    assert.deepEqual(
+      responses.map((response, index) => [entries[index][0], describeAnswer(response)]),
+      responses.map((response, index) => [entries[index][0], describeInvalid(response, entries[index][3])]),
+    );
+  });
+
+  test('a code of five digits on PUT /me/email is 422 of both its length and its pattern, while the database is down', async (t) => {
+    const fastify = await buildOpenApp(t, { env: SMTP_ENV });
+    const { headers } = issueFor(fastify, NO_SCOPES);
+    const code = CODE.slice(1);
+    const response = await fastify.inject({
+      method: 'PUT',
+      url: EMAIL_URL,
+      payload: { email: NEW_EMAIL, code },
+      headers,
+    });
+    const { validation } = response.json();
+
+    assert.equal(response.statusCode, 422);
+    assert.deepEqual(validation.toSorted((left, right) => left.operator.localeCompare(right.operator)), [
+      createEntry('code', code, 'minLength', CODE_LENGTH),
+      createEntry('code', code, 'pattern', CODE_PATTERN),
+    ]);
+  });
+});
+
+describe('routes of users: an email confirmed by a code, what they say', () => {
+  test('in dev mode with the settings of SMTP the spec documents the three under the tag Users for any signed-in user, each with 429, and a 409 of exactly the codes its route answers with: that of PUT /me/email with the attempts a code has left in its data', async (t) => {
+    const operations = await readEmailOperations(t);
+    const [, put] = operations.find(([name]) => name === `PUT ${EMAIL_URL}`);
+    const conflict = put.responses['409'].content[MEDIA_TYPE.JSON];
+
+    assert.deepEqual(operations.map(([name, operation]) => [name, operation.tags, operation.security]), [
+      [`GET ${EMAIL_CODE_URL}`, USERS_TAGS, bothWays([])],
+      [`POST ${EMAIL_CODE_URL}`, USERS_TAGS, bothWays([])],
+      [`PUT ${EMAIL_URL}`, USERS_TAGS, bothWays([])],
+    ]);
+    assert.deepEqual(
+      operations.map(([name, { responses }]) => [name, responses['409'].description, responses['429'].description]),
+      operations.map(([name]) => [name, CONFLICT_DESCRIPTIONS[name], TOO_MANY_DESCRIPTION]),
+    );
+    assert.deepEqual(pick(conflict.example, ['status', 'code', 'message']), { status: 'error', code: 'CODE_INVALID', message: 'Code is wrong' });
+    assert.deepEqual(Object.keys(conflict.example.data), ['attemptsLeft']);
+    assert.equal(Number.isInteger(conflict.example.data.attemptsLeft), true);
+    assert.deepEqual(pick(conflict.schema.properties.data.properties.attemptsLeft, ['type', 'minimum']), { type: 'integer', minimum: 0 });
+  });
+
+  test('in dev mode with the settings of SMTP the spec documents the bodies, an email that is never null and a code of exactly six digits, both required, and what each answer holds: the state of a code, the waits of a code sent and the user whose email is never null', async (t) => {
+    const operations = await readEmailOperations(t);
+    const bodies = Object.fromEntries(operations
+      .filter(([, { requestBody }]) => requestBody !== undefined)
+      .map(([name, { requestBody }]) => [name, readJsonSchema(requestBody)]));
+    const put = bodies[`PUT ${EMAIL_URL}`];
+    const successes = Object.fromEntries(operations.map(([name, { responses }]) => [name, readSuccess(responses)]));
+    const [stateCode, state] = successes[`GET ${EMAIL_CODE_URL}`];
+
+    assert.deepEqual(Object.keys(bodies), [`POST ${EMAIL_CODE_URL}`, `PUT ${EMAIL_URL}`]);
+    assert.deepEqual(bodies[`POST ${EMAIL_CODE_URL}`], {
+      type: 'object',
+      properties: { email: ADDRESS_FIELD },
+      required: ['email'],
+      additionalProperties: false,
+    });
+    assert.deepEqual(omit(put, ['properties']), { type: 'object', required: ['email', 'code'], additionalProperties: false });
+    assert.deepEqual(omit(put.properties, ['code']), { email: ADDRESS_FIELD });
+    assert.deepEqual(pick(put.properties.code, ['type', 'minLength', 'maxLength', 'pattern']), {
+      type: 'string',
+      minLength: CODE_LENGTH,
+      maxLength: CODE_LENGTH,
+      pattern: CODE_PATTERN,
+    });
+    assert.equal(stateCode, '200');
+    assert.deepEqual(Object.keys(state.properties), ['expiresIn', 'resendIn', 'attemptsLeft', 'delivery']);
+    assert.deepEqual(state.properties.delivery.enum, DELIVERY_STATES);
+    assert.deepEqual(successes[`POST ${EMAIL_CODE_URL}`], ['200', { type: 'object', properties: pick(state.properties, ['expiresIn', 'resendIn']) }]);
+    assert.deepEqual(successes[`PUT ${EMAIL_URL}`], ['200', { type: 'object', properties: { ...userSchema.properties, email: ADDRESS_FIELD } }]);
+  });
+
+  test('what a handler would hand out by mistake never reaches the body: the state of a code and a code sent hold neither the code nor its hash, a confirmation every field of a user', async (t) => {
+    const fastify = await buildDownApp(t);
+    const extra = { code: CODE, codeHash: 'row-secret', userId: uuidv7() };
+    const state = {
+      expiresIn: 600,
+      resendIn: 60,
+      attemptsLeft: 3,
+      delivery: 'sent',
+    };
+    const user = { ...userSchema.example, email: NEW_EMAIL };
+
+    fastify.get(`${LEAKS_URL}/email-code`, { schema: getEmailCodeSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...state, ...extra }));
+    fastify.post(`${LEAKS_URL}/email-code`, { schema: postEmailCodeSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...state, ...extra }));
+    fastify.put(`${LEAKS_URL}/email`, { schema: putEmailSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...user, ...extra, passwordHash: 'row-secret' }));
+
+    const [read, sent, confirmed] = await Promise.all([
+      fastify.inject(`${LEAKS_URL}/email-code`),
+      fastify.inject({ method: 'POST', url: `${LEAKS_URL}/email-code`, payload: { email: NEW_EMAIL } }),
+      fastify.inject({ method: 'PUT', url: `${LEAKS_URL}/email`, payload: { email: NEW_EMAIL, code: CODE } }),
+    ]);
+
+    assert.deepEqual(read.json(), successBody(read, state));
+    assert.deepEqual(sent.json(), successBody(sent, pick(state, ['expiresIn', 'resendIn'])));
+    assert.deepEqual(confirmed.json(), successBody(confirmed, user));
   });
 });

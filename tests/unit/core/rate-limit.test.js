@@ -371,8 +371,14 @@ describe('assertRouteLimit', () => {
   });
 
   test('passes the presets of config.rateLimit.routes the routes name, with a key or a max of their own', () => {
-    const { auth, publicRead, report } = DEFAULTS.routes;
-    const limits = [auth, publicRead, { ...auth, key: readOwnKey }, { max: readMax, window: report.window }];
+    const {
+      auth,
+      publicRead,
+      report,
+      contactCode,
+      contactCheck,
+    } = DEFAULTS.routes;
+    const limits = [auth, publicRead, contactCode, contactCheck, { ...auth, key: readOwnKey }, { max: readMax, window: report.window }];
 
     assert.deepEqual(limits.map((limit) => assertRouteLimit(limit)), limits.map(() => true));
   });
@@ -625,5 +631,24 @@ describe('toRouteLimit', () => {
     assert.deepEqual([withoutKey, withUndefinedKey].map((limit) => Object.hasOwn(limit, 'keyGenerator')), [false, false]);
     assert.equal({ ...plugin, ...withoutKey }.keyGenerator, readOwnKey);
     assert.equal({ ...plugin, ...withKey }.keyGenerator, readMax);
+  });
+
+  test('limits the codes of a contact under the key of the plugin, the user of the token, and never an address of the body: three sent and five checked a minute, with the ban of the config', () => {
+    const { contactCode, contactCheck } = DEFAULTS.routes;
+
+    assert.deepEqual([contactCode, contactCheck].map((preset) => toRouteLimit(preset, DEFAULTS)), [
+      {
+        max: 3,
+        window: '1m',
+        timeWindow: 60000,
+        ban: 30,
+      },
+      {
+        max: 5,
+        window: '1m',
+        timeWindow: 60000,
+        ban: 30,
+      },
+    ]);
   });
 });

@@ -273,6 +273,7 @@ async function createProfile(fastify, { avatarKey = null, ...fields } = {}) {
   const profile = {
     email: `user-${uuidv7()}@example.com`,
     emailVerifiedAt: null,
+    emailUndeliverableAt: null,
     firstName: null,
     lastName: null,
     locale: null,

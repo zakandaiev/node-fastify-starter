@@ -12,6 +12,7 @@ import { createRateLimitConfig } from '#config/rate-limit.js';
 import { createRedisConfig } from '#config/redis.js';
 import { createScheduleConfig } from '#config/schedule.js';
 import { createUploadConfig } from '#config/upload.js';
+import { createVerificationConfig } from '#config/verification.js';
 import { createWorkerConfig } from '#config/worker.js';
 
 export function createConfig(env) {
@@ -31,6 +32,7 @@ export function createConfig(env) {
     http: createHttpConfig(),
     upload: createUploadConfig(),
     notification: createNotificationConfig(env),
+    verification: createVerificationConfig(),
     worker: createWorkerConfig(env),
     schedule: createScheduleConfig(),
     alert: createAlertConfig(env),

@@ -1,17 +1,22 @@
 import { writeAudit } from '#core/audit/index.js';
-import { isAdminCandidate } from '#core/auth/account.js';
+import { isAdminCandidate, isListedEmailUnconfirmed } from '#core/auth/account.js';
 import { revokeAllSessions, SESSION_TRANSACTION } from '#core/auth/session.js';
 import { assertOtherUser, lockAccount, lockActorAndUser } from '#core/auth/user.js';
 import { assertActorHolds, readUserScopes } from '#core/authz/scope.js';
 import { buildPatch } from '#core/db/patch.js';
 import { afterCommit, withTransaction } from '#core/db/transaction.js';
 import { AppError } from '#core/error/index.js';
+import { notify } from '#core/notification/index.js';
 import { getStorage } from '#core/storage/index.js';
 import { isStorageKey } from '#core/storage/key.js';
 import { cancelUserTasks } from '#core/task/index.js';
+import { confirmVerificationCode, readVerificationCode, sendVerificationCode } from '#core/verification/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
+import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { LOCALE } from '#enums/locale.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { TASK_TYPE } from '#enums/task-type.js';
@@ -26,12 +31,12 @@ import {
   updateUserFields,
 } from '#modules/users/users.repository.js';
 import { mapSeries } from '#utils/async.js';
-import { isTimeZone, nowUtc } from '#utils/date.js';
+import { isTimeZone, nowUtc, toUtcIso } from '#utils/date.js';
 import { assertUuid } from '#utils/id.js';
 import { diff, mapValues, pick } from '#utils/object.js';
 import { isValidPersonName, normalizePersonName } from '#utils/person.js';
 import { isFunction, isObject, isString } from '#utils/type.js';
-import { isEmail, toValidEmail } from '#utils/validate.js';
+import { isEmail, toIpAddress, toValidEmail } from '#utils/validate.js';
 
 const NAME_FIELDS = Object.freeze(['firstName', 'lastName']);
 
@@ -46,8 +51,14 @@ const PROFILE_FIELDS = Object.freeze([...NAME_FIELDS, ...PREFERENCE_FIELDS, AVAT
 // The status is no field of a change: a block ends the sessions, a write of the column would not.
 const MANAGED_FIELDS = Object.freeze(['email', ...NAME_FIELDS]);
 
-// A changed email changes its confirmation too.
-const CHANGED_FIELDS = Object.freeze([...MANAGED_FIELDS, 'emailVerifiedAt', ...PREFERENCE_FIELDS, AVATAR_KEY_FIELD]);
+// A changed email changes its confirmation and its undeliverable mark too.
+const CHANGED_FIELDS = Object.freeze([
+  ...MANAGED_FIELDS,
+  'emailVerifiedAt',
+  'emailUndeliverableAt',
+  ...PREFERENCE_FIELDS,
+  AVATAR_KEY_FIELD,
+]);
 
 const MANAGE_REQUIREMENT = Object.freeze([SCOPE.USERS_MANAGE]);
 
@@ -156,6 +167,7 @@ function applyPatch(user, patch) {
     emailVerifiedAt: patch.email === null
       ? null
       : nowUtc(),
+    emailUndeliverableAt: null,
   };
 }
 
@@ -366,6 +378,135 @@ export async function updateOwnProfile({ userId, input, avatar } = {}) {
 
     return updated;
   }, SESSION_TRANSACTION);
+}
+
+function readEmail(email, signature) {
+  const address = toValidEmail(email);
+
+  if (address === null) {
+    throw new TypeError(`${signature} requires an email`);
+  }
+
+  return address;
+}
+
+// One's own address, confirmed and taking mail: a code would change nothing.
+function isConfirmedEmail(user, email) {
+  return user.email === email && user.emailVerifiedAt !== null && user.emailUndeliverableAt === null;
+}
+
+// Whoever holds another account's address gets the code all the same: a refusal here would tell who has signed up, and
+// the confirmation refuses the address anyway.
+export async function sendEmailCode({ userId, email } = {}) {
+  const signature = 'sendEmailCode({ userId, email })';
+
+  assertUuid(userId, signature, 'a user');
+
+  const address = readEmail(email, signature);
+
+  return withTransaction(async () => {
+    const user = await lockAccount(userId);
+
+    if (isConfirmedEmail(user, address)) {
+      throw new AppError(ERROR_CODE.NO_CHANGES);
+    }
+
+    return sendVerificationCode({ userId, contactType: CONTACT_TYPE.EMAIL, address });
+  }, SESSION_TRANSACTION);
+}
+
+export async function readEmailCode(userId) {
+  assertUuid(userId, 'readEmailCode(userId)', 'a user');
+
+  const state = await readVerificationCode({ userId, contactType: CONTACT_TYPE.EMAIL });
+
+  if (state === null) {
+    throw new AppError(ERROR_CODE.CODE_EXPIRED);
+  }
+
+  return state;
+}
+
+// The address the change leaves hears of it while it was confirmed and took mail: whoever lost the account learns of it
+// there, as a confirmed email lets its holder sign in through a provider that confirms it.
+function notifyEmailChanged(user, email, { request, now }) {
+  const previous = user.emailVerifiedAt !== null && user.emailUndeliverableAt === null
+    ? user.email
+    : null;
+
+  return notify({
+    to: previous === null
+      ? { userId: user.id }
+      : { userId: user.id, email: previous },
+    type: NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
+    payload: { email, ip: toIpAddress(request?.ip), changedAt: toUtcIso(now) },
+    channels: previous === null
+      ? [NOTIFICATION_CHANNEL.WEB]
+      : [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
+  });
+}
+
+// An address of the admin list stays off a row no provider identity of which confirms it, as a merge into such a row
+// does. Another user's address breaks the unique index: the answer is a 422 on email, and the code stays live.
+async function confirmEmailOf(user, email, { request }) {
+  if (await isListedEmailUnconfirmed({ userId: user.id, email })) {
+    throw new AppError(ERROR_CODE.CONTACT_TAKEN);
+  }
+
+  const now = nowUtc();
+  const isChanged = user.email !== email;
+  const updated = await updateUserFields(user.id, { email, emailVerifiedAt: now, emailUndeliverableAt: null });
+
+  await writeAudit({
+    action: AUDIT_ACTION.USER_CONTACT_CONFIRM,
+    entityType: TABLE.USERS,
+    entityId: user.id,
+    actorId: user.id,
+    meta: { contactType: CONTACT_TYPE.EMAIL, isChanged },
+    request,
+  });
+
+  if (isChanged) {
+    await notifyEmailChanged(user, email, { request, now });
+  }
+
+  return updated;
+}
+
+// A request repeated after its answer was lost finds the code used: the address it confirmed answers it as the first did.
+export async function confirmEmail({
+  userId,
+  email,
+  code,
+  request,
+} = {}) {
+  const signature = 'confirmEmail({ userId, email, code, request })';
+
+  assertUuid(userId, signature, 'a user');
+
+  const address = readEmail(email, signature);
+
+  try {
+    return await confirmVerificationCode({
+      userId,
+      contactType: CONTACT_TYPE.EMAIL,
+      address,
+      code,
+      onConfirmed: (user) => confirmEmailOf(user, address, { request }),
+    });
+  } catch (error) {
+    if (error?.code !== ERROR_CODE.CODE_EXPIRED) {
+      throw error;
+    }
+
+    const user = await findUser(userId);
+
+    if (user === null || !isConfirmedEmail(user, address)) {
+      throw error;
+    }
+
+    return user;
+  }
 }
 
 export async function removeOwnAccount({ userId, request } = {}) {

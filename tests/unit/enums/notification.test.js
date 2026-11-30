@@ -14,7 +14,13 @@ function toTypeName(type) {
 
 describe('NOTIFICATION_TYPE', () => {
   test('names the notifications the app sends, each name being its type in upper case with an underscore for the dot', () => {
-    assert.deepEqual(NOTIFICATION_TYPE, { USER_WELCOME: 'user.welcome', USER_IDENTITY_LINKED: 'user.identity_linked' });
+    assert.deepEqual(NOTIFICATION_TYPE, {
+      USER_WELCOME: 'user.welcome',
+      USER_IDENTITY_LINKED: 'user.identity_linked',
+      USER_VERIFY_EMAIL: 'user.verify_email',
+      USER_EMAIL_CHANGED: 'user.email_changed',
+      USER_EMAIL_UNDELIVERABLE: 'user.email_undeliverable',
+    });
     assert.ok(Object.isFrozen(NOTIFICATION_TYPE));
     Object.entries(NOTIFICATION_TYPE).forEach(([name, type]) => assert.equal(name, toTypeName(type)));
   });

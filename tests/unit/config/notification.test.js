@@ -54,10 +54,10 @@ describe('config.notification', () => {
     assert.equal(buildConfig().notification.defaultLocale, LOCALE.EN);
   });
 
-  test('points to the home page and to the sessions of the site by paths, which the address of the app makes whole', () => {
+  test('points to the home page, the sessions and the page of the email of the site by paths, which the address of the app makes whole', () => {
     const { notification, app } = buildConfig({ APP_HOST: 'example.com' });
 
-    assert.deepEqual(notification.links, { home: '/', sessions: '/settings/sessions' });
+    assert.deepEqual(notification.links, { home: '/', sessions: '/settings/sessions', email: '/settings/email' });
     Object.values(notification.links).forEach((path) => {
       assert.ok(path.startsWith(PATH_START) && !path.startsWith(`${PATH_START}${PATH_START}`), path);
       assert.equal(new URL(path, app.url).origin, app.url, path);

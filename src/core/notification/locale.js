@@ -1,7 +1,7 @@
 import { getContext } from '#core/context/index.js';
 import { LOCALE } from '#enums/locale.js';
 import { isTimeZone, toDate } from '#utils/date.js';
-import { isString } from '#utils/type.js';
+import { isNumber, isString } from '#utils/type.js';
 
 const LOCALES = Object.freeze(Object.values(LOCALE));
 
@@ -18,6 +18,13 @@ const DATE_TIME_FORMAT = Object.freeze({
   hour: 'numeric',
   minute: '2-digit',
   timeZoneName: 'short',
+});
+
+const MINUTES_FORMAT = Object.freeze({
+  style: 'unit',
+  unit: 'minute',
+  unitDisplay: 'long',
+  maximumFractionDigits: 1,
 });
 
 function readLanguage(candidate) {
@@ -40,6 +47,15 @@ export function resolveTimeZone(value) {
   return isTimeZone(value)
     ? value
     : FALLBACK_TIME_ZONE;
+}
+
+// The plural forms of each language come from the engine, not from the templates.
+export function formatMinutes(minutes, { locale } = {}) {
+  if (!isNumber(minutes) || minutes < 0) {
+    return null;
+  }
+
+  return new Intl.NumberFormat(resolveLocale(locale), MINUTES_FORMAT).format(minutes);
 }
 
 export function formatDateTime(value, { locale, timeZone } = {}) {

@@ -5,5 +5,6 @@ export const JOB = Object.freeze({
   TASK_CLEANUP: 'task.cleanup',
   STORAGE_CLEANUP: 'storage.cleanup',
   JOB_RUN_CLEANUP: 'job_run.cleanup',
+  VERIFICATION_CODE_CLEANUP: 'verification_code.cleanup',
   ALERT_CANARY: 'alert.canary',
 });

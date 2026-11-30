@@ -13,7 +13,15 @@ import { describe, test } from 'node:test';
 
 const ROW_CLEANUP_SETTINGS = ['batchSize', 'maxBatches', 'keepFor'];
 const FILE_CLEANUP_SETTINGS = ['batchSize', 'maxBatches', 'minAge'];
-const ROW_CLEANUPS = Object.freeze([JOB.SESSION_CLEANUP, JOB.NOTIFICATION_CLEANUP, JOB.TASK_CLEANUP, JOB.JOB_RUN_CLEANUP]);
+const ROW_CLEANUPS = Object.freeze([
+  JOB.SESSION_CLEANUP,
+  JOB.NOTIFICATION_CLEANUP,
+  JOB.TASK_CLEANUP,
+  JOB.JOB_RUN_CLEANUP,
+  JOB.VERIFICATION_CODE_CLEANUP,
+]);
+
+const CODES_KEEP_FOR_MESSAGE = 'deleteOldVerificationCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
 
 const CANARY_OFF_REASON = 'no alert channel has its settings (APP_ALERT_*)';
 const SLOT = new Date('2026-11-30T03:10:00.000Z');
@@ -47,6 +55,7 @@ describe('JOB_HANDLERS', () => {
       [JOB.TASK_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.STORAGE_CLEANUP]: FILE_CLEANUP_SETTINGS,
       [JOB.JOB_RUN_CLEANUP]: ROW_CLEANUP_SETTINGS,
+      [JOB.VERIFICATION_CODE_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.ALERT_CANARY]: null,
     });
   });
@@ -83,6 +92,17 @@ describe('JOB_HANDLERS', () => {
       runCleanup(name, { settings: { ...JOBS[name], batchSize: 0 } }),
       { name: 'TypeError', message: 'runBatches(runBatch, options) requires batchSize and maxBatches to be positive integers' },
       name,
+    )));
+  });
+
+  test('deletes the codes by deleteOldVerificationCodes() with keepFor of its settings: one it cannot read is refused there, before a statement goes', async () => {
+    const name = JOB.VERIFICATION_CODE_CLEANUP;
+    const { signal } = new AbortController();
+
+    await Promise.all(['1 day', '0s', undefined].map((keepFor) => assert.rejects(
+      runCleanup(name, { settings: { ...JOBS[name], keepFor }, signal }),
+      { name: 'TypeError', message: CODES_KEEP_FOR_MESSAGE },
+      String(keepFor),
     )));
   });
 

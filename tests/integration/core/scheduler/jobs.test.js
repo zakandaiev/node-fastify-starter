@@ -36,10 +36,11 @@ const TABLES = Object.freeze({
   [JOB.NOTIFICATION_CLEANUP]: 'notifications',
   [JOB.TASK_CLEANUP]: 'tasks',
   [JOB.JOB_RUN_CLEANUP]: 'job_runs',
+  [JOB.VERIFICATION_CODE_CLEANUP]: 'verification_codes',
 });
 
 // The old rows of a table and one of now, each in its final status and dated as its cleanup reads its age: when a
-// session expires, when an outbox row was written final, which slot a run was for.
+// session expires, when an outbox row was written final, which slot a run was for, when a code was sent.
 const AGE = `CURRENT_TIMESTAMP(3) - INTERVAL IF(seq <= ${OLD_ROWS}, ${OLD_DAYS}, 0) DAY`;
 const FILL_SQL = Object.freeze({
   sessions: `
@@ -60,6 +61,11 @@ const FILL_SQL = Object.freeze({
   job_runs: `
     INSERT INTO job_runs (job, slot, status, finished_at)
     SELECT 'outbox.stuck_check', ${AGE} - INTERVAL seq SECOND, 'done', CURRENT_TIMESTAMP(3)
+    FROM seq_1_to_${ALL_ROWS}
+  `,
+  verification_codes: `
+    INSERT INTO verification_codes (user_id, contact_type, address_hash, code_hash, expires_at, created_at)
+    SELECT :userId, 'email', SHA2(seq, 256), SHA2(CONCAT(:userId, seq), 256), ${AGE}, ${AGE}
     FROM seq_1_to_${ALL_ROWS}
   `,
 });

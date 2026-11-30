@@ -27,6 +27,12 @@ const FROM_DOMAIN = 'app.test';
 const SMTP_USER = 'mailer';
 const SMTP_PASSWORD = 'mailer-password';
 const RECIPIENT = 'anna@example.com';
+const OTHER_RECIPIENT = 'bob@example.com';
+const EMAIL_ADDRESS_KEY = 'email';
+const PADDED_OTHER_RECIPIENT = ' Bob@Example.COM ';
+const USER_ID = 'f2a0b1c4-0000-7000-8000-000000000001';
+const VERIFIED_AT = new Date('2026-11-01T09:00:00.000Z');
+const REFUSED_AT = new Date('2026-11-20T09:00:00.000Z');
 
 const DEFAULT_TIMEOUT_MS = 20000;
 const SHORT_TIMEOUT = '3s';
@@ -104,6 +110,20 @@ describe('NOTIFICATION_CHANNELS', () => {
       });
   });
 
+  test('names the key of notify({ to }) for an address of its own on email alone, and gives a channel with one the marks of a contact refused for good', () => {
+    assert.deepEqual(Object.values(NOTIFICATION_CHANNELS).map((channel) => [channel.name, channel.contact]), [
+      [NOTIFICATION_CHANNEL.WEB, undefined],
+      [NOTIFICATION_CHANNEL.EMAIL, EMAIL_ADDRESS_KEY],
+    ]);
+    Object.values(NOTIFICATION_CHANNELS)
+      .filter((channel) => channel.contact !== undefined)
+      .forEach((channel) => {
+        assert.equal(channel.isImmediate, false, channel.name);
+        assert.equal(typeof channel.markRefused, 'function', channel.name);
+        assert.equal(typeof channel.markDelivered, 'function', channel.name);
+      });
+  });
+
   test('findNotificationChannel() finds a channel by its name and nothing by any other key', () => {
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.WEB), webChannel);
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.EMAIL), emailChannel);
@@ -167,6 +187,61 @@ describe('emailChannel', () => {
     ];
 
     users.forEach((user) => assert.equal(emailChannel.readRecipient(user), null, JSON.stringify(user)));
+  });
+
+  test('takes an address of its own, such as one a code confirms, over the confirmed one, in the form addresses are stored', () => {
+    const users = [
+      { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT },
+      { email: RECIPIENT, emailVerifiedAt: null },
+      { email: null, emailVerifiedAt: null },
+      null,
+    ];
+
+    users.forEach((user) => {
+      assert.equal(emailChannel.readRecipient(user, OTHER_RECIPIENT), OTHER_RECIPIENT, JSON.stringify(user));
+      assert.equal(emailChannel.readRecipient(user, PADDED_OTHER_RECIPIENT), OTHER_RECIPIENT, JSON.stringify(user));
+    });
+  });
+
+  test('has no recipient for an address of its own that is no address, and never falls back to the confirmed one', () => {
+    const user = { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT };
+
+    ['not an address', '', '   ', 42, {}, [OTHER_RECIPIENT]].forEach((address) => {
+      assert.equal(emailChannel.readRecipient(user, address), null, JSON.stringify(address));
+    });
+  });
+
+  test('takes null and an address left out for no address of its own: the confirmed address alone', () => {
+    const confirmed = { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT };
+    const unconfirmed = { email: RECIPIENT, emailVerifiedAt: null };
+
+    assert.equal(emailChannel.readRecipient(confirmed, null), RECIPIENT);
+    assert.equal(emailChannel.readRecipient(confirmed, undefined), RECIPIENT);
+    assert.equal(emailChannel.readRecipient(unconfirmed, null), null);
+    assert.equal(emailChannel.readRecipient(null, null), null);
+  });
+
+  test('still has a confirmed address the mail server refused for good for its recipient: the mark tells the user, it stops no mail', () => {
+    const user = {
+      email: RECIPIENT,
+      emailVerifiedAt: VERIFIED_AT,
+      emailUndeliverableAt: REFUSED_AT,
+    };
+
+    assert.equal(emailChannel.readRecipient(user), RECIPIENT);
+    assert.equal(emailChannel.readRecipient(user, null), RECIPIENT);
+  });
+
+  test('markDelivered() writes nothing for a user without the mark, without asking the database', async () => {
+    const users = [
+      { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT, emailUndeliverableAt: null },
+      { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT },
+      null,
+      undefined,
+    ];
+    const results = await Promise.all(users.map((user) => emailChannel.markDelivered({ userId: USER_ID, user, recipient: RECIPIENT })));
+
+    assert.deepEqual(results, users.map(() => false));
   });
 
   test('send() refuses with a TypeError while the channel is off', async () => {

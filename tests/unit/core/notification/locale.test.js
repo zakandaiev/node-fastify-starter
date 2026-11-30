@@ -1,6 +1,11 @@
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
-import { formatDateTime, resolveLocale, resolveTimeZone } from '#core/notification/locale.js';
+import {
+  formatDateTime,
+  formatMinutes,
+  resolveLocale,
+  resolveTimeZone,
+} from '#core/notification/locale.js';
 import { LOCALE } from '#enums/locale.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import assert from 'node:assert/strict';
@@ -45,6 +50,51 @@ describe('resolveTimeZone()', () => {
 
   test('gives UTC for anything else', () => {
     ['Mars/Olympus_Mons', '', 'x'.repeat(65), null, undefined, 42].forEach((zone) => assert.equal(resolveTimeZone(zone), 'UTC', String(zone)));
+  });
+});
+
+describe('formatMinutes()', () => {
+  test('writes the minutes in English, one minute and more', () => {
+    run(() => {
+      assert.equal(formatMinutes(1, { locale: LOCALE.EN }), '1 minute');
+      assert.equal(formatMinutes(10, { locale: LOCALE.EN }), '10 minutes');
+      assert.equal(formatMinutes(1.5, { locale: LOCALE.EN }), '1.5 minutes');
+      assert.equal(formatMinutes(0, { locale: LOCALE.EN }), '0 minutes');
+    });
+  });
+
+  test('writes the minutes in Ukrainian in each of its plural forms, as the engine knows them', () => {
+    const forms = [
+      [1, '1 хвилина'],
+      [21, '21 хвилина'],
+      [2, '2 хвилини'],
+      [22, '22 хвилини'],
+      [5, '5 хвилин'],
+      [10, '10 хвилин'],
+      [11, '11 хвилин'],
+      [1.5, '1,5 хвилини'],
+    ];
+
+    run(() => {
+      forms.forEach(([minutes, text]) => assert.equal(formatMinutes(minutes, { locale: LOCALE.UK }), text, text));
+    });
+  });
+
+  test('reads the language of a tag, and takes the default locale of the config for one the templates are not written in', () => {
+    run(() => {
+      assert.equal(formatMinutes(10, { locale: 'uk-UA' }), '10 хвилин');
+      assert.equal(formatMinutes(10, { locale: 'de-DE' }), '10 minutes');
+      assert.equal(formatMinutes(10), '10 minutes');
+    });
+    run(() => assert.equal(formatMinutes(10, { locale: 'de-DE' }), '10 хвилин'), createTestConfig({ notification: { defaultLocale: LOCALE.UK } }));
+  });
+
+  test('gives null for what is no number of minutes: a text, a number that is not finite and one below zero', () => {
+    run(() => {
+      ['10', '', null, undefined, {}, [10], true, Number.NaN, Infinity, -Infinity, -1, -0.5].forEach((minutes) => {
+        assert.equal(formatMinutes(minutes, { locale: LOCALE.EN }), null, String(minutes));
+      });
+    });
   });
 });
 

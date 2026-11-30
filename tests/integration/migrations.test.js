@@ -1,11 +1,13 @@
 import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
 import { COLLATION } from '#enums/collation.js';
+import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { JOB } from '#enums/job.js';
 import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
+import { TABLE } from '#enums/table.js';
 import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { createTestDb } from '#root/tests/helper/db.js';
@@ -66,6 +68,9 @@ const TEXT_COLLATIONS = Object.freeze({
   'job_runs.status': MACHINE,
   'job_runs.result': MACHINE,
   'job_runs.error': MACHINE,
+  'verification_codes.contact_type': MACHINE,
+  'verification_codes.address_hash': MACHINE,
+  'verification_codes.code_hash': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -118,6 +123,21 @@ const RUN_RESULT = Object.freeze({ count: 3, isCapped: false, cursor: null });
 const ACTOR_MIGRATION = Object.freeze({ id: '0009_audit_logs_actor', name: 'audit_logs_actor' });
 const AVATAR_MIGRATION = Object.freeze({ id: '0010_users_avatar_key', name: 'users_avatar_key' });
 const AVATAR_INDEX_MIGRATION = Object.freeze({ id: '0014_users_avatar_key_index', name: 'users_avatar_key_index' });
+const CODES_MIGRATION = Object.freeze({ id: '0015_verification_codes', name: 'verification_codes' });
+const UNDELIVERABLE_MIGRATION = Object.freeze({ id: '0016_users_email_undeliverable', name: 'users_email_undeliverable' });
+
+const INSERT_CODE_SQL = `
+  INSERT INTO verification_codes (id, user_id, contact_type, address_hash, code_hash, expires_at)
+  VALUES (:id, :userId, :contactType, SHA2(:id, 256), SHA2(:userId, 256), :expiresAt)
+`;
+
+// users.email_undeliverable_at: the confirmed email the mail server has refused for good, and none until it does.
+const UNDELIVERABLE_COLUMN = Object.freeze({
+  type: 'datetime(3)',
+  nullable: 'YES',
+  default: 'NULL',
+  comment: 'When the mail server refused the confirmed email for good; NULL once a delivery or a confirmation succeeds',
+});
 
 // users.avatar_key: a key of the storage, never a URL, and none until the user has an avatar.
 const AVATAR_KEY_COLUMN = Object.freeze({
@@ -204,6 +224,19 @@ async function createTask(userId, { dedupKey = null, payload = JSON.stringify(OU
     type: TASK_TYPE.USER_PROVIDER_PICTURE,
     payload,
     dedupKey,
+  });
+
+  return id;
+}
+
+async function createCode(userId) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_CODE_SQL, {
+    id,
+    userId,
+    contactType: CONTACT_TYPE.EMAIL,
+    expiresAt: FAR_AWAY,
   });
 
   return id;
@@ -465,6 +498,27 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     });
   });
 
+  test('keep in 0016 when the mail server refused the confirmed email of a user for good, right after its confirmation and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
+    const email = 'anna@example.com';
+    const id = await createUser(email);
+    const { columns, columnOrder } = (await readOwnStructure()).tables.users;
+
+    function readMark() {
+      return testDb.readRows('SELECT email_undeliverable_at FROM users WHERE id = :id', { id });
+    }
+
+    assert.deepEqual(pick(columns.email_undeliverable_at, Object.keys(UNDELIVERABLE_COLUMN)), UNDELIVERABLE_COLUMN);
+    assert.equal(columnOrder[columnOrder.indexOf('email_verified_at') + 1], 'email_undeliverable_at');
+    assert.deepEqual(await readMark(), [{ email_undeliverable_at: null }]);
+
+    await testDb.readRows('UPDATE users SET email_undeliverable_at = :moment WHERE id = :id', { id, moment: LONG_AGO });
+
+    assert.deepEqual(await readMark(), [{ email_undeliverable_at: parseStrictUtc(LONG_AGO_UTC) }]);
+    assert.deepEqual(await down({ names: [UNDELIVERABLE_MIGRATION.name] }), { files: [`${UNDELIVERABLE_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual((await readOwnStructure()).tables.users.columnOrder, columnOrder.filter((column) => column !== 'email_undeliverable_at'));
+    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users'), [{ id, email }]);
+  });
+
   test('make a session live, not of dev mode and active since its sign-in', async () => {
     const user = await createUser();
     const id = await createSession(user, 'ab'.repeat(32));
@@ -685,6 +739,47 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       ['idx_job_runs_status', 'status'],
       ['uq_job_runs_job_slot', 'job, slot'],
     ]);
+  });
+
+  test('make a code of 0015 untried and not used when it is written, keep the codes of a deleted user without the user and touch no code of another, and take none for a user who is not there', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+    const id = await createCode(deleted);
+    const otherId = await createCode(other);
+
+    const [code] = await testDb.readRows('SELECT attempts, used_at, created_at FROM verification_codes WHERE id = :id', { id });
+
+    assert.ok(code.created_at instanceof Date);
+    assert.deepEqual(code, { attempts: 0, used_at: null, created_at: code.created_at });
+
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM verification_codes WHERE id = :id', { id }), [{ user_id: null }]);
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM verification_codes WHERE id = :id', { id: otherId }), [{ user_id: other }]);
+    await assert.rejects(createCode(deleted), UNKNOWN_PARENT);
+  });
+
+  test('index a code by its user and by the mailbox it went to, each with the moment it was sent, and by that moment alone for the cleanup; the rollback of 0015 drops the table, and nothing else', async () => {
+    const { verification_codes: codes } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(codes), [
+      ['PRIMARY', 'id'],
+      ['idx_verification_codes_address', 'address_hash, created_at'],
+      ['idx_verification_codes_created', 'created_at'],
+      ['idx_verification_codes_user', 'user_id, created_at'],
+    ]);
+    assert.deepEqual({ ...codes.foreignKeys }, {
+      fk_verification_codes_user: {
+        columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'SET NULL',
+      },
+    });
+    assert.deepEqual(await down({ names: [CODES_MIGRATION.name] }), { files: [`${CODES_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.VERIFICATION_CODES)].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 1,
+      differences: [],
+      notes: [`not applied, and so not compared: ${CODES_MIGRATION.id}`],
+    });
   });
 
   test('give a row written without an id a UUIDv7 and the moment of its writing, and move updated_at when the row changes', async () => {

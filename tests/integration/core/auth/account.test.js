@@ -1,5 +1,6 @@
 import {
   isAdminCandidate,
+  isListedEmailUnconfirmed,
   linkProvider,
   signInWithEmail,
   signInWithProvider,
@@ -102,6 +103,7 @@ const ADMIN = Object.freeze({
   CLAIMED: 'claimed@admin.test',
   PLANTED: 'planted@admin.test',
   VOUCHED: 'vouched@admin.test',
+  UNPROVEN: 'unproven@admin.test',
 });
 const ADMIN_ENV = Object.freeze({ APP_ADMIN_EMAILS: Object.values(ADMIN).join(', ') });
 
@@ -116,6 +118,7 @@ const PROFILE_REFUSAL = /requires the profile of a provider: \{ subject, email, 
 const CLIENT_REFUSAL = /requires the client of the request: readClient\(request\)/;
 const USER_ID_REFUSAL = /requires the UUID of a user/;
 const CANDIDATE_REFUSAL = 'isAdminCandidate(user) requires the row of a user { id, email }';
+const LISTED_REFUSAL = 'isListedEmailUnconfirmed({ userId, email }) requires the id of a user and an email or null';
 
 const EMOJI = String.fromCodePoint(0x1F600);
 const LONE_SURROGATE = String.fromCharCode(0xD800);
@@ -976,6 +979,62 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
 
       assert.equal(await unlisted.run(() => isAdminCandidate(user)), false);
       assert.equal(reached.code, REFUSED_CONNECTION_CODE, inspect(reached));
+    });
+  });
+
+  describe('isListedEmailUnconfirmed', () => {
+    test('refuses with a TypeError what is no id of a user beside an email or null, before any statement: outside any context as in the app', async () => {
+      const id = uuidv7();
+      const wrong = [
+        undefined,
+        {},
+        { email: null },
+        { id, email: null },
+        { userId: 'user-1', email: null },
+        { userId: id.toUpperCase(), email: null },
+        { userId: id },
+        { userId: id, email: '' },
+        { userId: id, email: 42 },
+      ];
+
+      await Promise.all(wrong.map((input) => assert.rejects(isListedEmailUnconfirmed(input), typeErrorOf(LISTED_REFUSAL), inspect(input))));
+      await Promise.all(wrong.map((input) => assert.rejects(runInApp(fastify, () => isListedEmailUnconfirmed(input)), typeErrorOf(LISTED_REFUSAL), inspect(input))));
+    });
+
+    test('says true for an address of APP_ADMIN_EMAILS until a provider identity of the user confirms it: with none, with one its provider has not confirmed, and with the confirmed one of another user', async () => {
+      const [userId, otherId] = await mapSeries(['own', 'other'], () => insertUser(testDb));
+      const isUnconfirmed = () => runInApp(fastify, () => isListedEmailUnconfirmed({ userId, email: ADMIN.UNPROVEN }));
+      const verdicts = [await isUnconfirmed()];
+
+      await insertIdentity(testDb, {
+        userId,
+        provider: GOOGLE,
+        email: ADMIN.UNPROVEN,
+        isEmailVerified: false,
+      });
+      await insertIdentity(testDb, {
+        userId: otherId,
+        provider: GOOGLE,
+        email: ADMIN.UNPROVEN,
+        isEmailVerified: true,
+      });
+      verdicts.push(await isUnconfirmed());
+      await insertIdentity(testDb, {
+        userId,
+        provider: TELEGRAM,
+        email: ADMIN.UNPROVEN,
+        isEmailVerified: true,
+      });
+      verdicts.push(await isUnconfirmed());
+
+      assert.deepEqual(verdicts, [true, true, false]);
+    });
+
+    test('says false for an address off the list and for null, with no statement', async (t) => {
+      const down = await createDownDb(t, { env: ADMIN_ENV });
+      const verdicts = await mapSeries(['unlisted.address@example.com', null], (email) => down.run(() => isListedEmailUnconfirmed({ userId: uuidv7(), email })));
+
+      assert.deepEqual(verdicts, [false, false]);
     });
   });
 

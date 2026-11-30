@@ -13,7 +13,7 @@ import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
-import { pick } from '#utils/object.js';
+import { omit, pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import {
   before,
@@ -32,6 +32,8 @@ const { WEB, EMAIL } = NOTIFICATION_CHANNEL;
 const BOTH = Object.freeze([WEB, EMAIL]);
 const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
 const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
+const VERIFY = NOTIFICATION_TYPE.USER_VERIFY_EMAIL;
+const EMAIL_CHANGED = NOTIFICATION_TYPE.USER_EMAIL_CHANGED;
 const UNKNOWN_TYPE = 'user.unknown';
 const NOTIFICATIONS_TABLE = 'notifications';
 
@@ -45,6 +47,18 @@ const SMTP_ENV = Object.freeze({
 const WELCOME_PAYLOAD = Object.freeze({ firstName: 'Ada' });
 const LINKED_AT = '2026-11-28T10:15:00.000Z';
 const SECRET = '493201';
+
+const TYPED_ADDRESS = ' Ada.Lovelace@Mail.Test ';
+const ADDRESS = 'ada.lovelace@mail.test';
+const PHONE = '+380501234567';
+const CODE = '012345';
+const CODE_PAYLOAD = Object.freeze({ secret: Object.freeze({ code: CODE }), ttlMinutes: 10 });
+const EMAIL_CHANGED_PAYLOAD = Object.freeze({
+  email: 'ada.new@mail.test',
+  ip: '203.0.113.7',
+  changedAt: '2026-11-30T10:15:00.000Z',
+  secret: Object.freeze({ token: SECRET }),
+});
 
 const ROLLBACK_MESSAGE = 'The event failed after notify()';
 const OUTSIDE_MESSAGE = /runs inside withTransaction\(\)/;
@@ -122,6 +136,17 @@ function welcomeOf(userId, overrides = {}) {
     payload: WELCOME_PAYLOAD,
     channels: BOTH,
     dedupKey: `welcome:${userId}`,
+    ...overrides,
+  };
+}
+
+// A code to the address it confirms, as sendVerificationCode() sends it.
+function codeOf(userId, email, overrides = {}) {
+  return {
+    to: { userId, email },
+    type: VERIFY,
+    payload: CODE_PAYLOAD,
+    channels: [EMAIL],
     ...overrides,
   };
 }
@@ -277,6 +302,62 @@ describe('notify: the rows it writes', { skip: SKIP }, () => {
   });
 });
 
+describe('notify: an address of its own', { skip: SKIP }, () => {
+  test('writes the email row of user.verify_email to the address it is given, normalized, for a user with no confirmed address or none at all, and wakes the workers', async () => {
+    const users = await Promise.all([insertUser({ isConfirmed: false }), insertUser({ email: null, isConfirmed: false })]);
+    const written = await mapSeries(users, (userId) => notifyIn(app, codeOf(userId, TYPED_ADDRESS)));
+    const rows = await mapSeries(users, (userId) => readRows(userId));
+
+    assert.deepEqual(written.map((list) => readChannels(list)), [[EMAIL], [EMAIL]]);
+    assert.deepEqual(rows.map((list) => list.map((row) => pick(row, ['type', 'channel', 'status', 'payload']))), users.map(() => [{
+      type: VERIFY,
+      channel: EMAIL,
+      status: OUTBOX_STATUS.PENDING,
+      payload: { ...CODE_PAYLOAD, secret: { code: CODE, recipient: ADDRESS } },
+    }]));
+    assert.deepEqual(await takeWakes(), [NOTIFICATIONS_TABLE, NOTIFICATIONS_TABLE]);
+  });
+
+  test('keeps the address in the secret of the email row, beside the secret of the caller, and no secret in the web row it writes sent', async () => {
+    const userId = await insertUser();
+
+    await notifyIn(app, {
+      to: { userId, email: TYPED_ADDRESS },
+      type: EMAIL_CHANGED,
+      payload: EMAIL_CHANGED_PAYLOAD,
+      channels: BOTH,
+    });
+
+    const [email, web] = await readRows(userId);
+    const stored = omit(EMAIL_CHANGED_PAYLOAD, ['secret']);
+
+    assert.deepEqual([web.status, web.payload], [OUTBOX_STATUS.SENT, stored]);
+    assert.deepEqual([email.status, email.payload], [OUTBOX_STATUS.PENDING, { ...stored, secret: { token: SECRET, recipient: ADDRESS } }]);
+  });
+
+  test('takes "email: null" for the confirmed contact, as a "to" without it, also for a type that takes no address of its own', async () => {
+    const [confirmed, unconfirmed, welcomed] = await Promise.all([insertUser(), insertUser({ isConfirmed: false }), insertUser()]);
+    const codes = await mapSeries([confirmed, unconfirmed], (userId) => notifyIn(app, codeOf(userId, null)));
+    const welcome = await notifyIn(app, welcomeOf(welcomed, { to: { userId: welcomed, email: null } }));
+    const [code] = await readRows(confirmed);
+    const [welcomeEmail] = await readRows(welcomed);
+
+    assert.deepEqual(codes.map((list) => readChannels(list)), [[EMAIL], []]);
+    assert.deepEqual(code.payload, CODE_PAYLOAD);
+    assert.deepEqual(await readRows(unconfirmed), []);
+    assert.deepEqual(readChannels(welcome), BOTH);
+    assert.deepEqual(welcomeEmail.payload, WELCOME_PAYLOAD);
+  });
+
+  test('writes no row for an address of its own without the settings of SMTP, and wakes nobody', async () => {
+    const userId = await insertUser();
+
+    assert.deepEqual(await notifyIn(offline, codeOf(userId, TYPED_ADDRESS)), []);
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+});
+
 describe('notify: refusals', { skip: SKIP }, () => {
   test('refuses an unknown type, a channel unknown or repeated, and a wrong recipient, payload or dedupKey with a TypeError, and writes nothing', async () => {
     const userId = await insertUser();
@@ -295,6 +376,27 @@ describe('notify: refusals', { skip: SKIP }, () => {
       [welcomeOf(userId, { dedupKey: '' }), /requires dedupKey/],
       [welcomeOf(userId, { dedupKey: 42 }), /requires dedupKey/],
       [welcomeOf(userId, { dedupKey: 'k'.repeat(OUTBOX_DEDUP_KEY_MAX_LENGTH - `:${EMAIL}`.length + 1) }), /requires dedupKey/],
+    ];
+
+    await mapSeries(refusals, ([options, message]) => assert.rejects(notifyIn(app, options), (error) => assertTypeError(error, message)));
+
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('refuses with a TypeError an address of its own for a type that is not isAddressable, a key of "to" no listed channel takes, an address that is none, a secret the address cannot join and an address the caller put in the secret itself, and writes nothing', async () => {
+    const userId = await insertUser();
+    const planted = { secret: { recipient: ADDRESS } };
+    const refusals = [
+      [welcomeOf(userId, { payload: { ...WELCOME_PAYLOAD, ...planted } }), /payload\.secret\.recipient is where it keeps one/],
+      [codeOf(userId, ADDRESS, { to: { userId }, payload: { ...CODE_PAYLOAD, secret: { ...CODE_PAYLOAD.secret, recipient: ADDRESS } } }), /payload\.secret\.recipient is where it keeps one/],
+      [welcomeOf(userId, { to: { userId, email: ADDRESS } }), /takes an address of its own only for a type whose template is isAddressable/],
+      [codeOf(userId, ADDRESS, { channels: [WEB] }), /names to\.email, which no listed channel takes/],
+      [codeOf(userId, ADDRESS, { to: { userId, phone: PHONE } }), /names to\.phone, which no listed channel takes/],
+      [codeOf(userId, 'ada.lovelace.mail.test'), /requires to\.email to be an address of the email channel/],
+      [codeOf(userId, ''), /requires to\.email to be an address of the email channel/],
+      [codeOf(userId, 42), /requires to\.email to be an address of the email channel/],
+      [codeOf(userId, ADDRESS, { payload: { secret: CODE } }), /requires payload\.secret to be a plain object or absent/],
     ];
 
     await mapSeries(refusals, ([options, message]) => assert.rejects(notifyIn(app, options), (error) => assertTypeError(error, message)));

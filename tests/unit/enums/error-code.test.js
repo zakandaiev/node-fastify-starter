@@ -13,6 +13,8 @@ const EXPECTED_STATUSES = {
   CONTACT_TAKEN: 409,
   IDENTITY_TAKEN: 409,
   GROUP_PROTECTED: 409,
+  CODE_INVALID: 409,
+  CODE_EXPIRED: 409,
   PAYLOAD_TOO_LARGE_ERROR: 413,
   UNSUPPORTED_MEDIA_TYPE_ERROR: 415,
   VALIDATION_ERROR: 422,
@@ -55,7 +57,7 @@ describe('ERROR_CATALOG', () => {
   test('logs client errors and an overload as warnings, and never alerts on them', () => {
     const quiet = Object.entries(ERROR_CATALOG).filter(([, entry]) => entry.statusCode < 500 || entry.statusCode === 503);
 
-    assert.equal(quiet.length, 15);
+    assert.equal(quiet.length, 17);
     quiet.forEach(([code, entry]) => {
       assert.equal(entry.logLevel, 'warn', code);
       assert.equal(entry.isAlertable, false, code);

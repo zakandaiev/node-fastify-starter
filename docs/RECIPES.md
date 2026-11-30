@@ -185,7 +185,8 @@ A notification is a row of `notifications` per channel: `web` is the inbox, `ema
    default `{ example, web, email }`. `web(payload, locale, { timeZone })` gives `{ title, body, url }` (no `web`, no
    inbox entry); `email(payload, locale, { timeZone })` gives `composeEmail(title, blocks, { locale })`, or `null` to
    cancel the row. Texts for each `LOCALE`, moments through `formatDateTime()`. Rows render at each send and read: a
-   field an older payload lacks gives a neutral text, never a throw.
+   field an older payload lacks gives a neutral text, never a throw. `isAddressable: true` lets it go to an address of
+   its own (`to: { userId, email }`), as a code does; `payload.expiresAt` cancels a row not sent by then.
 3. **The event** calls `notify()` inside its `withTransaction()`; `payload.secret` reaches the send alone:
 
    ```js
@@ -349,7 +350,13 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
   `src/routes/v1/dev/`, `email` and `channelTimeout` of `src/config/notification.js` with the check in
   `assertWorkerConfig()`, `nodemailer`, and the tests `grep -rliE "smtp|NOTIFICATION_CHANNEL\.EMAIL" tests` lists.
-  `channels/failure.js` stays: the drain reads it.
+  `channels/failure.js` stays: the drain reads it. The email confirmation goes first, and a migration drops
+  `users.email_undeliverable_at`, with the template `user.email_undeliverable` and the link `email` of the config.
+- **The email confirmation** is off with the email channel: its routes are `404`. Gone: `src/core/verification/`,
+  `src/config/verification.js`, `src/enums/{contact-type,delivery-state}.js`, the code routes of `src/routes/v1/users/`
+  with `sendEmailCode`, `readEmailCode` and `confirmEmail` of the users service, the templates `user.verify_email` and
+  `user.email_changed`, the job `verification_code.cleanup` with its settings and `assertCodesKept()`, the presets
+  `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration drops `verification_codes`.
 - **The worker** sends the email, runs the tasks (the copy of a provider's picture) and the jobs; the inbox needs none.
   Without it: take `worker` out of `docker-compose.yml` and the stop step of `.github/workflows/ci.yml`; write no row
   only a worker takes (email off, no `claims.picture`), or it stays `pending`; run `npm run job -- --name=<job>` from

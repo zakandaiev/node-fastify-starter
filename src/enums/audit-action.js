@@ -10,4 +10,5 @@ export const AUDIT_ACTION = Object.freeze({
   USER_GROUP_GRANT: 'user.group_grant',
   USER_GROUP_REVOKE: 'user.group_revoke',
   USER_IDENTITY_LINK: 'user.identity_link',
+  USER_CONTACT_CONFIRM: 'user.contact_confirm',
 });

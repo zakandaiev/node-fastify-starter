@@ -123,13 +123,39 @@ live sessions (`isCurrent` marks this one). `DELETE /api/v1/sessions/:id` ends o
 ## Profile and users
 
 - `PATCH /api/v1/users/me` takes `firstName`, `lastName`, `locale` (`en`, `uk`), `timezone` (as
-  `Intl.DateTimeFormat().resolvedOptions().timeZone` gives it) and `avatar` ([Files](#files)), never the email. A name
+  `Intl.DateTimeFormat().resolvedOptions().timeZone` gives it) and `avatar` ([Files](#files)); the email changes only by
+  a code ([Confirming an email](#confirming-an-email)). A name
   is one word of letters, a hyphen or an apostrophe inside, up to 40 characters. `locale` and `timezone` shape the
   notifications (English and UTC without them).
 - `DELETE /api/v1/users/me` deletes the account and ends every session; its `204` clears the cookies.
 - `/api/v1/users` manages people: `users:read` or `users:manage` reads, `users:manage` changes, blocks, unblocks and
   deletes those who hold no scope one lacks, never oneself (`403`). An email set here counts as confirmed. A block ends
   every session and keeps the person out; a deletion is no ban.
+
+## Confirming an email
+
+While the server sends email, a user sets or confirms their email by a code; without it these routes answer `404`.
+
+1. `POST /api/v1/users/me/email/code` with `{ "email": "anna@example.com" }` sends 6 digits there and answers
+   `{ expiresIn, resendIn }` in seconds. The profile does not change yet.
+2. `GET /api/v1/users/me/email/code` gives the live code's `expiresIn`, `resendIn`, `attemptsLeft` and `delivery`:
+   `pending`, `sent` (the mail server took it) or `undeliverable` (refused: ask to check the address). Poll it while the
+   step is open; after a reload it restores the step but the address, which nothing returns: keep the one you sent (in
+   `sessionStorage`, say), as another address counts as a wrong code. `409 CODE_EXPIRED` means there is no code.
+3. `PUT /api/v1/users/me/email` with `{ "email", "code" }` makes the address the user's confirmed email and answers the
+   user. Repeated after a lost answer, it answers the user again.
+
+- Refusals: `409 NO_CHANGES` (already the confirmed, working address); `429` with `Retry-After` (a new code waits a
+  minute after the live one and a user takes 10 a day, which `resendIn` tells ahead; an address takes 20 a day from
+  other users, told by `Retry-After` alone);
+  `409 CODE_INVALID` with `data.attemptsLeft` (`0`: used up); `409 CODE_EXPIRED` (send a new code); `422` on `email`
+  (another account holds it); `409 CONTACT_TAKEN` (an admin address no sign-in identity of the user confirms).
+- A new code ends the one before it; the code is one string of digits, without spaces.
+- A changed email is told in the inbox, and to the old address while it was confirmed and took mail; a provider sign-in
+  with the new address then signs into
+  this account.
+- `emailUndeliverableAt` of the user is set when the mail server refused the email for good, with a notice in the inbox:
+  mail still goes there and a delivery clears it. Show a banner that asks to confirm the address again or to change it.
 
 ## Files
 
@@ -159,8 +185,8 @@ provider's picture fills an empty avatar a moment after a sign-up, a merge or a 
 - `GET /api/v1/notifications` (newest first, filter `isRead`) gives `title`, `body` and `url` (a path or `null`) in the
   language and the time zone of the profile at each read. A badge is `pagination.total` of `?isRead=false&limit=1`.
 - `PUT /api/v1/notifications/:id/read` marks one read, `PUT /api/v1/notifications/read` all.
-- The notice of a new sign-in method links to `/settings/sessions` (`config.notification.links`): build that page to
-  end a stranger's session.
+- The notices of a new sign-in method and of a changed email link to `/settings/sessions` (`config.notification.links`):
+  build that page to end a stranger's session. The notice of an email that bounces links to `/settings/email`.
 - Nothing is pushed: read the count again. An email goes a moment later, to a confirmed address only.
 
 ## Reporting errors

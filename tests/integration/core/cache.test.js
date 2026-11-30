@@ -67,6 +67,7 @@ const USERS_REACH = Object.freeze({
   [TABLE.SESSIONS]: 1,
   [TABLE.NOTIFICATIONS]: 1,
   [TABLE.TASKS]: 1,
+  [TABLE.VERIFICATION_CODES]: 1,
 });
 const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const EVERY_REACH = Object.freeze({ ...USERS_REACH, ...GROUPS_REACH });
@@ -462,7 +463,7 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     return opened;
   }
 
-  test('a bump of users moves the versions of user_identities, user_groups, sessions, notifications and tasks with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
+  test('a bump of users moves the versions of user_identities, user_groups, sessions, notifications, tasks and verification_codes with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
     const { run } = await openStarted();
     const results = [];
     const users = await listBumped(async () => {

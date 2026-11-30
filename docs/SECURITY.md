@@ -26,14 +26,15 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   the database both down give `503`. Block and delete through the API: SQL by hand leaves sessions alive up to 10
   minutes.
 - **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
-  link to its session, the landing page to this site. An email joins an account, and `APP_ADMIN_EMAILS` grants admin,
-  only when a provider confirmed it.
+  link to its session, the landing page to this site. An email joins an account only when a provider confirmed it, and
+  `APP_ADMIN_EMAILS` grants admin then alone. A user confirms their own email by a code mailed there; an address of the
+  admin list also needs a provider that confirms it.
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
   Reads trust the token up to 10 minutes: block a user to cut access at once.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
   or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20;
-  past 30 over, a ban with an alert.
+  past 30 over, a ban with an alert. One-time codes count their attempts and caps in the database.
 - **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
   typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
   `pattern` and `format` need `maxLength`; the response schema filters what leaves; a `5xx` in production hides its
@@ -73,10 +74,20 @@ parent domain and its subdomains; send HSTS with `includeSubDomains` from the pa
 A provider that skips the `code_verifier` check lets a stolen code sign another browser in as the victim. **Do:** add
 only providers that check PKCE, or add a nonce in `src/core/auth/oauth/`.
 
-### Deleting an account needs no recent sign-in
+### Deleting an account or changing its email needs no recent sign-in
 
-`DELETE /api/v1/users/me` needs a live access token only: an XSS or a leaked Bearer token deletes the account. **Do:**
-if needed, compare `sessions.started_at` with a new limit in `src/config/auth.js`.
+`DELETE /api/v1/users/me` and `PUT /api/v1/users/me/email` need a live access token only: an XSS or a leaked Bearer
+token deletes the account, or confirms the attacker's address on it, and a confirmed email lets a provider sign-in with
+it into the account for good. The inbox is told of a change, and the old address too while it was confirmed and took
+mail. **Do:** if needed, compare
+`sessions.started_at` with a new limit in `src/config/auth.js`.
+
+### A code of six digits can be guessed
+
+Each code takes 3 wrong attempts, a user gets 10 codes a day and an address about 20 a day from other users (deleted
+ones too; sends that run at the same moment may each pass the last place), all counted in the database: whoever runs
+many accounts against one address still has dozens of guesses a day, each sent to that mailbox. **Do:** watch the
+alerts of the rate limits and the mail volume to one address.
 
 ### A revoked token still spends its user's quota
 

@@ -1,6 +1,7 @@
 import { lockUsers } from '#core/auth/user.js';
 import { getContext } from '#core/context/index.js';
 import { afterCommit, isInTransaction } from '#core/db/transaction.js';
+import { readRowAddress, SECRET_FIELD, withRowAddress } from '#core/notification/address.js';
 import { findNotificationChannel } from '#core/notification/channels/index.js';
 import { renderNotification } from '#core/notification/render.js';
 import { findNotificationTemplate } from '#core/notification/templates/index.js';
@@ -18,14 +19,13 @@ import {
 } from '#utils/type.js';
 import { inspect } from 'node:util';
 
-const SIGNATURE = 'notify({ to: { userId }, type, payload, channels, dedupKey })';
+const SIGNATURE = 'notify({ to: { userId, email }, type, payload, channels, dedupKey })';
 
-// The field only a send reads. completeRow() of core/outbox erases it at the final status, which a row written sent
-// never passes through.
-const SECRET_FIELD = 'secret';
+const USER_FIELD = 'userId';
 const DEDUP_KEY_SEPARATOR = ':';
 
-function toDedupKey(dedupKey, channelName) {
+// The key of the row of one channel, as a producer that reads its row back finds it.
+export function toChannelDedupKey(dedupKey, channelName) {
   return dedupKey === null
     ? null
     : `${dedupKey}${DEDUP_KEY_SEPARATOR}${channelName}`;
@@ -39,7 +39,46 @@ function isChannelList(channels) {
 
 function isDedupKey(dedupKey, channels) {
   return dedupKey === null
-    || (isNonEmptyString(dedupKey) && channels.every((name) => toDedupKey(dedupKey, name).length <= OUTBOX_DEDUP_KEY_MAX_LENGTH));
+    || (isNonEmptyString(dedupKey) && channels.every((name) => toChannelDedupKey(dedupKey, name).length <= OUTBOX_DEDUP_KEY_MAX_LENGTH));
+}
+
+// null as well as a key left out: the confirmed contact of the user.
+function readAddress(to, channel) {
+  return channel.contact !== undefined && Object.hasOwn(to, channel.contact)
+    ? to[channel.contact] ?? null
+    : null;
+}
+
+// An address of its own lets a message skip the confirmed contact: only a type written for that, such as a code that
+// confirms the address, may take one, and only for a channel listed with it.
+function assertAddresses(to, { type, payload, channels }) {
+  if (readRowAddress(payload) !== null) {
+    throw new TypeError(`${SIGNATURE} takes an address of its own as to.<contact> alone: payload.secret.recipient is where it keeps one`);
+  }
+
+  const records = channels.map((name) => findNotificationChannel(name));
+  const contacts = records.map((channel) => channel.contact).filter((contact) => contact !== undefined);
+  const unknown = Object.keys(to).find((key) => key !== USER_FIELD && !contacts.includes(key));
+
+  if (unknown !== undefined) {
+    throw new TypeError(`${SIGNATURE} names to.${unknown}, which no listed channel takes: an address goes with the channel of its kind`);
+  }
+
+  const addressed = records.filter((channel) => readAddress(to, channel) !== null);
+
+  if (addressed.length && findNotificationTemplate(type).isAddressable !== true) {
+    throw new TypeError(`${SIGNATURE} takes an address of its own only for a type whose template is isAddressable: ${inspect(type)} goes to the confirmed contact of its user`);
+  }
+
+  if (addressed.length && !(payload[SECRET_FIELD] === undefined || isObject(payload[SECRET_FIELD]))) {
+    throw new TypeError(`${SIGNATURE} requires payload.secret to be a plain object or absent beside an address of its own: the address joins it`);
+  }
+
+  addressed.forEach((channel) => {
+    if (channel.readRecipient(null, readAddress(to, channel)) === null) {
+      throw new TypeError(`${SIGNATURE} requires to.${channel.contact} to be an address of the ${channel.name} channel`);
+    }
+  });
 }
 
 // An unknown type fails here, never later: a row of it would wait for ever for a worker that knows it.
@@ -69,12 +108,18 @@ function assertNotification({
   if (!isDedupKey(dedupKey, channels)) {
     throw new TypeError(`${SIGNATURE} requires dedupKey to be null or a non-empty text that fits ${OUTBOX_DEDUP_KEY_MAX_LENGTH} characters with ":<channel>" after it`);
   }
+
+  assertAddresses(to, { type, payload, channels });
 }
 
-function readStoredPayload(channel, payload) {
-  return channel.isImmediate
-    ? omit(payload, [SECRET_FIELD])
-    : payload;
+function readStoredPayload(channel, payload, address = null) {
+  if (channel.isImmediate) {
+    return omit(payload, [SECRET_FIELD]);
+  }
+
+  return address === null
+    ? payload
+    : withRowAddress(payload, address);
 }
 
 // A row written sent is rendered only once its user opens the inbox: a template that gives nothing for it fails now,
@@ -110,12 +155,12 @@ async function lockRecipient(userId) {
   return user;
 }
 
-// The right to a channel is a confirmed contact, read under the lock of the user.
-function isEligible(channel, { template, user, config }) {
-  return isFunction(template[channel.name]) && channel.isEnabled(config) && channel.readRecipient(user) !== null;
+// The right to a channel is a confirmed contact, read under the lock of the user, or the address given for the channel.
+function isEligible({ channel, address }, { template, user, config }) {
+  return isFunction(template[channel.name]) && channel.isEnabled(config) && channel.readRecipient(user, address) !== null;
 }
 
-async function insertRow(channel, {
+async function insertRow({ channel, address }, {
   userId,
   type,
   payload,
@@ -125,12 +170,24 @@ async function insertRow(channel, {
     userId,
     type,
     channel: channel.name,
-    payload: readStoredPayload(channel, payload),
-    dedupKey: toDedupKey(dedupKey, channel.name),
+    payload: readStoredPayload(channel, payload, address),
+    dedupKey: toChannelDedupKey(dedupKey, channel.name),
     isDone: channel.isImmediate,
   });
 
   return { id, channel };
+}
+
+// The address in the form the channel sends to, or null for the confirmed contact.
+function toTarget(to, channel) {
+  const address = readAddress(to, channel);
+
+  return {
+    channel,
+    address: address === null
+      ? null
+      : channel.readRecipient(null, address),
+  };
 }
 
 // The wake waits for the commit: a worker woken before it finds no row, and the row then waits for the next poll.
@@ -166,8 +223,10 @@ export async function notify({
   assertImmediateMessages(template, records, notification);
 
   const user = await lockRecipient(to.userId);
-  const eligible = records.filter((channel) => isEligible(channel, { template, user, config }));
-  const written = (await mapSeries(eligible, (channel) => insertRow(channel, notification))).filter((row) => row.id !== null);
+  const eligible = records
+    .map((channel) => toTarget(to, channel))
+    .filter((target) => isEligible(target, { template, user, config }));
+  const written = (await mapSeries(eligible, (target) => insertRow(target, notification))).filter((row) => row.id !== null);
 
   if (written.some((row) => !row.channel.isImmediate)) {
     await afterCommit(() => wakeWorkers(OUTBOX_QUEUE.NOTIFICATIONS));

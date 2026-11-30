@@ -10,7 +10,18 @@ import { isNonEmptyArray } from '#utils/type.js';
 
 // The language and the time zone too, which a change of the profile compares with the locked row, and the key of the
 // avatar: a change of it removes the file the locked row names.
-export const ACCOUNT_FIELDS = Object.freeze(['id', 'email', 'emailVerifiedAt', 'firstName', 'lastName', 'locale', 'timezone', 'avatarKey', 'status']);
+export const ACCOUNT_FIELDS = Object.freeze([
+  'id',
+  'email',
+  'emailVerifiedAt',
+  'emailUndeliverableAt',
+  'firstName',
+  'lastName',
+  'locale',
+  'timezone',
+  'avatarKey',
+  'status',
+]);
 const ACCOUNT_COLUMNS = ACCOUNT_FIELDS.map((field) => camelToSnakeKey(field)).join(', ');
 
 // In the order of the key: two flows that lock the same users take them one after another and never cross.

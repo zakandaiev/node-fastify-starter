@@ -22,6 +22,11 @@ export function createRateLimitConfig() {
       // POST /log/error: a page sends a few reports a minute, another app or an SSR server with the key of logs sends
       // those of many pages.
       report: Object.freeze({ max: 20, maxWithKey: 100, window: '1m' }),
+
+      // A code sent to a contact and a code typed: the database holds the cooldown, the caps and the attempts, these only a
+      // flood. A user who waits as the answers tell never meets them.
+      contactCode: Object.freeze({ max: 3, window: '1m' }),
+      contactCheck: Object.freeze({ max: 5, window: '1m' }),
     }),
 
     // The counters a process keeps while Redis is down.

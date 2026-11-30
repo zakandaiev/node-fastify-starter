@@ -78,6 +78,8 @@ const BYTES_SIGNATURE = 'convertStringToBytes(value)';
 
 // NFC takes quadratic time on a long run of combining marks, and no address is longer than this.
 const EMAIL_INPUT_MAX_LENGTH = 320;
+const EMAIL_DOMAIN_SEPARATOR = '@';
+const MAILBOX_TAG_SEPARATOR = '+';
 const UNICODE_FORM = 'NFC';
 
 const PHONE_RAW_MAX_LENGTH = 32;
@@ -371,6 +373,30 @@ export function normalizeEmail(value) {
   }
 
   return email.toLowerCase().normalize(UNICODE_FORM);
+}
+
+// The first letter of the local part and the whole domain: enough for its owner to know the address, too little to write to.
+export function maskEmail(value) {
+  const email = normalizeEmail(value);
+  const domainIndex = email.lastIndexOf(EMAIL_DOMAIN_SEPARATOR);
+
+  if (domainIndex <= 0) {
+    return mask(email, { start: 0, end: 0 });
+  }
+
+  return `${mask(email.slice(0, domainIndex), { start: 1, end: 0 })}${email.slice(domainIndex)}`;
+}
+
+// The mailbox an address reaches, for counting what it is sent: most providers drop the tag after "+" in the local part, so
+// "anna+news@" gets the mail of "anna@". A local part that begins with "+" has no tag.
+export function toMailbox(value) {
+  const email = normalizeEmail(value);
+  const tagIndex = email.indexOf(MAILBOX_TAG_SEPARATOR);
+  const domainIndex = email.lastIndexOf(EMAIL_DOMAIN_SEPARATOR);
+
+  return tagIndex > 0 && tagIndex < domainIndex
+    ? `${email.slice(0, tagIndex)}${email.slice(domainIndex)}`
+    : email;
 }
 
 export function normalizePhone(value) {

@@ -4,6 +4,7 @@ import {
   composeEmail,
   EMAIL_BLOCK,
   renderEmailButton,
+  renderEmailCode,
   renderEmailFacts,
   renderEmailParagraph,
   toSiteUrl,
@@ -22,6 +23,8 @@ const HOST = 'app.test';
 
 const UNSAFE_TEXT = '<b>Acme & "Co"</b> isn\'t <script>';
 const ESCAPED_TEXT = '&lt;b&gt;Acme &amp; &quot;Co&quot;&lt;/b&gt; isn&#39;t &lt;script&gt;';
+
+const CODE = '048213';
 
 const FOOTERS = Object.freeze({
   [LOCALE.EN]: `This is an automatic email from ${HOST}, there is no need to reply to it.`,
@@ -79,6 +82,25 @@ describe('renderEmailButton()', () => {
     // eslint-disable-next-line no-script-url -- the address of a script is what a button must refuse.
     ['/settings', 'javascript:alert(1)', 'mailto:anna@example.com', 'https://user:secret@app.test/', '', null].forEach((url) => {
       assert.throws(() => renderEmailButton('Open', url), TypeError, String(url));
+    });
+  });
+});
+
+describe('renderEmailCode()', () => {
+  test('writes the code as one paragraph that holds it alone and unbroken, so that it is copied as it is typed', () => {
+    assert.match(renderEmailCode(CODE), new RegExp(`^<p style="[^"]+">${CODE}</p>$`));
+  });
+
+  test('escapes the code', () => {
+    const html = renderEmailCode(UNSAFE_TEXT);
+
+    assert.equal(html.includes(`>${ESCAPED_TEXT}</p>`), true);
+    assert.equal(html.includes('<script>'), false);
+  });
+
+  test('refuses a code that is no text or an empty one: a number would lose its leading zero', () => {
+    [Number(CODE), '', null, undefined, [CODE], { code: CODE }].forEach((code) => {
+      assert.throws(() => renderEmailCode(code), TypeError, String(code));
     });
   });
 });
@@ -235,6 +257,33 @@ describe('composeEmail()', () => {
       assert.equal(email.html.includes(`href="${escapeHtml(url)}"`), true);
       assert.equal(email.html.includes('>Google</td>'), true);
       assert.equal(email.html.includes('Time'), false);
+    });
+  });
+
+  test('writes a block of a code as a paragraph of its own in the plain text and as the element of renderEmailCode() in the HTML', () => {
+    run(() => {
+      const email = composeEmail('Confirm your email', [
+        { type: EMAIL_BLOCK.PARAGRAPH, text: 'Type this code:' },
+        { type: EMAIL_BLOCK.CODE, code: CODE },
+        { type: EMAIL_BLOCK.PARAGRAPH, text: 'It expires soon.' },
+      ], { locale: LOCALE.EN });
+
+      assert.equal(email.text, [
+        'Confirm your email',
+        'Type this code:',
+        CODE,
+        'It expires soon.',
+        `-- \n${FOOTERS[LOCALE.EN]}`,
+      ].join('\n\n'));
+      assert.equal(email.html.includes(`${renderEmailParagraph('Type this code:')}${renderEmailCode(CODE)}${renderEmailParagraph('It expires soon.')}`), true);
+    });
+  });
+
+  test('refuses a block of a code without a code it can write', () => {
+    run(() => {
+      [{ type: EMAIL_BLOCK.CODE }, { type: EMAIL_BLOCK.CODE, code: Number(CODE) }, { type: EMAIL_BLOCK.CODE, code: '' }].forEach((block) => {
+        assert.throws(() => composeEmail('Title', [block], { locale: LOCALE.EN }), TypeError, JSON.stringify(block));
+      });
     });
   });
 

@@ -5,10 +5,12 @@ import {
   TIME_ZONE_MAX_LENGTH,
   addToDate,
   assertDurations,
+  convertMicrosecondsToMs,
   convertMsToMicroseconds,
   convertMsToString,
   convertMsToWholeSeconds,
   convertStringToMicroseconds,
+  convertStringToMinutes,
   convertStringToMs,
   convertStringToSeconds,
   convertStringToWholeSeconds,
@@ -990,11 +992,54 @@ describe('convertMsToWholeSeconds', () => {
     });
   });
 
+  test('takes a lower bound of its own: 0 for a countdown that may be over', () => {
+    [[30000, 30], [1001, 2], [1, 1], [0, 0], [-0, 0], [-5000, 0]].forEach(([milliseconds, seconds]) => {
+      assert.equal(Object.is(convertMsToWholeSeconds(milliseconds, { min: 0 }), seconds), true, String(milliseconds));
+    });
+    assert.equal(convertMsToWholeSeconds(1000, { min: 5 }), 5);
+  });
+
+  test('throws on what is no finite number, and on a lower bound that is no whole number not below zero', () => {
+    const message = 'convertMsToWholeSeconds(milliseconds, { min }) requires a finite number of milliseconds and min a whole number not below zero';
+
+    [Number.NaN, Infinity, -Infinity, '1000', null, undefined].forEach((value) => {
+      assert.throws(() => convertMsToWholeSeconds(value), { name: 'TypeError', message }, String(value));
+    });
+    [-1, 0.5, '0', null, Number.NaN].forEach((min) => {
+      assert.throws(() => convertMsToWholeSeconds(1000, { min }), { name: 'TypeError', message }, String(min));
+    });
+  });
+});
+
+describe('convertMicrosecondsToMs', () => {
+  test('gives the milliseconds of a number of microseconds, a part of one kept', () => {
+    [[0, 0], [1000, 1], [1500, 1.5], [1, 0.001], [-2500, -2.5], [86400000000, 86400000]].forEach(([microseconds, milliseconds]) => {
+      assert.equal(convertMicrosecondsToMs(microseconds), milliseconds, String(microseconds));
+    });
+  });
+
   test('throws on what is no finite number', () => {
     [Number.NaN, Infinity, -Infinity, '1000', null, undefined].forEach((value) => {
-      assert.throws(() => convertMsToWholeSeconds(value), {
+      assert.throws(() => convertMicrosecondsToMs(value), {
         name: 'TypeError',
-        message: 'convertMsToWholeSeconds(milliseconds) requires a finite number of milliseconds',
+        message: 'convertMicrosecondsToMs(microseconds) requires a finite number of microseconds',
+      }, String(value));
+    });
+  });
+});
+
+describe('convertStringToMinutes', () => {
+  test('converts a number with a unit s, m, h, d or w, a part of a minute kept', () => {
+    [['10m', 10], ['1h', 60], ['90s', 1.5], ['1d', 1440], ['1w', 10080], ['0s', 0], ['-2m', -2]].forEach(([value, minutes]) => {
+      assert.equal(convertStringToMinutes(value), minutes, value);
+    });
+  });
+
+  test('throws on what is no duration, naming itself', () => {
+    ['10', '10 minutes', '', 600, null, undefined].forEach((value) => {
+      assert.throws(() => convertStringToMinutes(value), {
+        name: 'TypeError',
+        message: `convertStringToMinutes(value) requires a number with a unit s, m, h, d or w, such as "10m" or "1.5h": received ${inspect(value)}`,
       }, String(value));
     });
   });

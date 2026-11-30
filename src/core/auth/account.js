@@ -307,6 +307,16 @@ async function hasConfirmingIdentity(userId, emails) {
   return (await readRow(LISTED_IDENTITY_SQL, { userId, emails })) !== null;
 }
 
+// An address of the admin list stays off a row until a provider identity of that row confirms it: the grant of the admin
+// group waits for that identity, and a row that held the address without it would keep the admin out of a merge.
+export async function isListedEmailUnconfirmed({ userId, email } = {}) {
+  if (!isUuid(userId) || !(email === null || isNonEmptyString(email))) {
+    throw new TypeError('isListedEmailUnconfirmed({ userId, email }) requires the id of a user and an email or null');
+  }
+
+  return isListedEmail(email) && !(await hasConfirmingIdentity(userId, [email]));
+}
+
 // A provider vouches for the address, not a manager: one may set an address before it is listed, and the list would then
 // hand full access to their own account. Dev mode trusts its caller with the address.
 async function isListedAdmin(user, { isTrusted }) {
@@ -376,7 +386,7 @@ async function mergeByEmail(owner, flow) {
   }
 
   // The merge would give the row the identity that the grant of the admin group waits for.
-  if (isListedEmail(owner.email) && !(await hasConfirmingIdentity(owner.id, [owner.email]))) {
+  if (await isListedEmailUnconfirmed({ userId: owner.id, email: owner.email })) {
     throw new AppError(ERROR_CODE.CONTACT_TAKEN);
   }
 

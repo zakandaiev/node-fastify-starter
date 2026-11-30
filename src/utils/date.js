@@ -178,6 +178,7 @@ const WHOLE_SECONDS_MIN = 1;
 const MICROSECONDS_IN_MS = 1000;
 
 const SECONDS_SIGNATURE = 'convertStringToSeconds(value)';
+const MINUTES_SIGNATURE = 'convertStringToMinutes(value)';
 const WHOLE_SECONDS_SIGNATURE = 'convertStringToWholeSeconds(value)';
 const MS_SIGNATURE = 'convertStringToMs(value)';
 const MICROSECONDS_SIGNATURE = 'convertStringToMicroseconds(value)';
@@ -215,13 +216,18 @@ export function convertStringToSeconds(value) {
   return toDurationMs(value, SECONDS_SIGNATURE) / MS_IN_SECOND;
 }
 
-// For a server that counts a wait in whole seconds and takes 0 for no wait at all, such as Retry-After.
-export function convertMsToWholeSeconds(milliseconds) {
-  if (!isNumber(milliseconds)) {
-    throw new TypeError('convertMsToWholeSeconds(milliseconds) requires a finite number of milliseconds');
+export function convertStringToMinutes(value) {
+  return toDurationMs(value, MINUTES_SIGNATURE) / MS_IN_MINUTE;
+}
+
+// For a server that counts a wait in whole seconds and takes 0 for no wait at all, such as Retry-After: at least one by
+// default. A countdown that may end now takes min 0.
+export function convertMsToWholeSeconds(milliseconds, { min = WHOLE_SECONDS_MIN } = {}) {
+  if (!isNumber(milliseconds) || !isNonNegativeInteger(min)) {
+    throw new TypeError('convertMsToWholeSeconds(milliseconds, { min }) requires a finite number of milliseconds and min a whole number not below zero');
   }
 
-  return Math.max(WHOLE_SECONDS_MIN, Math.ceil(milliseconds / MS_IN_SECOND));
+  return Math.max(min, Math.ceil(milliseconds / MS_IN_SECOND));
 }
 
 export function convertStringToWholeSeconds(value) {
@@ -239,6 +245,15 @@ export function convertMsToMicroseconds(milliseconds) {
 
 export function convertStringToMicroseconds(value) {
   return convertMsToMicroseconds(toDurationMs(value, MICROSECONDS_SIGNATURE));
+}
+
+// For a span the database counts in microseconds, such as TIMESTAMPDIFF(MICROSECOND, …).
+export function convertMicrosecondsToMs(microseconds) {
+  if (!isNumber(microseconds)) {
+    throw new TypeError('convertMicrosecondsToMs(microseconds) requires a finite number of microseconds');
+  }
+
+  return microseconds / MICROSECONDS_IN_MS;
 }
 
 export function convertMsToString(milliseconds) {

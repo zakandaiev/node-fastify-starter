@@ -2,8 +2,8 @@
 
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
 with no build step. People sign in through OIDC providers such as Google and Telegram, without passwords. Included:
-cookie sessions, groups and scopes, users, files and images, email and inbox notifications, a worker with scheduled
-jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
+cookie sessions, groups and scopes, users, files and images, email and inbox notifications, emails confirmed by a
+one-time code, a worker with scheduled jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 

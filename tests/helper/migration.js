@@ -50,6 +50,8 @@ export const REPOSITORY_MIGRATIONS = Object.freeze([
   '0012_tasks',
   '0013_job_runs',
   '0014_users_avatar_key_index',
+  '0015_verification_codes',
+  '0016_users_email_undeliverable',
 ]);
 export const REPOSITORY_SEEDS = Object.freeze(['0001_groups']);
 
@@ -65,6 +67,7 @@ export const REPOSITORY_TABLES = Object.freeze([
   'notifications',
   'tasks',
   'job_runs',
+  'verification_codes',
 ]);
 
 // The words of the migrator that more than one test file compares a message with.

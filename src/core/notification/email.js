@@ -2,7 +2,12 @@ import { getContext } from '#core/context/index.js';
 import { resolveLocale } from '#core/notification/locale.js';
 import { LOCALE } from '#enums/locale.js';
 import { escapeHtml } from '#utils/string.js';
-import { isArray, isString, toString } from '#utils/type.js';
+import {
+  isArray,
+  isNonEmptyString,
+  isString,
+  toString,
+} from '#utils/type.js';
 import { isSafeRedirectPath, isWebUrl } from '#utils/validate.js';
 import { inspect } from 'node:util';
 
@@ -10,10 +15,12 @@ export const EMAIL_BLOCK = Object.freeze({
   PARAGRAPH: 'paragraph',
   FACTS: 'facts',
   BUTTON: 'button',
+  CODE: 'code',
 });
 
 const MAX_WIDTH = 600;
 const FONT = 'Arial,Helvetica,sans-serif';
+const CODE_FONT = '\'Courier New\',Courier,monospace';
 
 const COLOR = Object.freeze({
   PAGE: '#F1F3F6',
@@ -43,6 +50,7 @@ const STYLE = Object.freeze({
   BUTTON: 'margin:8px 0 16px',
   BUTTON_CELL: `border-radius:8px;background:${COLOR.ACCENT}`,
   BUTTON_LINK: `display:inline-block;padding:12px 24px;font:700 15px/20px ${FONT};color:${COLOR.ON_ACCENT};text-decoration:none;border-radius:8px`,
+  CODE: `margin:0 0 16px;font:700 32px/40px ${CODE_FONT};letter-spacing:6px;color:${COLOR.TEXT}`,
 });
 
 const CLASS = Object.freeze({
@@ -119,6 +127,15 @@ export function renderEmailButton(label, url) {
     `<a class="${CLASS.BUTTON_LINK}" href="${escapeHtml(url)}" target="_blank" style="${STYLE.BUTTON_LINK}">${escapeHtml(label)}</a>`,
     '</td></tr></table>',
   ].join('');
+}
+
+// The spacing of the digits is a style, never a space: the code is copied and typed as one string.
+export function renderEmailCode(code) {
+  if (!isNonEmptyString(code)) {
+    throw new TypeError(`renderEmailCode(code) requires the code as a non-empty string: received ${inspect(code)}`);
+  }
+
+  return `<p style="${STYLE.CODE}">${escapeHtml(code)}</p>`;
 }
 
 export function renderEmailFacts(rows) {
@@ -198,6 +215,10 @@ const BLOCK_RENDERERS = Object.freeze({
   [EMAIL_BLOCK.BUTTON]: Object.freeze({
     toHtml: ({ label, url }) => renderEmailButton(label, url),
     toText: ({ label, url }) => `${toString(label)}: ${url}`,
+  }),
+  [EMAIL_BLOCK.CODE]: Object.freeze({
+    toHtml: ({ code }) => renderEmailCode(code),
+    toText: ({ code }) => toString(code),
   }),
 });
 

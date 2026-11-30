@@ -28,6 +28,7 @@ export function createNotificationConfig(env) {
     links: Object.freeze({
       home: '/',
       sessions: '/settings/sessions',
+      email: '/settings/email',
     }),
 
     // Each step of a send waits at most this long: DNS, the connection, the greeting, every reply of the server. Far

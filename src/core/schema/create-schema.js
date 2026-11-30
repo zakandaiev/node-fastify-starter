@@ -12,7 +12,12 @@ import { ERROR_CATALOG } from '#enums/error-code.js';
 import { FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { RESPONSE_STATUS } from '#enums/response-status.js';
-import { errorEnvelope, listEnvelope, successEnvelope } from '#schemas/common/envelope.js';
+import {
+  errorDataEnvelope,
+  errorEnvelope,
+  listEnvelope,
+  successEnvelope,
+} from '#schemas/common/envelope.js';
 import {
   dateTimeUtc,
   isoDate,
@@ -345,48 +350,6 @@ function readListedCodes(codes, statusCodes, signature) {
   return codes;
 }
 
-// The codes of the catalog are what an error answers with: a status none of them has is never sent.
-function buildErrorResponse(statusCode, signature, { description, codes } = {}) {
-  const statusCodes = Object.keys(ERROR_CATALOG).filter((code) => ERROR_CATALOG[code].statusCode === statusCode);
-
-  if (!statusCodes.length) {
-    throw new TypeError(`${signature}: no code of src/enums/error-code.js answers with this status`);
-  }
-
-  const listed = readListedCodes(codes, statusCodes, signature);
-
-  const [code] = listed;
-  const example = {
-    status: RESPONSE_STATUS.ERROR,
-    code,
-    message: ERROR_CATALOG[code].message,
-    ...(statusCode === HTTP_STATUS.UNPROCESSABLE_ENTITY && { validation: VALIDATION_EXAMPLE }),
-  };
-
-  return {
-    ...errorEnvelope,
-    description: description ?? `${STATUS_CODES[statusCode]}: ${listed.join(', ')}`,
-    examples: [example],
-  };
-}
-
-// The refusals a response map lacks, each with every code of its status: what .defaultResponses() adds, and what the
-// docs add to a guarded route.
-export function addErrorResponses(response, statusCodes) {
-  const signature = 'addErrorResponses(response, statusCodes)';
-
-  if (!isObject(response) || !isNonEmptyArray(statusCodes) || !Array.from(statusCodes).every((statusCode) => Number.isInteger(statusCode))) {
-    throw new TypeError(`${signature} requires the response map of a route and a list of HTTP statuses`);
-  }
-
-  const missing = statusCodes.filter((statusCode) => !Object.hasOwn(response, statusCode));
-
-  return {
-    ...response,
-    ...Object.fromEntries(missing.map((statusCode) => [statusCode, buildErrorResponse(statusCode, `${signature} for ${statusCode}`)])),
-  };
-}
-
 function buildData(keys, format, { properties, example }) {
   if (keys === undefined) {
     return { schema: { type: NULL_TYPE }, example: null };
@@ -408,6 +371,62 @@ function buildData(keys, format, { properties, example }) {
     example: format === ARRAY_FORMAT
       ? [itemExample]
       : itemExample,
+  };
+}
+
+// The data of an error, such as the attempts a code has left, is documented here alone: the error handler sends the body
+// as the string it built, which no schema serializes.
+function readErrorData(data, sources) {
+  if (data === undefined) {
+    return { envelope: errorEnvelope };
+  }
+
+  const built = buildData(data, OBJECT_FORMAT, sources);
+
+  return { envelope: errorDataEnvelope(built.schema), example: built.example };
+}
+
+// The codes of the catalog are what an error answers with: a status none of them has is never sent.
+function buildErrorResponse(statusCode, signature, { description, codes, data } = {}, sources = {}) {
+  const statusCodes = Object.keys(ERROR_CATALOG).filter((code) => ERROR_CATALOG[code].statusCode === statusCode);
+
+  if (!statusCodes.length) {
+    throw new TypeError(`${signature}: no code of src/enums/error-code.js answers with this status`);
+  }
+
+  const listed = readListedCodes(codes, statusCodes, signature);
+  const { envelope, example: dataExample } = readErrorData(data, sources);
+
+  const [code] = listed;
+  const example = {
+    status: RESPONSE_STATUS.ERROR,
+    code,
+    message: ERROR_CATALOG[code].message,
+    ...(dataExample !== undefined && { data: dataExample }),
+    ...(statusCode === HTTP_STATUS.UNPROCESSABLE_ENTITY && { validation: VALIDATION_EXAMPLE }),
+  };
+
+  return {
+    ...envelope,
+    description: description ?? `${STATUS_CODES[statusCode]}: ${listed.join(', ')}`,
+    examples: [example],
+  };
+}
+
+// The refusals a response map lacks, each with every code of its status: what .defaultResponses() adds, and what the
+// docs add to a guarded route.
+export function addErrorResponses(response, statusCodes) {
+  const signature = 'addErrorResponses(response, statusCodes)';
+
+  if (!isObject(response) || !isNonEmptyArray(statusCodes) || !Array.from(statusCodes).every((statusCode) => Number.isInteger(statusCode))) {
+    throw new TypeError(`${signature} requires the response map of a route and a list of HTTP statuses`);
+  }
+
+  const missing = statusCodes.filter((statusCode) => !Object.hasOwn(response, statusCode));
+
+  return {
+    ...response,
+    ...Object.fromEntries(missing.map((statusCode) => [statusCode, buildErrorResponse(statusCode, `${signature} for ${statusCode}`)])),
   };
 }
 
@@ -475,11 +494,11 @@ function buildResponse(statusCode, options, sources) {
     return buildSuccessResponse(statusCode, sources, options);
   }
 
-  if (options?.data !== undefined || options?.format !== undefined) {
-    throw new TypeError(`${SIGNATURE}.response(${statusCode}) is an error: its body is the error envelope, without "data"`);
+  if (options?.format !== undefined) {
+    throw new TypeError(`${SIGNATURE}.response(${statusCode}) is an error: its body is the error envelope, with "data" as an object if any`);
   }
 
-  return buildErrorResponse(statusCode, `${SIGNATURE}.response(${statusCode})`, options);
+  return buildErrorResponse(statusCode, `${SIGNATURE}.response(${statusCode})`, options, sources);
 }
 
 function assertMeta(fields) {

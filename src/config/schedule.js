@@ -64,6 +64,15 @@ export function createScheduleConfig() {
         // Longer than the period of every job: the run of a slot that is still current stays, or the slot would run again.
         keepFor: '30d',
       },
+      [JOB.VERIFICATION_CODE_CLEANUP]: {
+        schedule: { dailyAt: '04:00' },
+        timeout: '10m',
+        batchSize: 1000,
+        maxBatches: 100,
+
+        // After the code was sent: not shorter than config.verification.dailyWindow, whose caps count these rows.
+        keepFor: '1d',
+      },
       [JOB.ALERT_CANARY]: {
         // Mondays at 09:00: the slots of "every" count from 1970-01-01, a Thursday.
         schedule: { every: '1w', offset: '105h' },

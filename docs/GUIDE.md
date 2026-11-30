@@ -294,8 +294,8 @@ would write what the client never sent.
 ### 6.9 The tables of the core
 
 `users`, `user_identities` (an account at a provider), `groups`, `group_scopes` (codes of `src/enums/scope.js`),
-`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`. The seed makes the system group
-`admin`, with full access.
+`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`, `verification_codes`. The seed makes
+the system group `admin`, with full access.
 
 ## 7. Schemas: one source of truth
 
@@ -365,7 +365,8 @@ mode a 5xx but 503 carries `meta.stack`.
 - The catalog (`src/enums/error-code.js`): `BAD_REQUEST_ERROR` (a 4xx of Fastify or Node without a code, its status
   kept), 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403 `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404
   `NOT_FOUND_ERROR` (also another user's object and an invalid path parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`,
-  `IDENTITY_TAKEN` and `GROUP_PROTECTED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415 `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422
+  `IDENTITY_TAKEN`, `GROUP_PROTECTED`, `CODE_INVALID` and `CODE_EXPIRED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415
+  `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422
   `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500 `SERVER_ERROR`, 502 `UPSTREAM_ERROR`, 503
   `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that cannot be checked).
 - **401 and 403 mean "signed out" or "blocked" to a frontend**, so only authentication, authorization and the Origin
@@ -440,8 +441,9 @@ record ([RECIPES](RECIPES.md#add-an-oidc-provider)).
   Both routes only redirect: to the target, or with `authError=<code>`.
 - The `id_token` comes over TLS from the token endpoint, so no JWKS: `iss`, `aud`, `azp` and `exp` are checked.
 - **Linking** (`?link=true`) requires the session that started the flow, so a planted cookie cannot link an attacker's
-  account. **Merging** joins an existing account only by an email confirmed both by the provider and here
-  (`CONTACT_TAKEN` otherwise); provider data fills only empty profile fields.
+  account. **Merging** joins an existing account only by an email confirmed both by the provider and here (by a
+  provider, a manager or a [code](#confirming-an-email)), `CONTACT_TAKEN` otherwise; provider data fills only empty
+  profile fields.
 - **The first admin**: an email of `APP_ADMIN_EMAILS` that a provider confirmed gets the group `admin`.
 - A new identity with an empty avatar queues the task `user.provider_picture`, which copies the provider's picture.
 - Names are normalized, not validated (letters of any script, 1 to 40 code points); `toValidPersonName()` keeps the
@@ -507,7 +509,8 @@ send `Origin`. Nothing proves a request comes from your frontend ([SECURITY](SEC
 `@fastify/rate-limit` counts in Redis; **the key is the user, not the address**, since an office or a mobile NAT
 shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
 minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
-`security.rateLimit`: `auth` (10 a minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
+`security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
+minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
 cached public `GET`) and `report` (20, or 100 with the key: `POST /api/v1/log/error`).
 
 - The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP.
@@ -583,6 +586,10 @@ await notify({
   an older payload lacks needs a neutral text. Dev mode previews them at `GET /api/v1/dev/notifications/:type`;
   [RECIPES](RECIPES.md#add-a-notification-type) adds a type.
 - Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
+- A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, kept in `payload.secret`: a
+  code to the address it confirms, a notice to the address a change left. Another type goes to the confirmed email;
+  `secret.recipient` is the key of `notify()` alone.
+- A payload with `expiresAt` is cancelled (`expired`) rather than sent after that moment.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
   handler of `TASK_HANDLERS`.
 
@@ -597,6 +604,27 @@ await notify({
   row back. An email goes twice only when the process died and its lease ended.
 - A recipient's permanent refusal cancels the row; a refusal of the app (credentials, TLS, sender) alerts at once and
   keeps retrying.
+- A permanent refusal of the user's confirmed email sets `users.email_undeliverable_at` and writes `user.email_undeliverable`
+  to the inbox once; mail still goes there, and a delivery or a confirmation by code clears the mark. A refusal of another
+  address marks nothing.
+
+### Confirming an email
+
+While the email channel is on, `src/core/verification` confirms a user's address by a code
+([FRONTEND](FRONTEND.md#confirming-an-email)): `POST` and `GET /api/v1/users/me/email/code`, `PUT /api/v1/users/me/email`.
+
+- A code is 6 digits for 10 minutes; `verification_codes` keeps `sha256("<user id>:<address>:<code>")`, never the
+  code, so it confirms that address for that user only. A new code ends the one before it.
+- The database holds the limits, so a Redis outage lifts none: 3 wrong codes use a code up, a new one waits a minute
+  after the live one, a user gets 10 a day and a mailbox (its `+tag` cut) 20 a day from other users, deleted ones too.
+  The route limits, by user, only stop floods.
+- `confirmVerificationCode()` runs its own transaction: a wrong code is counted by a commit before the `409`.
+- An address another account holds gets its code too, so the answer tells nobody who has signed up; its `PUT` is a
+  `422`. An address of `APP_ADMIN_EMAILS` needs a provider identity of the user that confirms it (`409 CONTACT_TAKEN`).
+- A changed email writes `user.email_changed` to the inbox, and to the old address while it was confirmed and took
+  mail: a confirmed email lets a provider sign-in with that address into the account.
+- `verification_codes` is written by its primary key only (the cleanup locks by another index); `verification_code.cleanup`
+  deletes codes older than a day.
 
 ## 16. Alerts
 
@@ -676,6 +704,7 @@ The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job
 | `task.cleanup` | 03:30 | deletes tasks 30 days after their final status |
 | `storage.cleanup` | 03:40 | removes unreferenced files older than a day ([§14]) |
 | `job_run.cleanup` | 03:50 | deletes `job_runs` older than 30 days |
+| `verification_code.cleanup` | 04:00 | deletes one-time codes sent over a day ago |
 | `alert.canary` | Mondays 09:00 | a silent alert through the whole path ([§16]) |
 
 A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on a busy row
@@ -763,7 +792,7 @@ Outside the core, in any order; the number names a module in a request to build 
 |---|---|---|
 | 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
 | 20 | Realtime: SSE, WebSocket | a bus on Redis pub/sub; the session cookie authorizes, each message rechecks the session; the Origin check on the upgrade |
-| 21 | One-time codes, contact verification | 6 digits, 10 minutes, 3 attempts counted in the database, hashed, atomic use |
+| 21 | One-time codes, contact verification | built: [§15](#confirming-an-email) |
 | 22 | SMS and Telegram channels, failover | a provider contract (`send`, `parseWebhook`); an SMS fits one segment (70 UCS-2 characters) |
 | 23 | reCAPTCHA | a `preHandler` guard; a low score only alerts (real people get 0.3 without billing) |
 | 24 | `Idempotency-Key` | a `POST` result kept in Redis; a parallel repeat is `409` |
@@ -924,7 +953,10 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A lost answer to a `COMMIT` bumps no version: entries may be stale until their TTL.
 - OIDC has no nonce, so a provider must require PKCE. Basic client credentials are form-encoded (RFC 6749 §2.3.1):
   test a secret with `+`, `/`, `=` or `:` against the real endpoint.
-- A permanently refused email address is not marked undeliverable (module 21).
+- The email of a code a newer one ended may still arrive, and typing it counts as a wrong code; the worker claims rows
+  without priority, so a backlog over 10 minutes cancels codes rather than sending them late.
+- The daily cap of an address cuts a `+tag` only: dot variants of a Gmail address count as other mailboxes. Sends to
+  one mailbox that run at the same moment each see the count before the others, so the cap may pass by their number.
 - `isEmail()` is minimal: an unquoted local part may hold `,;:<>()`; a domain takes only letters, marks, digits, `-`
   and `_`. Delivery is the real check.
 

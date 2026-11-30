@@ -26,6 +26,7 @@ const SCHEDULE = Object.freeze({
       schedule: { dailyAt: '03:40' }, timeout: '20m', batchSize: 500, maxBatches: 200, minAge: '1d',
     },
     [JOB.JOB_RUN_CLEANUP]: { schedule: { dailyAt: '03:50' }, ...ROW_CLEANUP, keepFor: '30d' },
+    [JOB.VERIFICATION_CODE_CLEANUP]: { schedule: { dailyAt: '04:00' }, ...ROW_CLEANUP, keepFor: '1d' },
     [JOB.ALERT_CANARY]: { schedule: { every: '1w', offset: '105h' }, timeout: '5m' },
   },
 });
@@ -81,6 +82,12 @@ describe('config.schedule', () => {
 
     assert.ok(minAgeMs > convertStringToMs(worker.lease));
     assert.ok(minAgeMs > convertStringToMs(app.requestTimeout) + convertStringToMs(db.transactionTimeout));
+  });
+
+  test('keeps a code at least as long as the window of the daily caps of verification: they count the codes of that window, whatever became of them', () => {
+    const { schedule, verification } = buildConfig();
+
+    assert.ok(convertStringToMs(schedule.jobs[JOB.VERIFICATION_CODE_CLEANUP].keepFor) >= convertStringToMs(verification.dailyWindow));
   });
 
   test('looks for stuck rows more often than a row waits to be taken for stuck', () => {

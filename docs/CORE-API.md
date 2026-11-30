@@ -84,6 +84,7 @@
 ## #core/auth/account.js
 
 - `async isAdminCandidate(user)`
+- `async isListedEmailUnconfirmed({ userId, email } = {})`
 - `async linkProvider({ userId, providerId, profile, request } = {})`
 - `async signInWithEmail({ email, client, request } = {})`
 - `async signInWithProvider({ providerId, profile, client, request } = {})`
@@ -462,6 +463,12 @@
 - `createLogger({ level, isPretty = false, stream } = {})`
 - `serializeError(error)`
 
+## #core/notification/address.js
+
+- `SECRET_FIELD`
+- `readRowAddress(payload)`
+- `withRowAddress(payload, address)`
+
 ## #core/notification/channels/email.js
 
 - `EMAIL_FAILURE_REASON`
@@ -494,6 +501,7 @@
 - `EMAIL_BLOCK`
 - `composeEmail(title, blocks, { locale } = {})`
 - `renderEmailButton(label, url)`
+- `renderEmailCode(code)`
 - `renderEmailFacts(rows)`
 - `renderEmailParagraph(text)`
 - `toSiteUrl(path)`
@@ -503,10 +511,12 @@
 ## #core/notification/index.js
 
 - `async notify({ to, type, payload = {}, channels, dedupKey = null } = {})`
+- `toChannelDedupKey(dedupKey, channelName)`
 
 ## #core/notification/locale.js
 
 - `formatDateTime(value, { locale, timeZone } = {})`
+- `formatMinutes(minutes, { locale } = {})`
 - `resolveLocale(...candidates)`
 - `resolveTimeZone(value)`
 
@@ -519,7 +529,19 @@
 - `NOTIFICATION_TEMPLATES`
 - `findNotificationTemplate(type)`
 
+## #core/notification/templates/user-email-changed.js
+
+- `default`
+
+## #core/notification/templates/user-email-undeliverable.js
+
+- `default`
+
 ## #core/notification/templates/user-identity-linked.js
+
+- `default`
+
+## #core/notification/templates/user-verify-email.js
 
 - `default`
 
@@ -712,6 +734,14 @@
 - `assertUploadConfig(uploadConfig)`
 - `readFileOptions(files, uploadConfig)`
 
+## #core/verification/index.js
+
+- `assertVerificationConfig(config)`
+- `async confirmVerificationCode({ userId, contactType, address, code, onConfirmed } = {})`
+- `async deleteOldVerificationCodes({ keepFor, limit } = {})`
+- `async readVerificationCode({ userId, contactType } = {})`
+- `async sendVerificationCode({ userId, contactType, address } = {})`
+
 ## #core/worker/index.js
 
 - `assertWorkerConfig(config)`
@@ -757,10 +787,12 @@
 - `TIME_ZONE_MAX_LENGTH`
 - `addToDate(value, duration)`
 - `assertDurations(section, keys, name)`
+- `convertMicrosecondsToMs(microseconds)`
 - `convertMsToMicroseconds(milliseconds)`
 - `convertMsToString(milliseconds)`
-- `convertMsToWholeSeconds(milliseconds)`
+- `convertMsToWholeSeconds(milliseconds, { min = WHOLE_SECONDS_MIN } = {})`
 - `convertStringToMicroseconds(value)`
+- `convertStringToMinutes(value)`
 - `convertStringToMs(value)`
 - `convertStringToSeconds(value)`
 - `convertStringToWholeSeconds(value)`
@@ -902,9 +934,11 @@
 - `escapeRegExp(value)`
 - `formatBytes(bytes, decimals = BYTES_DECIMALS)`
 - `mask(value, options = {})`
+- `maskEmail(value)`
 - `normalizeEmail(value)`
 - `normalizePhone(value)`
 - `stripHtml(value)`
+- `toMailbox(value)`
 - `truncate(value, maxLength, suffix = TRUNCATE_SUFFIX)`
 
 ## #utils/type.js

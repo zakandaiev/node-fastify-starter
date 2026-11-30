@@ -14,6 +14,8 @@ export const ERROR_CODE = Object.freeze({
   CONTACT_TAKEN: 'CONTACT_TAKEN',
   IDENTITY_TAKEN: 'IDENTITY_TAKEN',
   GROUP_PROTECTED: 'GROUP_PROTECTED',
+  CODE_INVALID: 'CODE_INVALID',
+  CODE_EXPIRED: 'CODE_EXPIRED',
   PAYLOAD_TOO_LARGE_ERROR: 'PAYLOAD_TOO_LARGE_ERROR',
   UNSUPPORTED_MEDIA_TYPE_ERROR: 'UNSUPPORTED_MEDIA_TYPE_ERROR',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
@@ -53,6 +55,9 @@ export const ERROR_CATALOG = Object.freeze({
   [ERROR_CODE.CONTACT_TAKEN]: defineClientError(HTTP_STATUS.CONFLICT, 'Contact belongs to another account'),
   [ERROR_CODE.IDENTITY_TAKEN]: defineClientError(HTTP_STATUS.CONFLICT, 'Identity is linked to another account'),
   [ERROR_CODE.GROUP_PROTECTED]: defineClientError(HTTP_STATUS.CONFLICT, 'Group is protected'),
+  // Not 422: .defaultResponses() documents every code of that status on every route.
+  [ERROR_CODE.CODE_INVALID]: defineClientError(HTTP_STATUS.CONFLICT, 'Code is wrong'),
+  [ERROR_CODE.CODE_EXPIRED]: defineClientError(HTTP_STATUS.CONFLICT, 'Code expired or used up'),
   [ERROR_CODE.PAYLOAD_TOO_LARGE_ERROR]: defineClientError(HTTP_STATUS.PAYLOAD_TOO_LARGE, 'Payload too large'),
   [ERROR_CODE.UNSUPPORTED_MEDIA_TYPE_ERROR]: defineClientError(HTTP_STATUS.UNSUPPORTED_MEDIA_TYPE, 'Unsupported media type'),
   [ERROR_CODE.VALIDATION_ERROR]: defineClientError(HTTP_STATUS.UNPROCESSABLE_ENTITY, 'Validation error'),

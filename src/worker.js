@@ -14,6 +14,7 @@ import { createRedisClients } from '#core/redis/index.js';
 import { assertScheduleConfig, startScheduler } from '#core/scheduler/index.js';
 import { createStorage } from '#core/storage/index.js';
 import { assertUploadConfig } from '#core/upload/options.js';
+import { assertVerificationConfig } from '#core/verification/index.js';
 import { assertWorkerConfig, startWorker } from '#core/worker/index.js';
 import { mapSeries, settleAll, withTimeout } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
@@ -34,6 +35,7 @@ assertWorkerConfig(config);
 assertScheduleConfig(config);
 assertAlertConfig(config.alert);
 assertUploadConfig(config.upload);
+assertVerificationConfig(config);
 
 // The services of the app, made by the same factories as its plugins make them: none of them connects yet.
 const db = createDb(config.db);

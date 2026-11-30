@@ -169,9 +169,26 @@ function assertStuckCheck(config) {
   return true;
 }
 
+function assertCodesKept(config) {
+  const settings = config.schedule.jobs[JOB.VERIFICATION_CODE_CLEANUP];
+
+  if (!settings) {
+    return false;
+  }
+
+  const keepForMs = readDurationMs(settings.keepFor);
+  const windowMs = readDurationMs(config.verification.dailyWindow);
+
+  if (keepForMs === null || windowMs === null || keepForMs < windowMs) {
+    throw new TypeError(`${toJobLabel(JOB.VERIFICATION_CODE_CLEANUP)} requires keepFor not to be shorter than config.verification.dailyWindow: the daily caps count the codes it would delete`);
+  }
+
+  return true;
+}
+
 // For the entrypoints as well, before they connect. A job of JOB without settings is off.
 export function assertScheduleConfig(config, { handlers = JOB_HANDLERS } = {}) {
-  const sections = [config?.schedule, config?.schedule?.jobs, config?.worker, config?.app, config?.db];
+  const sections = [config?.schedule, config?.schedule?.jobs, config?.worker, config?.app, config?.db, config?.verification];
 
   if (!sections.every((section) => isObject(section))) {
     throw new TypeError('assertScheduleConfig(config) requires the result of createConfig()');
@@ -193,6 +210,7 @@ export function assertScheduleConfig(config, { handlers = JOB_HANDLERS } = {}) {
   assertRunsKept(schedule.jobs);
   assertFilesKept(config);
   assertStuckCheck(config);
+  assertCodesKept(config);
 
   return true;
 }

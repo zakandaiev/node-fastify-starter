@@ -31,6 +31,7 @@ const HANDLERS = Object.freeze({
   [JOB.TASK_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.STORAGE_CLEANUP]: { run: runNothing, requires: STORAGE_SETTINGS },
   [JOB.JOB_RUN_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
+  [JOB.VERIFICATION_CODE_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.ALERT_CANARY]: { run: runNothing, isEnabled: () => false, offReason: OFF_REASON },
 });
 
@@ -66,7 +67,15 @@ describe('assertScheduleConfig', () => {
   test('requires the result of createConfig() and handlers by the name of the job', () => {
     const config = createTestConfig();
 
-    [undefined, null, {}, { schedule: {} }, { schedule: config.schedule }, { ...config, schedule: { ...config.schedule, jobs: null } }].forEach((value) => {
+    [
+      undefined,
+      null,
+      {},
+      { schedule: {} },
+      { schedule: config.schedule },
+      { ...config, schedule: { ...config.schedule, jobs: null } },
+      omit(config, ['verification']),
+    ].forEach((value) => {
       assert.throws(() => assertScheduleConfig(value, { handlers: HANDLERS }), /^TypeError: assertScheduleConfig\(config\) requires the result of createConfig\(\)$/);
     });
     [null, [], 'handlers', () => HANDLERS].forEach((handlers) => {
@@ -185,6 +194,26 @@ describe('assertScheduleConfig', () => {
     assertRefused({ jobs: { [JOB.OUTBOX_STUCK_CHECK]: { schedule: { every: '15m' } } }, worker: { stuckAfter: '15m' } }, message);
     assertRefused({ jobs: { [JOB.OUTBOX_STUCK_CHECK]: { schedule: { dailyAt: '00:00' } } } }, message);
     assert.equal(assertScheduleConfig(configWith({ jobs: { [JOB.OUTBOX_STUCK_CHECK]: { schedule: { every: '14.999m' } } }, worker: { stuckAfter: '15m' } }), { handlers: HANDLERS }), true);
+  });
+
+  test('keeps the codes of verification_code.cleanup at least as long as config.verification.dailyWindow, whose caps count them', () => {
+    const message = /^config\.schedule\.jobs\["verification_code\.cleanup"\] requires keepFor not to be shorter than config\.verification\.dailyWindow: the daily caps count the codes it would delete$/;
+
+    assertRefused({ jobs: { [JOB.VERIFICATION_CODE_CLEANUP]: { keepFor: '23.99h' } } }, message);
+    assertRefused({ verification: { dailyWindow: '1.001d' } }, message);
+    assertRefused({ jobs: { [JOB.VERIFICATION_CODE_CLEANUP]: { keepFor: '1w' } }, verification: { dailyWindow: '8d' } }, message);
+    assert.equal(assertScheduleConfig(configWith({ verification: { dailyWindow: '24h' } }), { handlers: HANDLERS }), true);
+    assert.equal(assertScheduleConfig(configWith({ jobs: { [JOB.VERIFICATION_CODE_CLEANUP]: { keepFor: '2d' } }, verification: { dailyWindow: '2d' } }), { handlers: HANDLERS }), true);
+    assert.equal(assertScheduleConfig(configWith({ jobs: { [JOB.VERIFICATION_CODE_CLEANUP]: null }, verification: { dailyWindow: '1w' } }), { handlers: HANDLERS }), true);
+  });
+
+  test('refuses a dailyWindow of config.verification nobody can read while the cleanup of the codes is on, and requires its keepFor for that check also when its handler does not', () => {
+    const message = /requires keepFor not to be shorter than config\.verification\.dailyWindow/;
+    const handlers = { ...HANDLERS, [JOB.VERIFICATION_CODE_CLEANUP]: { run: runNothing } };
+
+    assertRefused({ verification: { dailyWindow: '1 day' } }, message);
+    assertRefused({ verification: { dailyWindow: undefined } }, message);
+    assertRefused({ jobs: { [JOB.VERIFICATION_CODE_CLEANUP]: { keepFor: undefined } } }, message, handlers);
   });
 });
 
