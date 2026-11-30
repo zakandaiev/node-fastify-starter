@@ -91,6 +91,20 @@ describe('isEmail', () => {
     assertAll(isEmail, ['john@localhost', 'john@.com', 'john@example.', 'john@example..com', 'john@.'], false);
   });
 
+  test('takes in a domain the letters, digits, marks, hyphens and underscores a host takes, and nothing else', () => {
+    assertAll(isEmail, ['john@mail-relay.example.com', 'john@xn--80aikifvh.xn--j1amh', 'john@mail_relay.example.com'], true);
+    assertAll(isEmail, [
+      'john@app#mail.test',
+      'john@mail%relay.test',
+      'john@[127.0.0.1].test',
+      'john@a^b.test',
+      'john@a/b.test',
+      'john@a:b.test',
+      'john@a!b.test',
+      "john@o'brien.test",
+    ], false);
+  });
+
   test('rejects whitespace and control characters inside the address', () => {
     assertAll(isEmail, [
       'john doe@example.com',

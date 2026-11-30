@@ -16,6 +16,8 @@ const PROCESS_TIMEOUT_MS = 15000;
 const REMOVE_RETRIES = 10;
 const REMOVE_RETRY_DELAY_MS = 100;
 
+const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
+
 const running = new Set();
 
 function formatEnvFile(env) {
@@ -160,4 +162,14 @@ export function waitForOutput({ child, output }, pattern) {
     });
     check();
   });
+}
+
+export function listStopHandlers() {
+  return Object.fromEntries(STOP_SIGNALS.map((signal) => [signal, process.listeners(signal)]));
+}
+
+// What a stop has added since "before" was listed: one function on both signals. A test calls it instead of emitting
+// the signal, since a handler of the test runner on a signal would end the run of the tests.
+export function listAddedStopHandlers(before) {
+  return process.listeners('SIGINT').filter((listener) => !before.SIGINT.includes(listener));
 }

@@ -297,6 +297,23 @@ describe('createMariadbDriver', () => {
     }));
   });
 
+  test('runs a statement it may kill only as a function, with an AbortSignal: one that has aborted is the rejection, with its reason, and nothing is sent', async (t) => {
+    const driver = createDriver(t);
+    const connection = createConnection();
+    const reason = new Error(GIVEN_UP_MESSAGE);
+    const fn = t.mock.fn();
+
+    await assert.rejects(driver.runKillable(connection), { name: 'TypeError', message: 'runKillable(connection, fn) requires a function' });
+    await assert.rejects(driver.runKillable(connection, fn, { signal: 'stop' }), {
+      name: 'TypeError',
+      message: 'runKillable(connection, fn, { signal }) requires signal to be an AbortSignal',
+    });
+    assert.equal(await rejectionOf(driver.runKillable(connection, fn, { signal: AbortSignal.abort(reason) })), reason);
+    assert.equal(fn.mock.callCount(), 0);
+    assert.equal(await driver.runKillable(connection, () => 'what fn gives'), 'what fn gives');
+    assert.deepEqual(connection.calls, []);
+  });
+
   test('opens no connection for a caller whose signal has aborted, and rejects with its reason', async (t) => {
     const getConnection = t.mock.method(PromisePool.prototype, 'getConnection', async () => createConnection());
     const driver = createDriver(t);

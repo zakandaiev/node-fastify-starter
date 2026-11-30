@@ -4,10 +4,17 @@ import { JOB } from '#enums/job.js';
 import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
 import { runJob } from '#root/scripts/job.js';
 import { createAlertReceiver, readTitles } from '#root/tests/helper/alert.js';
+import { waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig, PROCESS_KEY_PREFIX, TEST_ENV } from '#root/tests/helper/config.js';
 import { createTestDb, DATABASE_PREFIX, waitForBlockedSessions } from '#root/tests/helper/db.js';
 import { readScriptKeyPrefix } from '#root/tests/helper/migration.js';
-import { createWorkDir, runNode, startNode } from '#root/tests/helper/process.js';
+import {
+  createWorkDir,
+  listAddedStopHandlers,
+  listStopHandlers,
+  runNode,
+  startNode,
+} from '#root/tests/helper/process.js';
 import { connectAdmin, readRedisEnv, removeKeys } from '#root/tests/helper/redis.js';
 import { getServiceSkip } from '#root/tests/helper/service.js';
 import assert from 'node:assert/strict';
@@ -18,6 +25,7 @@ import {
   test,
 } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const JOB_SCRIPT = 'scripts/job.js';
 
@@ -53,8 +61,6 @@ const STOP_LINE = 'stop\n';
 // leaves the run short of its work.
 const BATCH_ROWS = 1000;
 const LOCKED_MARK = 'FROM tasks FORCE INDEX (idx_tasks_ready)';
-
-const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
 
 if (!testDb.skip) {
   before(() => testDb.run(() => migrateUp()));
@@ -117,10 +123,6 @@ async function countTasks() {
   return total;
 }
 
-function listSignalHandlers() {
-  return Object.fromEntries(STOP_SIGNALS.map((signal) => [signal, process.listeners(signal)]));
-}
-
 // A run of the script in the process of the test, on its keys: they go after the test.
 async function removeProcessKeys(t) {
   const admin = connectAdmin();
@@ -178,10 +180,10 @@ describe('job', { skip: testDb.skip || redisSkip }, () => {
     ]);
   });
 
-  test('takes the first signal of either kind for both: no handler of the run is left on SIGINT or SIGTERM, so a second signal ends the process by its default action', { timeout: 30000 }, async (t) => {
+  test('takes the first signal of either kind for both and the next one within the echo window for its echo: no handler of the run is left on SIGINT or SIGTERM after the window, so a later signal ends the process by its default action', { timeout: 30000 }, async (t) => {
     const keeper = await testDb.openKeeper(t);
     const lines = [];
-    const handlers = listSignalHandlers();
+    const handlers = listStopHandlers();
 
     await removeProcessKeys(t);
     await testDb.readRows(FILL_TASKS_SQL);
@@ -195,17 +197,18 @@ describe('job', { skip: testDb.skip || redisSkip }, () => {
 
     await waitForBlockedSessions(testDb, LOCKED_MARK, 1);
 
-    // Called, not emitted: a handler of the test runner on a signal would end the run of the tests.
-    const added = process.listeners('SIGINT').filter((listener) => !handlers.SIGINT.includes(listener));
+    const added = listAddedStopHandlers(handlers);
 
     added.forEach((listener) => listener('SIGINT'));
+    added.forEach((listener) => listener('SIGTERM'));
 
-    const left = listSignalHandlers();
+    const kept = listStopHandlers();
 
+    await waitFor(() => isDeepStrictEqual(listStopHandlers(), handlers), 'the handlers of the run to go after the echo window');
     await keeper.release();
 
     assert.equal(added.length, 1);
-    assert.deepEqual(left, handlers);
+    assert.deepEqual(kept, { SIGINT: [...handlers.SIGINT, ...added], SIGTERM: [...handlers.SIGTERM, ...added] });
     assert.equal(await running, 0);
     assert.deepEqual(lines, [`✅ ${JOB.TASK_CLEANUP} done: ${OLD_ROWS}`]);
   });

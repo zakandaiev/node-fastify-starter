@@ -29,7 +29,7 @@ import { CHARSET, COLLATION } from '#enums/collation.js';
 import { MIGRATION_STATE } from '#enums/migration-state.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { sortBy } from '#utils/array.js';
-import { mapSeries } from '#utils/async.js';
+import { assertSignal, mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
 import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
 import { UUID_LENGTH, uuidTimestamp, uuidv7 } from '#utils/id.js';
@@ -58,6 +58,10 @@ const NO_WAIT = 0;
 const NO_BATCH = 0;
 const ONE_ROW = 1;
 const FIRST_STATEMENT = 1;
+
+// Every message of a run its signal has stopped says so, whatever else ended it at that moment.
+const STOPPED = 'Stopped by a signal';
+const NOTHING_RUN = ': nothing was run';
 
 const TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -152,6 +156,8 @@ function assertOptions(options, signature) {
   if (!callbacks.every((callback) => callback === undefined || isFunction(callback))) {
     throw new TypeError(`${signature} requires onLockWait, onFileStart and onFileFinish to be functions`);
   }
+
+  assertSignal(options.signal, signature);
 }
 
 function createJob(options, signature) {
@@ -161,12 +167,13 @@ function createJob(options, signature) {
     namesExclude = [],
     isDryRun = false,
     directory = MIGRATION_DIRECTORY,
+    signal,
     onLockWait,
     onFileStart,
     onFileFinish,
   } = options;
   const job = {
-    type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+    type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
   };
 
   assertOptions(job, signature);
@@ -196,6 +203,16 @@ async function isDone(action) {
   } catch {
     return false;
   }
+}
+
+function assertNotStopped(run, details = NOTHING_RUN) {
+  if (run.signal?.aborted) {
+    throw new Error(`${STOPPED}${details}`);
+  }
+}
+
+function assertNotStoppedBefore(run, step) {
+  assertNotStopped(run, ` before ${step.fileName}: neither it nor a file after it was run`);
 }
 
 // GET_LOCK answers 1 for the lock, 0 when the time is up and NULL, not an error, when the wait was cut short
@@ -228,8 +245,8 @@ async function describeLockFailure(job, query, { database, isCut }) {
 }
 
 // "down" does not wait: what there is to roll back is decided by what the other migrator does meanwhile, and
-// a run that has waited would roll back a batch its caller has never seen.
-async function acquireLock(job, query, isWaiting) {
+// a run that has waited would roll back a batch its caller has never seen. The signal cuts the wait by KILL QUERY.
+async function acquireLock(job, { connection, query }, isWaiting) {
   const first = await tryLock(query, NO_WAIT);
 
   if (first.isLocked) {
@@ -242,13 +259,19 @@ async function acquireLock(job, query, isWaiting) {
 
   await job.onLockWait?.();
 
-  const second = await tryLock(query, convertStringToSeconds(job.lockTimeout));
+  const stopped = ` while it waited for the lock of the database "${first.database}"${NOTHING_RUN}`;
 
-  if (!second.isLocked) {
-    throw new Error(await describeLockFailure(job, query, second));
+  assertNotStopped(job, stopped);
+
+  const second = await job.driver.runKillable(connection, () => tryLock(query, convertStringToSeconds(job.lockTimeout)), { signal: job.signal });
+
+  if (second.isLocked) {
+    return second.database;
   }
 
-  return second.database;
+  assertNotStopped(job, stopped);
+
+  throw new Error(await describeLockFailure(job, query, second));
 }
 
 // The lock and the limits of a run stay with the connection when the pool takes it back: one that did not give
@@ -291,6 +314,8 @@ class LockLostError extends Error {
 // runs the text of a file. So a connection that was lost, and the lock with it, fails the next row it is asked
 // to write, and the run stops before the next file.
 function runLocked(job, fn, { isWaiting = true } = {}) {
+  assertNotStopped(job);
+
   return job.driver.withConnection(async (connection) => {
     async function query(sql, binding) {
       try {
@@ -304,9 +329,10 @@ function runLocked(job, fn, { isWaiting = true } = {}) {
       }
     }
 
-    const database = await acquireLock(job, query, isWaiting);
+    const database = await acquireLock(job, { connection, query }, isWaiting);
 
     try {
+      assertNotStopped(job);
       await query(RUN_SESSION_SQL, { seconds: convertStringToWholeSeconds(job.idleTimeout) });
       await assertNoFileRunning(query);
 
@@ -475,6 +501,12 @@ function filterByNames(job, items) {
   return items.filter((item) => (!job.names || job.names.includes(item.name)) && !job.namesExclude.includes(item.name));
 }
 
+function describeStop(run) {
+  return run.signal?.aborted
+    ? `${STOPPED}: `
+    : '';
+}
+
 function describeFailure(step, error) {
   const dbError = findDbError(error);
   const place = dbError?.statementNumber
@@ -534,11 +566,18 @@ function hasOnlyWaited(step, dbError) {
   return dbError?.statementNumber === FIRST_STATEMENT && isLockConflict(dbError) && startsWithDefinition(step.sql);
 }
 
+// The driver rejects with the reason of the signal when it aborted before the text was sent.
+function isNothingSent(run, error) {
+  return Boolean(run.signal?.aborted) && error === run.signal.reason;
+}
+
 // The driver proves a whole rollback, or the file has not begun at all.
-function isNothingApplied(step, error) {
+function isNothingApplied(run, step, error) {
   const dbError = findDbError(error);
 
-  return Boolean(dbError?.isRolledBack) || hasOnlyWaited(step, dbError);
+  return isNothingSent(run, error)
+    || Boolean(dbError?.isRolledBack)
+    || hasOnlyWaited(step, dbError);
 }
 
 async function takeMarkBack(run, step) {
@@ -553,9 +592,9 @@ async function takeMarkBack(run, step) {
 
 // A file that has left nothing behind leaves no mark either: there is nothing for a person to look at.
 async function toFileError(run, step, error) {
-  const failure = describeFailure(step, error);
+  const failure = `${describeStop(run)}${describeFailure(step, error)}`;
 
-  if (!isNothingApplied(step, error)) {
+  if (!isNothingApplied(run, step, error)) {
     return new Error(step.mark ? `${failure}; the ${run.type} is left dirty` : failure, { cause: error });
   }
 
@@ -634,7 +673,7 @@ async function runText(run, script, step) {
   const startedAt = performance.now();
 
   try {
-    await script.run(step.sql);
+    await script.run(step.sql, { signal: run.signal });
   } catch (error) {
     throw await toFileError(run, step, error);
   }
@@ -675,6 +714,8 @@ async function runSteps(run, script, step) {
 // mark, because how much of the file the server has applied cannot be told then. The connection is opened
 // before the mark, so a file that could not even get a connection leaves none.
 async function runFile(run, step) {
+  assertNotStoppedBefore(run, step);
+
   await run.driver.withScript({ database: step.database ?? run.database }, async (script) => {
     const isLocked = await openFileSession(run, script, step);
 
@@ -761,10 +802,10 @@ async function runUp(run) {
 // over and named in "ahead": the database may be ahead of the build. A dry run reads under the lock as well:
 // without it, a file another migrator is running would read as one that failed.
 export async function migrateUp({
-  type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+  type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
   const job = createJob({
-    type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+    type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
   }, 'migrateUp(options)');
 
   return runLocked(job, (run) => runUp(run));
@@ -842,10 +883,10 @@ async function runDown(run) {
 }
 
 export async function migrateDown({
-  type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+  type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
   const job = createJob({
-    type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+    type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
   }, 'migrateDown(options)');
 
   return runLocked(job, (run) => runDown(run), { isWaiting: false });
@@ -866,9 +907,17 @@ async function recreateDatabase(run) {
     sql: ['SET FOREIGN_KEY_CHECKS = 0', `DROP DATABASE ${name}`, create, `USE ${name}`].join(';\n'),
   };
 
+  // Out here: the words about a database that may be gone belong to a drop that was sent.
+  assertNotStoppedBefore(run, step);
+
   try {
     await runFile(run, step);
   } catch (error) {
+    // A drop the signal stopped on its way was not sent either: toFileError() keeps the reason of the signal as the cause.
+    if (isNothingSent(run, error) || isNothingSent(run, error.cause)) {
+      throw error;
+    }
+
     throw new Error(`${error.message}. If the database is gone, put it back: ${create}`, { cause: error });
   }
 }
@@ -881,10 +930,10 @@ function readNothing() {
 // Everything the database holds is gone after this, so it runs in dev mode only. The files are checked before
 // anything is dropped. Seeds are not applied.
 export async function migrateFresh({
-  isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+  isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
   const job = createJob({
-    isDryRun, directory, onLockWait, onFileStart, onFileFinish,
+    isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
   }, 'migrateFresh(options)');
   const { database } = job.driver;
 
@@ -1071,10 +1120,10 @@ async function verifyLocked(run) {
 // compares the live one with it: a table altered by hand shows as a difference. The collations the migrations
 // give are checked on the way. Every up file runs once more for this, in a database of its own.
 export async function verifyMigrations({
-  directory, onLockWait, onFileStart, onFileFinish,
+  directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
   const job = createJob({
-    directory, onLockWait, onFileStart, onFileFinish,
+    directory, signal, onLockWait, onFileStart, onFileFinish,
   }, 'verifyMigrations(options)');
 
   return runLocked(job, (run) => verifyLocked(run));

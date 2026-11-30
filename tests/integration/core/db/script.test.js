@@ -11,6 +11,7 @@ import {
   createGate,
   createTestDb,
   findSessionId,
+  findSleepingSessionId,
   killSession,
 } from '#root/tests/helper/db.js';
 import { listTableNames } from '#root/tests/helper/migration.js';
@@ -194,6 +195,11 @@ const LEAVING_SCRIPT = `
   SET SESSION sql_mode = 'PIPES_AS_CONCAT';
 `;
 const LEFTOVERS_SQL = 'SELECT @@session.foreign_key_checks AS foreignKeyChecks, @left_behind AS variable, @@session.sql_mode AS sqlMode';
+
+// Far longer than a test may run: a script that sleeps through it fails the test on its limit.
+const KILLED_MARK = 'awaits_the_signal';
+const KILLED_SCRIPT = `INSERT INTO entries (id) VALUES (1);\nSELECT SLEEP(60) AS ${KILLED_MARK};\nINSERT INTO entries (id) VALUES (2);\n`;
+const HANG_TIMEOUT_MS = 10000;
 
 const testDb = await createTestDb();
 
@@ -945,5 +951,67 @@ describe('script: connection', { skip: testDb.skip }, () => {
     assert.equal(error.message, `Access denied for user '${account.APP_DATABASE_USER}'@'${ACCOUNT_HOST}' to database '${neighbour}'`);
     assert.deepEqual({ ...error }, { code: 'ER_DBACCESS_DENIED_ERROR', errno: 1044, sqlState: '42000' });
     assert.equal(fn.mock.callCount(), 0);
+  });
+});
+
+describe('script: a signal', { skip: testDb.skip }, () => {
+  beforeEach(() => testDb.reset());
+
+  test('kills on the server the statement the script is at when its signal aborts: the rest of the text is not run, what the script wrote is undone, and the error names the statement', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const controller = new AbortController();
+
+    await createEntries();
+
+    const running = rejectionOf(withScript((script) => script.run(KILLED_SCRIPT, { signal: controller.signal })));
+
+    t.after(() => Promise.allSettled([running]));
+    await findSleepingSessionId(testDb, KILLED_MARK);
+    controller.abort();
+
+    const error = await running;
+
+    assert.ok(error instanceof DbError);
+    assert.equal(error.message, 'Query execution was interrupted');
+    assert.deepEqual({ ...error }, {
+      code: 'ER_QUERY_INTERRUPTED',
+      errno: 1317,
+      sqlState: '70100',
+      statementNumber: 2,
+      isRolledBack: true,
+    });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('sends nothing for a signal that has aborted: the run rejects with its reason, and is not used up', async () => {
+    const reason = new Error('The caller has given up');
+
+    await createEntries();
+
+    const error = await withScript(async (script) => {
+      const refusal = await rejectionOf(script.run('INSERT INTO entries (id) VALUES (1);', { signal: AbortSignal.abort(reason) }));
+
+      await script.run('INSERT INTO entries (id) VALUES (2);', { signal: new AbortController().signal });
+
+      return refusal;
+    });
+
+    assert.equal(error, reason);
+    assert.deepEqual(await readIds(), [2]);
+  });
+
+  test('requires the signal of a script to be an AbortSignal, and does not use up the run for a wrong one', async () => {
+    await createEntries();
+
+    const error = await withScript(async (script) => {
+      const refusal = await rejectionOf(script.run('INSERT INTO entries (id) VALUES (1);', { signal: 'stop' }));
+
+      await script.run('INSERT INTO entries (id) VALUES (2);');
+
+      return refusal;
+    });
+
+    assert.ok(error instanceof TypeError);
+    assert.equal(error.message, 'script.run(text, { signal }) requires signal to be an AbortSignal');
+    assert.deepEqual(await readIds(), [2]);
   });
 });

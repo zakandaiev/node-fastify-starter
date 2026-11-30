@@ -18,6 +18,7 @@ import {
   LOG_LEVEL,
 } from '#root/tests/helper/log.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
+import { convertStringToMs } from '#utils/date.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
@@ -59,23 +60,37 @@ const HALF_BUSY = Object.freeze({
   sampleInterval: '0.1s',
 });
 
-// No share of a window is above 1: only the delay can be.
+// No share of a window is above 1: only the delay can be. Its limit is far above the lateness that a machine loaded
+// several times over gives the ticks of an idle loop.
 const LATE_ONLY = Object.freeze({
-  maxEventLoopDelay: '0.02s',
+  maxEventLoopDelay: '0.3s',
   maxEventLoopUtilization: 1,
   utilizationWindow: '1s',
   sampleInterval: '0.2s',
 });
-const DELAY_LIMIT_MS = 20;
+const DELAY_LIMIT_MS = 300;
+const LATE_SAMPLE_MS = convertStringToMs(LATE_ONLY.sampleInterval);
+
+// A window long beside a stall of a loaded machine, such as the collection of the garbage of a start: no such stall
+// fills half of it, and a start kept busy for the whole of it would.
+const LONG_WINDOW = Object.freeze({
+  maxEventLoopDelay: '1s',
+  maxEventLoopUtilization: 0.5,
+  utilizationWindow: '1s',
+  sampleInterval: '0.1s',
+});
 
 // Holds this short keep the ticks of the delay histogram nearly on time: only the utilization rises.
 const BUSY_HOLD_MS = 5;
 
-// Every tick of the delay histogram comes about this late: its mean, less the 10ms of its resolution, is above the
-// limit in every sample while the loop is held.
-const LATE_HOLD_MS = 40;
+// Every tick of the delay histogram comes at least this late, however loaded the machine: its mean, less the 10ms of
+// its resolution, is above the limit in every sample while the loop is held.
+const LATE_HOLD_MS = 500;
 
-const START_BUSY_MS = 4 * SAMPLE_MS;
+// A sampler that ran through a start held late this long would take whole samples of late ticks.
+const LATE_START_MS = SETTLE_SAMPLES * LATE_SAMPLE_MS;
+
+const START_BUSY_MS = convertStringToMs(LONG_WINDOW.utilizationWindow);
 const CLOSED_BUSY_MS = 5 * SAMPLE_MS;
 
 const NOT_EXEMPT_FLAGS = Object.freeze(['true', 1]);
@@ -119,6 +134,14 @@ function keepBusy(holdMs) {
   }
 
   return stopBusy;
+}
+
+// A plugin that holds the start late, as one that compiles many schemas does.
+async function holdStartLate() {
+  const stopBusy = keepBusy(LATE_HOLD_MS);
+
+  await sleep(LATE_START_MS);
+  await stopBusy();
 }
 
 async function buildApp(t, pressure, { receiver } = {}) {
@@ -175,8 +198,8 @@ function readUtilizationAlerts(receiver) {
 }
 
 // The sampler tells nothing while there is no pressure: a test that waits for it to have sampled waits for its time.
-function waitForSamples(count) {
-  return sleep(count * SAMPLE_MS);
+function waitForSamples(count, sampleMs = SAMPLE_MS) {
+  return sleep(count * sampleMs);
 }
 
 function describeUnavailable(response) {
@@ -294,7 +317,7 @@ describe('under-pressure plugin: a late event loop', () => {
 
 describe('under-pressure plugin: its sampler', () => {
   test('samples nothing before ready: no line while a loop is kept busy before it, and that work is not in the samples after it', async (t) => {
-    const { fastify, sink } = await buildApp(t, HALF_BUSY);
+    const { fastify, sink } = await buildApp(t, LONG_WINDOW);
     const stopBusy = keepBusy(BUSY_HOLD_MS);
 
     t.after(stopBusy);
@@ -310,11 +333,12 @@ describe('under-pressure plugin: its sampler', () => {
     assert.deepEqual(readUtilizationLines(sink), []);
   });
 
-  test('takes the work of ready() for no pressure: the schemas it compiles do not reach the delay of the first samples', async (t) => {
+  test('takes the work of ready() for no pressure: no sample is taken while a plugin it loads keeps the loop late', async (t) => {
     const { fastify, sink } = await buildApp(t, LATE_ONLY);
 
+    fastify.register(holdStartLate);
     await fastify.ready();
-    await waitForSamples(SETTLE_SAMPLES);
+    await waitForSamples(SETTLE_SAMPLES, LATE_SAMPLE_MS);
 
     assert.deepEqual(readPressureLines(sink), []);
   });

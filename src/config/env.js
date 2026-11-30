@@ -2,7 +2,12 @@ import { resolvePath } from '#config/path.js';
 import { isBlankString } from '#utils/type.js';
 import { isEmail, isWebUrl } from '#utils/validate.js';
 import Ajv from 'ajv';
-import { readFileSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import nodePath from 'node:path';
 
 // Module level, not inside initEnv(): tests and scripts that read env without calling it run in UTC too.
@@ -56,6 +61,17 @@ function isOriginList(value) {
   return readEnvList(value).every((item) => isOrigin(item));
 }
 
+// A relative path is read from the working directory, as .env is, and so the database driver reads the file too.
+function isReadableFile(value) {
+  try {
+    accessSync(value, constants.R_OK);
+
+    return statSync(value).isFile();
+  } catch {
+    return false;
+  }
+}
+
 const FORMATS = Object.freeze({
   // docker compose interpolates $ " \ in env files, base64url has none of them
   base64url: /^[A-Za-z0-9_-]+$/,
@@ -68,6 +84,11 @@ const FORMATS = Object.freeze({
   'telegram-bot-token': /^[0-9]+:[A-Za-z0-9_-]+$/,
   // The id of a group, negative, or the @name of a public channel.
   'telegram-chat-id': /^(?:-?[0-9]+|@[A-Za-z][A-Za-z0-9_]{4,31})$/,
+  file: isReadableFile,
+});
+
+const FORMAT_MESSAGES = Object.freeze({
+  file: 'must be the path of a file this process can read',
 });
 
 const TEXT = { type: 'string' };
@@ -112,6 +133,7 @@ export const ENV_SCHEMA = Object.freeze({
     APP_DATABASE_NAME: TEXT,
     APP_DATABASE_USER: TEXT,
     APP_DATABASE_PASSWORD: TEXT,
+    APP_DATABASE_CA: { type: 'string', format: 'file' },
 
     APP_REDIS_HOST: TEXT,
     APP_REDIS_PORT: PORT,
@@ -186,11 +208,16 @@ function formatDependency(error) {
   return `${error.params.missingProperty} is required when ${error.params.property} is set`;
 }
 
+function formatFormat(error) {
+  return `${getVariableName(error)} ${FORMAT_MESSAGES[error.params.format] ?? error.message}`;
+}
+
 const ERROR_FORMATTERS = Object.freeze({
   required: formatRequired,
   enum: formatEnum,
   minLength: formatMinLength,
   dependencies: formatDependency,
+  format: formatFormat,
 });
 
 function formatError(error) {

@@ -13,6 +13,7 @@ import {
   dropStaleAccounts,
   dropStaleDatabases,
   findSessionId,
+  findSleepingSessionId,
   killSession,
   toLikePattern,
   waitAtGate,
@@ -72,6 +73,10 @@ const ADD_NOTE_SQL = 'ALTER TABLE teams ADD COLUMN note INT NULL';
 // long, the limit only ends a wait that was not cut.
 const HELD_SQL = 'SELECT GET_LOCK(:name, :seconds) AS taken';
 const HELD_SECONDS = 10;
+
+// Far longer than the test runs: the statement ends by the kill of the test.
+const SLEEP_MARK = 'sleeps_for_the_test';
+const SLEEPING_SQL = `SELECT SLEEP(60) AS ${SLEEP_MARK}`;
 
 const WHO_SQL = 'SELECT :id AS id, DATABASE() AS name';
 const DEFAULTS_SQL = 'SELECT default_character_set_name AS charset, default_collation_name AS collation FROM information_schema.schemata WHERE schema_name = :name';
@@ -805,6 +810,21 @@ describe('findSessionId, killSession and countSessionsLeft', { skip: testDb.skip
 
     await gate.open();
     await Promise.all(waiting);
+  });
+});
+
+describe('findSleepingSessionId', { skip: testDb.skip }, () => {
+  test('finds the session of another connection that sleeps in a statement with the mark, and KILL QUERY fails that statement', async (t) => {
+    const worker = openWorker(t);
+    const id = await readSessionId(worker);
+    const sleeping = settleBeforeEnd(t, rejectionOf(worker.readRows(SLEEPING_SQL)));
+
+    assert.equal(await findSleepingSessionId(testDb, SLEEP_MARK), id);
+
+    await killSession(testDb, id, { isQueryOnly: true });
+
+    assert.equal((await sleeping).errno, QUERY_INTERRUPTED);
+    assert.equal(await readSessionId(worker), id);
   });
 });
 

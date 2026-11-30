@@ -141,7 +141,14 @@ const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
 const MOVE_EMAIL_SQL = 'UPDATE users SET email = ? WHERE id = ?';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = ?';
+const DELETE_IDENTITY_SQL = 'DELETE FROM user_identities WHERE provider = ? AND provider_user_id = ?';
+const BEGIN_SQL = 'BEGIN';
 const COMMIT_SQL = 'COMMIT';
+
+// An address another sign-in has written and not committed: the fill of the email waits for it.
+const HOLD_EMAIL_SQL = 'INSERT INTO users (email) VALUES (?)';
+// The fill of the email, as the server lists it while it waits.
+const FILL_EMAIL_MARK = 'SET `email` = ';
 
 const IDENTITY_COLUMNS = 'user_id, provider, provider_user_id, email, is_email_verified, profile, last_login_at';
 const IDENTITIES_OF_USER_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE user_id = :userId ORDER BY created_at, id`;
@@ -382,17 +389,17 @@ async function waitForSessionInsert(running) {
   return sessionId;
 }
 
-// The sign-in by the email waits for the row of its owner, which the keeper holds and changes meanwhile.
-async function signInAroundChange(t, keeper, { email, ownerId, change: [sql, values] }) {
-  await keeper.holdRow(TABLE.USERS, ownerId);
+// The sign-in waits for the row of its user, which the keeper holds and changes meanwhile.
+async function signInAroundChange(t, keeper, { userId, signIn, change: [sql, values] }) {
+  await keeper.holdRow(TABLE.USERS, userId);
 
-  const running = signInByEmail(email);
+  const running = signIn();
 
   t.after(() => Promise.allSettled([running]));
 
   const sessionId = await Promise.race([findSessionId(testDb, LOCK_USERS_MARK), running]);
 
-  assert.ok(Number.isInteger(sessionId), 'The sign-in has ended before it waited for the row of the owner');
+  assert.ok(Number.isInteger(sessionId), 'The sign-in has ended before it waited for the row of its user');
   await keeper.query(sql, values);
   await keeper.query(COMMIT_SQL);
 
@@ -616,6 +623,48 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(watch(RACE_MESSAGE), []);
     });
 
+    test('fails and writes nothing when the fill of the email fails for another reason than an address another user holds: its statement is cut while it waits for the address', async (t) => {
+      const keeper = await testDb.openKeeper(t);
+      const email = 'cut.fill@example.com';
+      const profile = profileOf();
+      const { userId } = await signInByProvider(fastify, TELEGRAM, profile);
+      const identitiesBefore = await readIdentitiesOf(userId);
+      const counted = await countRows();
+
+      await keeper.query(BEGIN_SQL);
+      await keeper.query(HOLD_EMAIL_SQL, [email]);
+
+      const running = signInByProvider(fastify, TELEGRAM, {
+        ...profile,
+        email,
+        isEmailVerified: true,
+        firstName: 'Anna',
+      });
+
+      t.after(() => Promise.allSettled([running]));
+
+      const sessionId = await Promise.race([findSessionId(testDb, FILL_EMAIL_MARK), running]);
+
+      assert.ok(Number.isInteger(sessionId), 'The sign-in has ended before it waited for the address');
+      await killSession(testDb, sessionId, { isQueryOnly: true });
+
+      const error = await rejectionOf(running);
+
+      await keeper.release();
+
+      assert.equal(error.errno, QUERY_INTERRUPTED, inspect(error));
+      assert.deepEqual(countAdded(counted, await countRows()), NOTHING_ADDED);
+      assert.deepEqual(await readUser(userId), {
+        id: userId,
+        email: null,
+        email_verified_at: null,
+        first_name: null,
+        last_name: null,
+        status: USER_STATUS.ACTIVE,
+      });
+      assert.deepEqual(await readIdentitiesOf(userId), identitiesBefore);
+    });
+
     test('refuses a blocked user with AUTHORIZATION_ERROR, with no session and the identity as it was', async () => {
       const profile = profileOf();
       const { userId } = await signInByProvider(fastify, GOOGLE, profile);
@@ -632,6 +681,23 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(await readIdentitiesOf(userId), identitiesBefore);
       assert.equal((await readUser(userId)).first_name, null);
       assert.equal((await readSessions(userId)).length, 1);
+    });
+
+    test('refuses with AUTHENTICATION_ERROR an identity removed while the sign-in waited for the row of its user, and makes no account and no session', async (t) => {
+      const keeper = await testDb.openKeeper(t);
+      const userId = await insertUser(testDb);
+      const subject = await insertIdentity(testDb, { userId, provider: GOOGLE });
+      const counted = await countRows();
+
+      await assert.rejects(signInAroundChange(t, keeper, {
+        userId,
+        signIn: () => signInByProvider(fastify, GOOGLE, profileOf({ subject, firstName: 'Anna' })),
+        change: [DELETE_IDENTITY_SQL, [GOOGLE, subject]],
+      }), UNAUTHENTICATED);
+
+      assert.deepEqual(countAdded(counted, await countRows()), addedOf({ identities: -1 }));
+      assert.equal((await readUser(userId)).first_name, null);
+      assert.deepEqual(await readSessions(userId), []);
     });
   });
 
@@ -1027,7 +1093,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       const keeper = await testDb.openKeeper(t);
       const [searched, moved] = ['searched.owner@example.com', 'moved.owner@example.com'];
       const ownerId = await insertUser(testDb, { email: searched, emailVerifiedAt: nowUtc() });
-      const issued = await signInAroundChange(t, keeper, { email: searched, ownerId, change: [MOVE_EMAIL_SQL, [moved, ownerId]] });
+      const issued = await signInAroundChange(t, keeper, { userId: ownerId, signIn: () => signInByEmail(searched), change: [MOVE_EMAIL_SQL, [moved, ownerId]] });
       const counted = await countRows();
       const again = await signInByEmail(moved);
 
@@ -1045,7 +1111,7 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       const keeper = await testDb.openKeeper(t);
       const email = 'deleted.owner@example.com';
       const ownerId = await insertUser(testDb, { email, emailVerifiedAt: nowUtc() });
-      const issued = await signInAroundChange(t, keeper, { email, ownerId, change: [DELETE_USER_SQL, [ownerId]] });
+      const issued = await signInAroundChange(t, keeper, { userId: ownerId, signIn: () => signInByEmail(email), change: [DELETE_USER_SQL, [ownerId]] });
 
       assert.notEqual(issued.userId, ownerId);
       assert.equal(await readUser(ownerId), null);

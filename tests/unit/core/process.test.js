@@ -1,12 +1,21 @@
 import { createContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
-import { handleFatalErrors } from '#core/process/index.js';
+import { handleFatalErrors, handleStopSignals } from '#core/process/index.js';
 import { createAlertReceiver } from '#root/tests/helper/alert.js';
+import { waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { parseLogLines } from '#root/tests/helper/log.js';
-import { runNode } from '#root/tests/helper/process.js';
+import {
+  listAddedStopHandlers,
+  listStopHandlers,
+  runNode,
+  startNode,
+  waitForOutput,
+} from '#root/tests/helper/process.js';
 import { convertStringToMs } from '#utils/date.js';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { platform } from 'node:process';
 import { describe, test } from 'node:test';
 import { inspect } from 'node:util';
 
@@ -42,6 +51,22 @@ const CLOCK_TOLERANCE_MS = 5;
 
 const CALL_REFUSAL = /requires the context of the app and a function that shuts it down/;
 const TIMEOUT_REFUSAL = /requires a duration above zero/;
+
+const STOP_SIGNALS_FIXTURE = 'tests/fixture/stop-signals.js';
+
+// Short, for a test that waits it out, and far longer than the moment between signals the test sends together.
+const ECHO_WINDOW = '0.3s';
+// Still open after the process has told of the first signal and the test has sent the next one and heard the answer.
+const SPACED_ECHO_WINDOW = '2s';
+const LONG_ECHO_WINDOW = '1m';
+
+const STOP_REFUSAL = /requires a function that stops the work/;
+const WINDOW_REFUSAL = /requires a duration above zero, such as "0\.5s"/;
+
+const READY_PATTERN = /^ready$/m;
+const HANDLERS_KEPT_PATTERN = /^handlers 1 1$/m;
+const NO_HANDLERS_LINE = 'handlers 0 0';
+const STOPPED_PREFIX = 'stopped by ';
 
 async function runFailing(t, {
   failure,
@@ -81,6 +106,33 @@ function countListeners() {
 
 async function shutdownNothing() {
   return true;
+}
+
+// The fixture of a stop, up while its input is open, ready once its handlers are in place.
+async function startStopping(t, echoWindow = ECHO_WINDOW) {
+  const node = startNode(STOP_SIGNALS_FIXTURE, { args: [echoWindow] });
+
+  t.after(() => node.stop());
+  await waitForOutput(node, READY_PATTERN);
+
+  return node;
+}
+
+function send(node, commands) {
+  node.child.stdin.write(commands.map((command) => `${command}\n`).join(''));
+}
+
+function readStops(node) {
+  return node.output.stdout.split('\n').filter((line) => line.startsWith(STOPPED_PREFIX));
+}
+
+// Asks the process until it has no handler of the stop left.
+function waitForNoHandlers(node) {
+  return waitFor(() => {
+    send(node, ['count']);
+
+    return node.output.stdout.includes(NO_HANDLERS_LINE);
+  }, 'the handlers of the stop to go');
 }
 
 describe('handleFatalErrors', () => {
@@ -224,5 +276,81 @@ describe('handleFatalErrors', () => {
     });
 
     assert.deepEqual(countListeners(), listenersBefore);
+  });
+});
+
+describe('handleStopSignals', () => {
+  test('stops once at the first SIGINT or SIGTERM, takes those that follow within the echo window for its echo, and leaves the next one after it to end the process', async (t) => {
+    const node = await startStopping(t);
+    const closed = once(node.child, 'close');
+
+    send(node, ['SIGINT', 'SIGTERM', 'SIGINT', 'count']);
+    await waitForOutput(node, HANDLERS_KEPT_PATTERN);
+    await waitForNoHandlers(node);
+    send(node, ['SIGTERM']);
+
+    assert.deepEqual(await closed, platform === 'win32' ? [1, null] : [null, 'SIGTERM']);
+    assert.deepEqual(readStops(node), ['stopped by SIGINT']);
+  });
+
+  test('takes the second SIGINT of one Ctrl+C under npm for its echo, and ends the process at a SIGINT after the window', { skip: platform === 'win32' && 'Windows cannot deliver SIGINT to a process' }, async (t) => {
+    const node = await startStopping(t, SPACED_ECHO_WINDOW);
+    const closed = once(node.child, 'close');
+
+    node.child.kill('SIGINT');
+    await waitForOutput(node, /^stopped by SIGINT$/m);
+
+    // Not before: Linux does not queue a SIGINT that is still pending, so two sent together reach the process as one.
+    node.child.kill('SIGINT');
+    send(node, ['count']);
+    await waitForOutput(node, HANDLERS_KEPT_PATTERN);
+    await waitForNoHandlers(node);
+    node.child.kill('SIGINT');
+
+    assert.deepEqual(await closed, [null, 'SIGINT']);
+    assert.deepEqual(readStops(node), ['stopped by SIGINT']);
+  });
+
+  test('adds one handler to each signal, and the function it returns removes them, also within the echo window', (t) => {
+    const before = listStopHandlers();
+    const stop = t.mock.fn();
+    const remove = handleStopSignals({ stop, echoWindow: LONG_ECHO_WINDOW });
+    const added = listAddedStopHandlers(before);
+
+    added.forEach((listener) => listener('SIGTERM'));
+    added.forEach((listener) => listener('SIGINT'));
+
+    const kept = listStopHandlers();
+
+    assert.equal(remove(), true);
+    assert.equal(added.length, 1);
+    assert.deepEqual(kept, { SIGINT: [...before.SIGINT, ...added], SIGTERM: [...before.SIGTERM, ...added] });
+    assert.deepEqual(stop.mock.calls.map((call) => call.arguments), [['SIGTERM']]);
+    assert.deepEqual(listStopHandlers(), before);
+  });
+
+  test('refuses a stop that is no function and an echo window that is not above zero, and listens to nothing then', (t) => {
+    const before = listStopHandlers();
+    const stop = t.mock.fn();
+
+    [
+      [undefined, STOP_REFUSAL],
+      [{ echoWindow: '1s' }, STOP_REFUSAL],
+      [{ stop: 'stop', echoWindow: '1s' }, STOP_REFUSAL],
+      [{ stop, echoWindow: '0s' }, WINDOW_REFUSAL],
+      [{ stop, echoWindow: '-1s' }, WINDOW_REFUSAL],
+    ].forEach(([options, refusal]) => {
+      assert.throws(
+        () => handleStopSignals(options),
+        (error) => error instanceof TypeError && refusal.test(error.message),
+        inspect(options, { depth: 0 }),
+      );
+    });
+    [{ stop }, { stop, echoWindow: 'soon' }].forEach((options) => {
+      assert.throws(() => handleStopSignals(options), TypeError, inspect(options, { depth: 0 }));
+    });
+
+    assert.deepEqual(listStopHandlers(), before);
+    assert.equal(stop.mock.callCount(), 0);
   });
 });

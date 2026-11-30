@@ -583,7 +583,7 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
 
   // The bump the frozen connection held reaches Redis on the thaw, and the retry the next read starts makes one more.
   test('a bump that failed on a connection that stayed up is made again by the next read, which goes to the database meanwhile', async (t) => {
-    const { run, proxy } = await openProxiedCache(t, HANG_DEADLINES);
+    const { run, proxy, redis } = await openProxiedCache(t, HANG_DEADLINES);
     const key = nextName('pending');
     const table = nextName('pending');
     const { fn } = countCalls();
@@ -600,6 +600,9 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
     assert.equal((await run(() => wrapCache(key, fn, { tables: [table] }))).count, 2);
 
     await waitFor(async () => Number(await readVersion(table)) === before + 2, 'the bump of the retry');
+
+    // Redis has the version before the client has its answer: until then the table is pending, and a read caches nothing.
+    await retryPendingCacheBumps(redis);
 
     assert.equal((await run(() => wrapCache(key, fn, { tables: [table] }))).count, 3);
     assert.equal((await run(() => wrapCache(key, fn, { tables: [table] }))).count, 3);

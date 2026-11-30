@@ -1,0 +1,954 @@
+# Guide
+
+How the core works: its concepts, conventions and defaults, and how to run it in production. The
+[README](../README.md) runs the starter, [RECIPES](RECIPES.md) makes common changes step by step,
+[FRONTEND](FRONTEND.md) is the browser contract, [SECURITY](SECURITY.md) the threat model, [CORE-API](CORE-API.md)
+lists every export of `src/core` and `src/utils`, and [adr/](adr/README.md) holds the reasons.
+
+## 1. Philosophy
+
+1. **Native first**: a package only when Node (`fetch`, `node:crypto`, `node:test`) has nothing as good ([§27]).
+2. **One source of truth**: an entity schema feeds validation, Swagger, filters, sort and examples; a tunable value
+   lives once, in `src/config/`.
+3. **SQL by hand, no ORM**: one chain, `createQuery()`, adds filters, sort, pages and cache.
+4. **Composition**: a service is a flat module of functions.
+5. **Fail fast**: a bad `.env`, a weak secret, a database that is unreachable, old or not migrated, a route without a
+   response schema or `security` stop the start.
+6. **Every outbound call has a timeout and an alert**; retries belong to the task or job.
+7. **Redis speeds up; the database holds the truth**: without Redis the app is slower, never different.
+8. **The core holds what production apps need**; the rest is an optional module ([§25]).
+9. **What varies is a registry entry** (a sign-in provider, an alert or notification channel, a storage), on when its
+   settings exist; the start log lists what is on.
+
+## 2. Stack
+
+Node.js 26 (`>=26.13`), ESM, no build step · Fastify 5 · MariaDB 12.3+ through `mysql2` (native `UUID`, `UUID_v7()`;
+MySQL is refused, PostgreSQL is module 19) · Redis 8 through `ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 ·
+pino · ESLint 10 with `airbnb-base` · `node:test`. Packages and reasons: [§27].
+
+Not used: ORMs, query builders, `axios`, `lodash`, `moment`, `dayjs`, `uuid` (`uuidv7()`), `dotenv` (`initEnv()`),
+`minimist`, `nodemon` (`node --watch`), `bcrypt` (no passwords), `body-parser`, TypeBox, zod, joi, cron libraries,
+TypeScript, `checkJs`, JSDoc types. `jsconfig.json` holds `paths` only.
+
+## 3. Folders and aliases
+
+The tree is in the [README](../README.md).
+
+- **Aliases** (`imports` of `package.json`; never `../`): `#config/`, `#core/`, `#enums/`, `#modules/`, `#schemas/`,
+  `#utils/`; `#root/` in `scripts/` and `tests/` only. A new alias goes into `imports`, `paths` of `jsconfig.json` and
+  `ALIAS_MAP` of `eslint.config.js`. Imports end in `.js`; built-ins use `node:`.
+- **Layers**, enforced by ESLint: `utils` ← `core` ← `modules` ← `routes`, `plugins` with `routes`. `utils` imports
+  only `utils`; `config` and `enums` import neither `core` nor `modules`; `schemas` sit between them and `core`.
+- **Names**: files `kebab-case.js`, functions `camelCase`, constants `SCREAMING_SNAKE`, columns `snake_case`, API
+  fields `camelCase`, booleans `is…`. Named exports; `export default` only for a Fastify plugin (a route file is one)
+  and a notification template.
+- **Errors**: `throw new AppError(ERROR_CODE.…)`; a public core function throws a `TypeError` on an argument it cannot
+  use, before any statement. `async`/`await`, no `.then()`.
+- **Values**: tunables in `src/config/`, a value an outside fact fixes as a named constant beside its code, closed
+  lists in `src/enums/`, durations as strings with `s`, `m`, `h`, `d` or `w` (`'10m'`).
+- **Env and logs**: `process.env` only in `src/config/env.js`. `console.log` only in `scripts/`; `request.log` in a
+  request, `#core/logger` elsewhere, errors as `log.error({ err }, 'message')`.
+- **Reuse**: search [CORE-API](CORE-API.md), `src/utils/` and `src/core/` before writing a function; extend, never copy.
+- **CPU-heavy work** runs off the event loop, in a bounded `worker_threads` pool of the module: a full queue answers
+  `503`, a timeout `504` with a code the module adds (a 5xx without a catalog code, `503` aside, goes out as `500`).
+
+## 4. Configuration
+
+### 4.1 Env
+
+Variables start with `APP_` and hold secrets and the description of the environment only. No `*_ENABLE` switches: a
+feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists all, with defaults safe for production.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `APP_MODE` | `prod` | `dev`: pretty logs, Swagger, error details, dev routes and sign-in ([§9.7]), `public/` at `/`, no CSP, `migrate:fresh` |
+| `APP_PROTOCOL`, `APP_HOST` | `https`, required | the public address: built URLs, `Secure` cookies, the first allowed origin |
+| `APP_CORS_ORIGINS` | | more origins, comma-separated |
+| `APP_ADMIN_EMAILS` | | get the group `admin` at sign-in ([§9.6]) |
+| `APP_HEALTH_PORT` | | the worker's health server |
+| `APP_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` | required | MariaDB |
+| `APP_DATABASE_CA` | | TLS to MariaDB ([§26]) |
+| `APP_REDIS_HOST`, `_PORT`, `_USER`, `_PASSWORD` | host, port required | the main Redis ([§26]) |
+| `APP_CACHE_REDIS_HOST`, `_PORT`, `_USER`, `_PASSWORD` | | a Redis of its own for the cache ([§6.5]) |
+| `APP_JWT_ACCESS_SECRET`, `APP_JWT_REFRESH_SECRET` | required | base64url, 32 characters at least (`npm run keygen`) |
+| `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
+| `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
+| `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
+| `APP_ALERT_TELEGRAM_BOT_TOKEN`, `_CHAT_ID`, `APP_ALERT_WEBHOOK_URL`, `APP_ALERT_SLACK_URL`, `APP_ALERT_DISCORD_URL` | | alert channels ([§16]) |
+| `APP_LOG_API_KEY` | | lets a server post error reports ([§16]) |
+
+- Importing `#config/env.js` sets `TZ=UTC`. `initEnv()` loads `.env` if present, takes `APP_NAME`, `APP_VERSION` and
+  other metadata from `package.json`, lets the process env win (`''` is unset), validates, freezes and reports every
+  error at once. No script uses `--env-file`.
+- Set together: the cache Redis host and port; the SMTP host, port and `APP_SMTP_FROM`, and its user with its password
+  (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the Telegram token and chat id; a
+  provider's id and secret. With `APP_DATABASE_CA`, `APP_DATABASE_HOST` must be a name, not an IP.
+
+### 4.2 Config and tests
+
+- `createConfig(env)` builds a frozen tree (`app`, `db`, `redis`, `auth`, `upload`, `worker`, `alert`, …); code reads
+  `fastify.config` or the context's `config`. Only entrypoints, scripts and the test helper call `initEnv()`; tests use
+  `createTestConfig()`, never `process.env`.
+- `PAGINATION` (`defaultLimit` 20, `maxLimit` 100, `maxOffset` 10,000) and `SCHEMA_LIMITS` are static constants:
+  schema modules read them at load.
+
+### 4.3 CLI arguments
+
+`readArgs()` (`src/config/arg.js`). Arguments go after `--` (`npm run dev -- --port=5000`), and a flag npm swallowed
+(`npm run migrate:down --dry-run`) is an error. They win over env: `--port` and `--host` (the API listens on
+`127.0.0.1:4173`, the image passes `--host=0.0.0.0`; the worker's health server takes them too); the migrator's
+`--direction`, `--type`, `--names`, `--names-exclude`, `--dry-run` ([§6.7]); the job's `--name` ([§18]).
+
+### 4.4 Paths
+
+`absPath.*` and `resolvePath()` of `src/config/path.js` start at the project root; `workPath.upload` is `upload/` in
+the working directory of the process.
+
+## 5. The app: buildApp, the context, plugins, routes
+
+### buildApp
+
+`buildApp({ config })` (`src/app.js`) returns a Fastify instance that does not listen; there is no exported singleton.
+It sets `trustProxy` ([§26]), a `uuidv7()` request id (`X-Request-Id`, `requestId` in logs), a 16 KB `bodyLimit` (a
+route raises its own), a 2-minute `requestTimeout`, its own validator ([§7]) and error handler ([§8]). It opens no
+connection: `server.js` and `worker.js` call `db.verify()` and `assertMigrated()` before work and connect Redis
+without waiting (a script waits with `whenReady()`).
+
+### The context
+
+Core functions (`createQuery()`, `withTransaction()`, `notify()`, `alert()`) take their dependencies from an
+`AsyncLocalStorage` context (`#core/context`), not from singletons.
+
+- `createContext({ config, log, db, redis, cacheRedis, jwt, storage, requestId, transaction })` is frozen; a plugin
+  that adds a service sets `fastify.context = createContext({ ...fastify.context, db })`.
+- Each request runs in one; socket-event callbacks (body-parser streams, `onRequestAbort`, `onTimeout`) do not, so
+  they log through `request.log`.
+- Outside a request (worker, script, repository test), wrap the work in `runInContext(context, fn)`.
+
+### Plugins
+
+`src/plugins/NNN.<name>.js` load by number, in steps of 10 that leave room (`075.closing.js`). Each is a named `async`
+function (a synchronous throw is an `uncaughtException`, not a failed start) exported as `fp(useDb, { name: 'db' })`
+with a unique `name` (autoload silently merges duplicates). A plugin that brings a service decorates `fastify`, adds
+the service to the context and closes it in `onClose`. A folder loads after every file; a name starting with `_` is
+skipped. `000.error-handler.js` comes first, since a route keeps the error handler its scope had when it loaded.
+
+- **Hook returns**: `onError`, `onSend` and `preSerialization` return only a new payload, `preParsing` the stream it
+  got, `onReady` and `preClose` nothing. Fastify takes any returned value for a body or an error: `return false` there
+  is a bug.
+- **Fatal errors**: `handleFatalErrors()` turns an uncaught exception or unhandled rejection into a `fatal` log, the
+  alert `Process failed` and a graceful exit with code 1, forced after 15 s.
+- **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; running handlers get
+  5 s; then the database and Redis close.
+- The worker loads no plugins: it builds its context from the same factories.
+
+### Routes
+
+Folder names are prefixes under `/api`: `src/routes/v1/users/` serves `/api/v1/users`. `controller.js`, `*.test.js`
+and `_`-prefixed names are skipped; `routes/v1/dev/` loads in dev mode only. [FRONTEND](FRONTEND.md) describes the
+routes of the core.
+
+- A folder holds `index.js` (paths, `security`, limits) and `controller.js` (each handler with its schema right
+  below: `patchUser`, `patchUserSchema`).
+- **Every `/api` and `/health` route declares `security` ([§11]) and a response schema whose 2xx (but 204) types
+  `data`, or the start fails.** Typed means `fast-json-stringify` can filter it at every depth: objects list
+  `properties`, arrays type `items`, scalars name a `type`; `{}`, `additionalProperties: true`, an untyped `enum`,
+  `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt.
+- Versions are not inherited: `routes/v2/` holds only the endpoints that change.
+
+## 6. The database
+
+### 6.1 The driver
+
+- A `mysql2/promise` pool in UTC: `DECIMAL` comes as a number, an unsafe `BIGINT` as a string, `TINYINT(1)` as a
+  boolean (but `0` or `1` after `UNION`, an aggregate, `CASE` or `COALESCE`). `db.query()` works in a context only.
+- **Text protocol only** (`query()`, never `execute()`): MariaDB drops the condition of a prepared `SELECT DISTINCT`
+  with a numeric parameter.
+- Placeholders are `:name`; an array expands only in `IN (:ids)`, where an empty one matches no row.
+- `{ isTimeLimited: true }` caps a statement at 3 s; cached reads get it by themselves, public reads should ask.
+- **Overload is `503` with `Retry-After`, never `500`**: a statement timeout, a full pool (10 connections, 50 queued),
+  a server out of connections.
+- `affectedRows` of an `UPDATE` counts matched rows. Errors become a `DbError` (no SQL, values masked) of `kind`
+  `unique`, `deadlock`, `timeout` or `overload`.
+- Helpers take camelCase and bump their table's cache version: `upsert`, `insertReturning`, `updateReturning`,
+  `deleteByIds`.
+
+**Transactions**:
+
+- `withTransaction(fn, { isolation, retry })` keeps its connection in the context, so repositories join without
+  passing it; a nested call is a savepoint.
+- **Inside `fn`, only statements of this database**, one at a time. Await side-by-side work together (`Promise.all`),
+  never one by one: a rejection nobody holds kills the process. Redis, HTTP, mail and alerts go to `afterCommit(fn)`,
+  which never runs after a rollback.
+- After a lock conflict or a lost connection every later statement fails, even if `fn` caught the error.
+- `retry: true` reruns once after a deadlock or a lock wait timeout. The cap is 30 s: past it nothing commits.
+- Take locks in one order (`users`, then `sessions`) and read a row under its lock before writing it.
+
+### 6.2 `createQuery`
+
+```js
+const query = await createQuery(LIST_SQL, binding)
+  .cache({ tables: [TABLE.USERS], ttl: '5m' })
+  .filter(userSchema, request.query)
+  .sort(userSchema, request.query)
+  .paginate(request.query)
+  .execute();
+
+return reply.list(query.getAll()); // { data, filters, sort, pagination }
+```
+
+- Readers: `fetch()`, `fetchAll()`, `fetchColumn(i)`, `affectedRows()`, `getAll()` (or `getFilters()`, `getSort()`,
+  `getPagination()`). Rows come in camelCase, top level only.
+- `userSchema` is an entity schema module (`import * as userSchema from '#schemas/entity/user.js'`); `tables` are
+  values of `TABLE`.
+- Steps are optional, in any order, once each. `.filter()`, `.sort()` and `.paginate()` need a `SELECT`, and
+  `.filter()` and `.paginate()` refuse `FOR UPDATE`. With `.filter()`, a statement that needs a derived table
+  ([§6.3]) is wrapped, so its `ORDER BY`, sort and filter columns name result columns only.
+- Reserved binding names: `filter_*`, `pagination_limit`, `pagination_offset`. In a transaction a query skips the
+  cache.
+- Chains exist only in `createQuery()` and `createSchema()`; everything else is a plain call.
+
+### 6.3 The lexer and the operations on SQL
+
+`#core/db/lexer.js` reads SQL as the server does, and `#core/db/sql.js` edits its top-level tokens. A filter wraps
+the statement (`SELECT * FROM (<sql>) q WHERE …`) when it starts with `(` or `WITH`, has a top-level `UNION`,
+`EXCEPT`, `INTERSECT`, `GROUP BY`, `HAVING`, `DISTINCT`, `WINDOW` or `OVER`, or has no `FROM`.
+
+### 6.4 Filters and sort
+
+`.filter(schema, payload, { options, disabled })` and `.sort(schema, payload)` read the entity's `filters` and `sort`:
+one description builds the `WHERE` and `ORDER BY`, the `filters[]` and `sort[]` of the answer and the route's query
+schema.
+
+| Type | Value | Range (`operator: 'range'`) |
+|---|---|---|
+| `text` | `LIKE '%…%'`, escaped; `isExact: true` gives `=` | |
+| `boolean` | `=` | |
+| `number`, `datetime` | `=` | `>= from`, `<= to` |
+| `date` | the whole day | `>= from`, `< to + 1 day` |
+| `options` | `=`; `isMultiple` takes `a,b` as `IN` | |
+
+- The column is the key in snake_case, or `column: 'u.status'`; never from the request.
+- Options come from the schema, the field's `enum` or the database (`{ options: { groupId: rows } }`). A value gone
+  from a database list, and a filter marked `isDisabled`, are ignored, so old links keep working; a value outside a
+  static list is `422`.
+- A filter must also be in the route's `.query()`. An applied `text` filter turns the cache off.
+- `sort` is a list of `{ value, label, orderBy, isDefault }`: `?sort=<value>` picks one, so column names never leak.
+  End every `orderBy` with a unique column (`created_at DESC, id DESC`), or pages shuffle.
+
+### 6.5 The cache: versions of tables
+
+```js
+createQuery(sql, binding).cache({ tables: [TABLE.USERS], ttl: '5m' }) // a SELECT reads through the cache
+createQuery(updateSql, binding).cache({ tables: [TABLE.USERS] })      // a write invalidates
+wrapCache(key, fn, { tables: [TABLE.USERS], ttl: '5m' })              // the same for any function
+```
+
+- A key hashes the query with the versions of its tables; a write runs `INCR table-version:<table>`, so dependent keys
+  change and old entries expire (TTL 5 minutes by default). An invalidation cannot be forgotten or partial.
+- **Every write bumps**: the helpers and `.cache({ tables })` do; any other write calls `invalidateCacheTables()`.
+  Cascades follow `TABLE_DEPENDENTS`, checked against the migrations by a test.
+- In a transaction reads skip the cache and bumps wait for the commit. `readCache`, `writeCache` and `deleteCache`
+  keep plain keys, for data that may be stale until its TTL.
+- `APP_CACHE_REDIS_*` moves the cache to a Redis of its own, the same in every process: cache entries may be evicted,
+  sessions and limits may not ([§26]). With Redis down the cache is off, never an error.
+
+Redis calls go through `runRedisSafely()`, which returns `REDIS_FAILURE` instead of throwing; the client has no
+offline queue and a 1 s command timeout.
+
+### 6.6 PATCH without overwriting
+
+`buildPatch(body, { allowed })` puts the present keys into `SET`: `undefined` stays out, `null` writes `NULL`, nothing
+to write is `409 NO_CHANGES`. A `PATCH` body (`.body(keys, { isPatch: true })`) has no `default` at any depth: it
+would write what the client never sent.
+
+### 6.7 Migrations
+
+`scripts/migrate.js` applies `migrations/mariadb/<version>_<name>.<up|down>.sql`, seeds from `migrations/mariadb/seed/`.
+
+- **Never edit an applied file**: its checksum stops the run. Add a migration.
+- DDL commits by itself, so a file failing midway stays dirty and blocks every run until fixed by hand (the error
+  prints the SQL for both outcomes). A file of DML alone, such as a seed, is atomic.
+- `up` (all pending, one batch), `down` (the last batch, or `--names`), `status`, `make` (`-- --names=invoices`),
+  `verify` (rebuilds the recorded files in a scratch database and compares the structure), `fresh` (dev mode only).
+  `--dry-run` shows the plan; one migrator runs at a time; a signal cuts the running file (`KILL QUERY`) and runs no
+  further file.
+- `assertMigrated()` keeps the server and the worker down while a migration of their build is pending or dirty.
+  Migrations run before traffic moves, hence expand and contract ([§26]).
+
+### 6.8 Conventions of the schema
+
+- `snake_case`, plural tables, foreign keys `<entity>_id` with an explicit `ON DELETE`, an English comment per table.
+- **Primary key: a UUIDv7 in the native `UUID` type** (`DEFAULT UUID_v7()`); the app passes `uuidv7()`, since logs
+  and related rows need the id before the insert.
+- **Time: `DATETIME(3)` in UTC**, with `created_at` and `updated_at` on every table; an order by time ends with `id`.
+- Money is `DECIMAL`; a closed list is a `VARCHAR` with a `CHECK`, not an `ENUM`, whose change rebuilds the table.
+- **Name every index, foreign key and table `CHECK`** (`uq_invoices_number`, `fk_invoices_user`): `verify` fails on a
+  name the server numbered; a column `CHECK` takes its column's name.
+- Users are deleted for real (their rows cascade; `audit_logs.actor_id` has no foreign key); only a block keeps a
+  person out.
+- **Collations**: `utf8mb4` only. Tables default to `utf8mb4_bin`, for machine strings and contacts (codes, statuses,
+  emails), normalized in code; text for people (names, titles) names `utf8mb4_uca1400_ai_ci`. Uniqueness and exact
+  search rely on `_bin` (under `ai_ci`, `josé@` finds `jose@`). `CHECK … IN` needs `COLLATE utf8mb4_nopad_bin`.
+
+### 6.9 The tables of the core
+
+`users`, `user_identities` (an account at a provider), `groups`, `group_scopes` (codes of `src/enums/scope.js`),
+`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`. The seed makes the system group
+`admin`, with full access.
+
+## 7. Schemas: one source of truth
+
+JSON Schema draft-07 in `.js` modules, so limits and `enum`s are imported, never repeated. An entity schema
+(`src/schemas/entity/*.js`, [RECIPES](RECIPES.md#add-a-module) builds one) exports `properties`, `filters`, `sort`,
+`unique` (an index mapped to the field a duplicate is reported on) and `example`. A route's schema comes from
+`createSchema()`:
+
+```js
+export const getUsersSchema = createSchema(userSchema, paginationSchema)
+  .meta({ tags: ['Users'], summary: 'List the users' })
+  .query(['status', 'sort', 'limit', 'offset'])
+  .response(HTTP_STATUS.OK, { data: [...USER_LIST_FIELDS], format: 'array' })
+  .defaultResponses()
+  .build();
+```
+
+- **`.response()`: one list of keys gives the schema of `data` and its example**, and that schema filters what
+  leaves: `fast-json-stringify` drops what it does not name. `codes` names the codes of an error status.
+- `.query()` unfolds filters (`<key>From`, `<key>To`, comma lists; up to 20 ids from the database) and `sort` into an
+  `enum` of codes.
+- `.params(['id'])` validates the path: an id that is no UUID is `404`; without it the handler gets any string.
+- `.body(keys, { required, isPatch })`; `.defaultResponses()` adds 400, 401, 403, 404, 413, 415, 422, 429, 500 and
+  503, and a route declares its own 200 and 409. A step given twice or an unknown field fails at load.
+- Field factories (`#schemas/common/field.js`): `uuid` (lower case only, so an object has one address), `email`,
+  `dateTimeUtc`, `isoDate`, `timeZone`, `url`, `text` (`minLength: 1`, so a field is cleared with `null`),
+  `personName`, `enumOf`, `json` (free JSON, as a named field only), `nullable`, `pickFields`, `omitFields`.
+
+**The validator**:
+
+- A JSON body is not coerced: `null` stays `null`, a number is no string. Query, params, headers and forms are text,
+  coerced.
+- `removeAdditional` drops an unknown key of a closed object instead of refusing it. Formats of the app: `email`,
+  `date-time-utc` ([§19]), `person-name`, `time-zone`.
+- Every number gets a `finite` guard: with coercion `1e400` would pass a `maximum`.
+- `pattern`, `format` and `uniqueItems` run only within `maxLength` or `maxItems`; without them in a request schema the
+  start fails.
+
+**Swagger** (dev mode only): OpenAPI 3.1 at `/docs`, the spec at `/docs/json`, with each route's `security`.
+
+## 8. The format of answers
+
+```jsonc
+{
+  "status": "error",               // or "success"
+  "code": "VALIDATION_ERROR",      // errors only: src/enums/error-code.js
+  "message": "Validation error",   // English, for logs and developers
+  "data": null,                    // always in a success; null without data
+  "validation": [ { "column": "email", "columnValue": "abc", "operator": "format", "operatorValue": "email" } ],
+  "meta": { "requestId": "…" }     // also the header X-Request-Id
+}
+```
+
+A list adds `pagination`, `sort` and `filters` ([FRONTEND](FRONTEND.md#lists)); empty sections are left out. In dev
+mode a 5xx but 503 carries `meta.stack`.
+
+- **A success has no `code`.** General codes end in `_ERROR`; states and conflicts (`SESSION_REVOKED`,
+  `NO_CHANGES`) do not. A frontend shows text by `code`, never `message`.
+- **JSON goes out only through `reply.ok()`, `reply.list(query.getAll())`, `reply.created()`, `reply.noContent()` and
+  `reply.fail()`**; redirects, streams and files are the exceptions. `ok`, `created` and `list` throw when the response
+  schema lacks their status.
+- **`reply.fail()` throws**: on the stack of a handler or hook only. In a stream, timer or emitter callback the throw
+  kills the process; use `reply.send(error)` there.
+- A route reached by browser navigation names its failure page in `config.failureLocation(code, request)`: an error
+  becomes a `302` there.
+- Errors are never cached.
+- The catalog (`src/enums/error-code.js`): `BAD_REQUEST_ERROR` (a 4xx of Fastify or Node without a code, its status
+  kept), 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403 `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404
+  `NOT_FOUND_ERROR` (also another user's object and an invalid path parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`,
+  `IDENTITY_TAKEN` and `GROUP_PROTECTED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415 `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422
+  `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500 `SERVER_ERROR`, 502 `UPSTREAM_ERROR`, 503
+  `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that cannot be checked).
+- **401 and 403 mean "signed out" or "blocked" to a frontend**, so only authentication, authorization and the Origin
+  check give them; a plugin's 401 or 403 goes out as `400`. Infrastructure failures are 429 or 503, with
+  `Retry-After`.
+- `validation[]` holds at most 20 entries; `columnValue` is cut to 256 characters, `null` under a sensitive key. A
+  duplicate is `operator: 'unique'` on the field the entity's `unique` maps.
+
+## 9. Authentication
+
+No passwords: a person signs in through an OIDC provider ([§9.6]), or the dev sign-in in dev mode ([§9.7]). A
+sign-in makes a session with two tokens. The browser side is in [FRONTEND](FRONTEND.md).
+
+### 9.1 Tokens and their transport
+
+- **Access**: a JWT (HS256) with `sub`, `sid` and `scopes`, 10 minutes, in the httpOnly cookie `accessToken` on
+  `/api` or in `Authorization: Bearer` (curl, Swagger, tests, servers). Over 4000 bytes it fails its issue.
+- **Refresh**: a JWT with a secret of its own, 30 days sliding and 90 at most, only in the httpOnly cookie
+  `refreshToken` on `/api/v1/auth/refresh`, rotated at every use; the database keeps its SHA-256. Mobile apps and
+  services need module 36.
+- Cookies keep tokens from XSS. `SameSite=Lax`, since a provider returns by a cross-site navigation; the Origin check
+  covers the gap ([§11]). `Secure` follows `APP_PROTOCOL=https`. A route sets and clears cookies as its last step, so
+  a 5xx never carries them.
+- Keys rotate through `APP_JWT_*_SECRET_PREVIOUS`, which only verifies ([SECURITY](SECURITY.md#secrets)).
+
+### 9.2 Marker cookies
+
+`hasSession` and `hasAccess` hold `'1'` while the refresh and the access token live, readable by the page: hints,
+never the truth ([FRONTEND](FRONTEND.md#the-session)). `GET /api/v1/auth/me` gives the user's `id` and the token's
+`scopes`.
+
+### 9.3 Revocation at once
+
+A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth: revoked is
+`401 SESSION_REVOKED`, no answer from Redis or the database is `503`, never 401. A revocation writes `revoked_at`,
+marks Redis and tells every instance. A change of groups reaches a person at their next refresh (within 10 minutes),
+or at once by revoking their sessions.
+
+### 9.4 Refresh: theft and races
+
+`POST /api/v1/auth/refresh` takes no body.
+
+- **Rotation is atomic**: one `UPDATE … WHERE refresh_token_hash = :presented` must touch one row.
+- **A replaced token used again is theft**: the session is revoked, with an alert and an audit record. A lost race (a
+  current hash, no row touched) is a quiet `401 AUTHENTICATION_ERROR`.
+- **No grace window** ([ADR 24](adr/0024-refresh-without-a-grace-window.md)): a lost answer and a retry with the old
+  cookie read as theft. A frontend refreshes under a Web Lock, and no proxy may repeat the request.
+- A failure before the `UPDATE` is `503` (nothing rotated); a connection lost during it is `500`.
+
+### 9.5 Sessions and devices
+
+`GET /api/v1/sessions` lists them; `DELETE /api/v1/sessions/:id` ends one, `DELETE /api/v1/sessions` with
+`?except=current` or `?scope=all` several, `POST /api/v1/auth/logout` this one. A user keeps at most 5 live sessions;
+a new one ends the one idle longest.
+
+- **Lock order**: `users` rows first (actor and target in key order: `lockUsers()`, `lockActorAndUser()`), then
+  `groups`, then the flow's own rows.
+- **A transaction that makes or revokes sessions** runs with `SESSION_TRANSACTION` (`READ COMMITTED`, retried): under
+  `REPEATABLE READ` a locking read fails with `ER_CHECKREAD` once another request rotated a session of the user.
+- **The guard**: `security.auth: true` runs `authenticate` after the route's own `onRequest` hooks and the limiter;
+  then `request.user` is `{ id, scopes }`, and the answer is `Cache-Control: no-store` unless the handler sets one.
+
+### 9.6 OIDC
+
+Any OIDC provider signs in through Authorization Code with PKCE (S256). A provider is a record of `src/config/oauth.js`
+(issuers, endpoints, `scope`, client authentication, claim names); Google and Telegram ship, and another is one more
+record ([RECIPES](RECIPES.md#add-an-oidc-provider)).
+
+- **A provider is on when `APP_OAUTH_<ID>_CLIENT_ID` and `_CLIENT_SECRET` are both set** (the id in upper case, `-`
+  as `_`). It gets `GET /api/v1/auth/<id>` and its `redirect_uri`, `/api/v1/auth/<id>/callback`.
+- The flow's `state`, PKCE verifier and target ride in httpOnly cookies for 10 minutes, binding it to its browser.
+  Both routes only redirect: to the target, or with `authError=<code>`.
+- The `id_token` comes over TLS from the token endpoint, so no JWKS: `iss`, `aud`, `azp` and `exp` are checked.
+- **Linking** (`?link=true`) requires the session that started the flow, so a planted cookie cannot link an attacker's
+  account. **Merging** joins an existing account only by an email confirmed both by the provider and here
+  (`CONTACT_TAKEN` otherwise); provider data fills only empty profile fields.
+- **The first admin**: an email of `APP_ADMIN_EMAILS` that a provider confirmed gets the group `admin`.
+- A new identity with an empty avatar queues the task `user.provider_picture`, which copies the provider's picture.
+- Names are normalized, not validated (letters of any script, 1 to 40 code points); `toValidPersonName()` keeps the
+  first word (`"Anna Maria"` gives `Anna`) or `NULL`.
+
+### 9.7 Dev sign-in
+
+`POST /api/v1/auth/login-dev` with `{ "email": "…" }`, in dev mode only, answers this machine only: a loopback
+socket, a `Host` of `localhost`, `*.localhost`, a loopback address or `APP_HOST`, no forwarded client but loopback
+hops. Anything else is a `404`, so the API in a container has none. An unknown email makes a confirmed user
+(`APP_ADMIN_EMAILS` applies); the answer adds `accessToken` to `data`; the alert `Dev sign-in` goes out.
+
+## 10. Authorization: groups and scopes
+
+- **A scope** is `resource:action` (`users:read`, `users:manage`, `groups:read`, `groups:manage`); `<resource>:*`
+  grants every action of its resource, later ones too, and `*` everything.
+- **A group** is a set of scopes; `is_superadmin` gives `*`. Effective scopes, the union of a user's groups, ride in
+  the access token from the sign-in or the last refresh.
+- **The catalog is code**: `SCOPE_CATALOG` of `src/enums/scope.js`, served at `GET /api/v1/groups/scopes`. A code
+  removed from it leaves `group_scopes` by a migration.
+- **Ownership** is `/me` routes and `user_id` in the `WHERE`. **Another user's object answers 404, not 403.**
+- Writes of groups and users judge their actor by the database, never by the token (`assertActorHolds()`).
+
+**Invariants**, each with a test:
+
+- A group is changed only by a holder of `groups:manage` and of every scope the group grants, before and after: only a
+  holder of `*` turns full access on or off.
+- Nobody changes their own memberships, or themselves through the routes that manage users: they have `/me`.
+- A user is changed, blocked or deleted only by an active holder of `users:manage` and of every scope the target
+  holds; a future admin counts as holding `*`.
+- The system group `admin` keeps its slug and full access, is never deleted, and keeps an active member
+  (`409 GROUP_PROTECTED`).
+- Users are blocked and deleted through the API, which revokes their sessions, never by SQL by hand.
+
+Reading needs `<resource>:read` or `<resource>:manage`, writing `<resource>:manage`. An email a manager sets counts as
+confirmed. Every write runs in `SESSION_TRANSACTION` with an audit record ([§20]).
+
+## 11. Guards in one line
+
+```js
+fastify.patch('/:id', {
+  schema: patchUserSchema,
+  security: {
+    auth: true,                           // false: a public route, said out loud
+    scopes: [SCOPE.USERS_MANAGE],         // ['a', 'b']: either; [['a', 'b']]: both
+    rateLimit: { max: 20, window: '1m' }, // a counter of its own; false: none
+  },
+}, patchUser);
+```
+
+- **`security` is required**, with `auth`, `scopes` and `rateLimit` only: a missing `security`, an unknown key, or a
+  scope that is a wildcard, unknown or used without `auth: true` fails the start.
+- `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request.
+- `auth` and `scopes` run in `onRequest`, before the body is parsed or files stored. A route outside the contract adds
+  `fastify.guard.auth` and `fastify.guard.scope(…)` as hooks.
+
+**The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` (or else `Referer`) is not in
+`config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a browser, and browsers
+send `Origin`. Nothing proves a request comes from your frontend ([SECURITY](SECURITY.md#what-is-not-protected)).
+
+## 12. Rate limit
+
+`@fastify/rate-limit` counts in Redis; **the key is the user, not the address**, since an office or a mobile NAT
+shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
+minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
+`security.rateLimit`: `auth` (10 a minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
+cached public `GET`) and `report` (20, or 100 with the key: `POST /api/v1/log/error`).
+
+- The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP.
+- One counter per request: `security.rateLimit` replaces the tier.
+- A ban is `429` too (a 403 would read as signed out), with `Retry-After`.
+- With Redis down each process counts in memory; a store failure lets the request through.
+- **Internal requests are not limited**: a private socket address with no `X-Forwarded-For`, `Forwarded`,
+  `X-Real-IP`, `CF-Connecting-IP` or `True-Client-IP`. An SSR server forwards its visitor's address.
+- `/health/live` and `/upload/:key` are outside the limiter; unknown paths and preflights meet none ([§26]).
+
+## 13. HTTP in and out
+
+**In**: `application/json` (Fastify's `text/plain` too, which a body schema refuses); a route with the `files` option
+also takes `multipart/form-data` ([§14]), others answer a form `415`. A form or raw body belongs on a webhook route
+only, with its parser registered there: a global one would let any site `POST` without a preflight.
+
+**Out**: every call goes through `#core/http`, with a deadline, a body cap, a log line and an alert.
+
+- `fetchUpstream(url, { service, method, json, secrets })` resolves for any status and rejects with `UPSTREAM_ERROR`
+  only when the way fails: a bad URL, the network, the deadline (5 s, body included), a body over 1 MB. `fetchJson()`
+  also rejects a non-2xx or non-JSON answer.
+- A redirect is an answer, never followed (`fetch()` would turn a `POST` into a `GET`).
+- The log line has no body or headers and masks query values and the `secrets` you name.
+- No retries or circuit breaker: the task or job retries ([ADR 29](adr/0029-no-retries-in-the-http-client.md)). An
+  uncaught `UPSTREAM_ERROR` answers `502` and alerts.
+
+`fetchExternal()` fetches an address from outside (a provider's picture): every resolved address must be public and
+the socket uses the checked one (no DNS rebinding); redirects are followed by hand, up to 3, on `allowedHosts` only;
+the type must be in `allowedTypes`, the body at most 5 MB, all within 10 s.
+
+## 14. Files
+
+A file comes in the body of the route that writes its row ([ADR 20](adr/0020-files-travel-in-the-form.md)): no upload
+route, no table of files. The row keeps the storage key (`users.avatar_key`); the API gives the address (`avatarUrl`).
+[RECIPES](RECIPES.md#add-a-file-field-to-a-route) adds a field, [FRONTEND](FRONTEND.md#files) sends one.
+
+- A route with the `files` option takes the same schema as JSON or `multipart/form-data`; in JSON a file field takes
+  only `null` (removal). The handler reads `request.uploadedFiles`.
+- **Limits** (`src/config/upload.js`): 10 MB a file and in total, 12 MB a form, 50 parts, 3 files at work per process
+  (more is `503`). The 2-minute `requestTimeout` must carry 12 MB over a slow link: raise them together.
+- Auth runs before the body. **The type comes from the bytes**, never the name; SVG and text are refused.
+- **Images** (sharp): JPEG, PNG and WebP only, pixels capped, re-encoded upright, scaled and without metadata; the
+  original never reaches the disk.
+- A key is a UUIDv7 with the type's extension; the address is the only secret. `GET /upload/:key` serves without auth
+  or limiter, with a 365-day `immutable` cache.
+- **Cleanup**: a request answered 400 or more removes its files. Run the service through `commitUploadedFiles()`:
+  once it commits, the files belong to the row. Remove a file its row no longer names in `afterCommit()`.
+- **One storage root, one database**: `storage.cleanup` removes files older than a day that no column of
+  `STORAGE_KEY_COLUMNS` (`src/enums/table.js`) names. A column missing from that list loses its files. Storage is
+  `local` (`upload/`); S3 is module 25.
+
+## 15. Notifications, the outbox and the worker
+
+`notify()` writes one `notifications` row per channel inside the event's transaction
+([ADR 27](adr/0027-outbox-in-the-database.md)):
+
+```js
+await notify({
+  to: { userId },
+  type: NOTIFICATION_TYPE.USER_WELCOME,
+  payload: { firstName: 'John' },
+  channels: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
+  dedupKey: `welcome:${userId}`,
+});
+```
+
+- One table is the outbox, the inbox and the delivery state. `web` rows are written `sent` (the site's inbox,
+  [FRONTEND](FRONTEND.md#notifications)); `email` rows `pending`, only when SMTP is set and the user has a confirmed
+  email. A rollback leaves nothing; `dedupKey` makes a repeat a no-op.
+- After the commit `outbox:wake` wakes the worker; it also polls every 15 s.
+- **Templates** (`src/core/notification/templates/`, one file per type): an `example` payload and a function per
+  channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email) or read (web), so a field
+  an older payload lacks needs a neutral text. Dev mode previews them at `GET /api/v1/dev/notifications/:type`;
+  [RECIPES](RECIPES.md#add-a-notification-type) adds a type.
+- Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
+- **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
+  handler of `TASK_HANDLERS`.
+
+### The worker
+
+`src/worker.js` runs without Fastify: the outbox loop on `notifications` and `tasks`, and the scheduler ([§18]).
+
+- It claims up to 10 rows with `FOR UPDATE SKIP LOCKED`, leases them for 10 minutes and sends each after the claim
+  commits, on the database clock.
+- It claims only the types it knows ([§26]).
+- Retries back off `1m`, `5m`, `15m`, `1h`, `6h`, 6 attempts in all; the last failure alerts. An expired lease puts the
+  row back. An email goes twice only when the process died and its lease ended.
+- A recipient's permanent refusal cancels the row; a refusal of the app (credentials, TLS, sender) alerts at once and
+  keeps retrying.
+
+## 16. Alerts
+
+`alert()` tells the administrators of a failure; any process calls it, in a context.
+
+```js
+await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`, error });
+```
+
+- It never throws. `isDetached: true` returns once dedupe and throttle decided, for callers that must not wait.
+- A message carries the app, the path, the cleaned error and the request's method, ip, user and id; never headers,
+  bodies or queries.
+- **Dedupe**: one alert per `dedupeKey` an hour; the key names the place and the cause, never an id or a time.
+- **Throttle**: one message a minute per space (`internal`, `public` for page reports) and class (`failure`,
+  `warning`, `silent`); the rest are counted into the next. `warning` is what anyone can cause (limits, pressure,
+  overload), so it never mutes a `failure`.
+- State lives in Redis, in process memory while Redis is down. No quiet hours: mute the chat.
+- Channels, each on when its settings exist ([RECIPES](RECIPES.md#add-an-alert-channel)): `telegram`, `webhook`
+  (JSON), `slack`, `discord`. A failed delivery logs `Alert not delivered` with a reason, never the text or a token.
+
+The core alerts on a 5xx (not 503), a failed upstream, database trouble, a fatal error, an outage over a minute of the
+Redis that holds the cache, limits and bans, pressure, a refresh replay, a dev sign-in, a failed migration or job,
+outbox trouble, mail refusals and frontend reports.
+
+**Frontend errors**: `POST /api/v1/log/error` takes page reports from an allowed `Origin`, or, with no `Origin`, with
+`Authorization: Bearer <APP_LOG_API_KEY>`. The answer is always `200` and never waits for the channels, so a page
+cannot learn whether they work.
+
+**Canary**: `alert.canary` sends a silent alert every Monday 09:00 UTC once a channel is on; a week without it means
+alerts do not arrive. `npm run alert:test` sends a real one to each channel and prints a verdict.
+
+## 17. Health and observability
+
+```text
+GET /health/live      the process is alive; asks no service; outside the limiter and the pressure guard
+GET /health/ready     every check: 503 when a critical one fails
+GET /health/<check>   one check: mariadb, redis, migration, cache-redis (with APP_CACHE_REDIS_*), the worker's scheduler
+```
+
+- **Critical**: `mariadb` and `migration` (every migration of this build applied). A failure is `unhealthy`, `503`.
+- **Not critical**: `redis`, `cache-redis`, `scheduler` give `degraded` and `200`, since a `503` would drop every
+  instance from the balancer at once.
+- A check has 2 s; the reason of a failure goes only to the log, as it may name a service's address. The Redis checks
+  warn when the eviction policy does not fit ([§26]).
+- The worker's health server listens on `APP_HEALTH_PORT` or `--port`, at `127.0.0.1` unless `--host`.
+
+**Logs**: pino JSON at `info` (pretty in dev mode); every request line carries `requestId`.
+
+- `log.error({ err }, 'message')` flattens the `cause` chain, drops SQL and masks quoted values.
+- Sensitive-looking keys are masked in logged objects, not in child-logger bindings: put only ids there. URLs lose
+  their query and fragment.
+- SQL logs at `info` with placeholders and duration (`warn` past 1 s); values only at `debug`, since they are
+  personal data.
+
+**The pressure guard** answers `503` while the event loop lags (a mean delay over 1 s, or a utilization over 0.8 for
+10 s); `/health/live` and preflights still pass.
+
+## 18. The scheduler and cleanups
+
+The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job once by the same path
+([ADR 28](adr/0028-scheduler-in-the-worker-without-cron.md)).
+
+- **No cron**: `{ every: '15m', offset: '7m' }` or `{ dailyAt: '03:10' }`, in UTC.
+- `src/config/schedule.js` holds each job's schedule, `timeout` and settings, `JOB_HANDLERS` its code; a job without
+  settings is off, named with its reason at start.
+- **Each slot runs once**, however many workers run: a tick on the database clock claims it by an `INSERT` into
+  `job_runs`, unique on `(job, slot)`.
+- A slot that comes while its job runs is `skipped`; a run past its `timeout` plus a minute is abandoned, with an
+  alert. A missed slot runs at the next start, the last one only.
+- A batch job runs at most `maxBatches` × `batchSize` rows within its `timeout`; the rest waits for the next slot.
+
+| Job | UTC | Does |
+|---|---|---|
+| `outbox.stuck_check` | every 5 minutes | alerts on a due outbox row older than 15 minutes |
+| `session.cleanup` | 03:10 | deletes sessions expired over 30 days ago |
+| `notification.cleanup` | 03:20 | deletes notifications 90 days after their final status |
+| `task.cleanup` | 03:30 | deletes tasks 30 days after their final status |
+| `storage.cleanup` | 03:40 | removes unreferenced files older than a day ([§14]) |
+| `job_run.cleanup` | 03:50 | deletes `job_runs` older than 30 days |
+| `alert.canary` | Mondays 09:00 | a silent alert through the whole path ([§16]) |
+
+A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on a busy row
+([RECIPES](RECIPES.md#add-a-scheduled-job)).
+
+## 19. Time in UTC
+
+- The process runs with `TZ=UTC`, every database session at `+00:00`.
+- A moment comes in as ISO 8601 with `Z` or `+00:00` (no zone is `422`), goes out as `YYYY-MM-DDTHH:mm:ss.sssZ` and is
+  stored as `DATETIME(3)`.
+- A user's time zone (`users.timezone`) only shapes notification texts.
+- Code uses `Date` in UTC and `Intl` through `#utils/date.js`; never `new Date(string)` without a zone.
+
+## 20. More on security
+
+[SECURITY](SECURITY.md) covers what is protected and what is not. Beyond sign-in, guards and limits:
+
+- **Headers**: in prod a CSP that allows nothing (`default-src 'none'`; none in dev mode, for Swagger UI),
+  `X-Frame-Options: DENY`, and helmet's defaults.
+- **CORS** echoes only `config.cors.allowedOrigins`, with credentials.
+- **Compression** applies to answers only; request bodies are never decompressed.
+- Secrets compare with `timingSafeEqual()`.
+- **Audit**: `writeAudit()` writes an `audit_logs` row inside `withTransaction()` only, so it commits with the action.
+  `action` is a constant of `src/enums/audit-action.js`; `meta` is masked. Only real changes are audited, never
+  refusals a guest can cause.
+
+## 21. Utilities
+
+`src/utils/` holds pure functions with tests that import only other utilities; a helper two modules could use goes
+here. [CORE-API](CORE-API.md) lists them by file.
+
+## 22. npm scripts and tests
+
+The [README](../README.md) lists the scripts.
+
+- `migrate:down` and `migrate:fresh` destroy tables; `alert:test` sends for real.
+- `npm run job` exits `0` when the run is done and `1` when it failed, was refused or was stopped.
+- `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
+  terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
+
+**Tests**: `node:test` and `fastify.inject()`; no mocks of what runs locally. Each utility and public core function has
+a test; a route, its happy path and main refusal.
+
+- `tests/unit/` needs no service. `tests/integration/` runs on real MariaDB and Redis: each file gets its own database
+  (`createTestDb()`) and Redis key prefix; nothing runs `FLUSH`.
+- `tests/helper/session.js` signs in for real to test a protected route.
+- Without the services integration tests are skipped with a message; with `CI` set a skip fails the run.
+
+## 23. Docker and deploy
+
+**`Dockerfile`**: two stages on `node:26.13-alpine3.24`, `npm ci --omit=dev --ignore-scripts`, `NODE_ENV=production`,
+`TZ=UTC`, `USER node`, port 4173, `node src/server.js --host=0.0.0.0`. `upload/` is owned by `node`, so a named volume
+there is writable. `.dockerignore` is an allow-list: `.env*`, keys, `docs/` and `tests/` never reach the image. No
+`HEALTHCHECK` (every process of the image would inherit it): compose has the checks.
+
+**`docker-compose.yml`**, for local development and CI: `mariadb:12.3.4`, `redis:8.12.0-alpine3.23`, and `migrate`,
+`seed`, `api` and `worker` from the image.
+
+- `migrate` then `seed` run once; `api` and `worker` start after them. They read the host's `.env`, with the database
+  and Redis hosts replaced by service names.
+- MariaDB keeps its root account only, with `APP_DATABASE_PASSWORD`. Redis runs its built-in `default` user with
+  `APP_REDIS_PASSWORD` (`--requirepass`), so `.env` has `APP_REDIS_USER=default`. The tests need these broad
+  accounts; production makes its own ([§26]).
+- The image's services run `read_only` with `cap_drop: [ALL]` and memory limits (`api` 512 MB, `worker` 384 MB,
+  `migrate` and `seed` 256 MB); `api` and `worker` share the `upload` volume. Ports on `127.0.0.1` only.
+- `docker compose up --wait` returns once `/health/ready` of the API and the worker pass.
+
+**CI** (`.github/workflows/ci.yml`, every push and pull request): lint; tests on MariaDB and Redis service containers
+(a service container takes no command, so a step sets the Redis password with `redis-cli CONFIG SET requirepass`);
+`npm audit --omit=dev`; then the image: build, `docker compose up --wait`, `/health/ready`, a stop of `api` and
+`worker` that must exit `0`.
+
+## 24. What the starter does not do
+
+Beyond the packages of [§2], on purpose: no passwords ([§9]); no GraphQL; no exported `fastify` singleton or
+inherited API versions ([§5]); no retries in the HTTP client ([§13]); no upload route ([§14]); no refresh grace window
+([§9.4]); no session fingerprinting or per-request activity updates; no service tokens; no table of limit violations
+([§12]); no quiet hours ([§16]); no cron ([§18]); no `:own` or `:any` scopes and no group checks in routes ([§10]).
+
+## 25. Optional modules
+
+Outside the core, in any order; the number names a module in a request to build it.
+
+| No. | Module | Notes |
+|---|---|---|
+| 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
+| 20 | Realtime: SSE, WebSocket | a bus on Redis pub/sub; the session cookie authorizes, each message rechecks the session; the Origin check on the upgrade |
+| 21 | One-time codes, contact verification | 6 digits, 10 minutes, 3 attempts counted in the database, hashed, atomic use |
+| 22 | SMS and Telegram channels, failover | a provider contract (`send`, `parseWebhook`); an SMS fits one segment (70 UCS-2 characters) |
+| 23 | reCAPTCHA | a `preHandler` guard; a low score only alerts (real people get 0.3 without billing) |
+| 24 | `Idempotency-Key` | a `POST` result kept in Redis; a parallel repeat is `409` |
+| 25 | S3 storage | a second storage adapter with signed URLs |
+| 26 | Remote dev sign-in | TOTP or a static key, plus a CIDR allow-list |
+| 27 | Metrics: OpenTelemetry, Prometheus | the `mysql2` tracing channels carry statement values: mask them |
+| 28 | `Deprecation` and `Sunset` headers | on an old version's routes |
+| 29 | Cursor pagination | offset stays the default |
+| 30 | Multi-tenancy | `tenant_id` through the whole core |
+| 31 | Queues for heavy work | |
+| 32 | Feature flags and A/B tests | |
+| 33 | CSV and XLSX export, bulk import | cut import batches to `@@max_allowed_packet` |
+| 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
+| 35 | Full localization of backend texts | |
+| 36 | Clients without a browser | a one-time code in a deep link (PKCE) for tokens in JSON; API keys stored hashed, no wider than their maker |
+| 37 | Telegram Mini App sign-in | check the HMAC and age of `initData`; sign in a guest only, never replacing a session |
+
+## 26. Running in production
+
+### Processes
+
+- API: `node src/server.js`. Worker: `node src/worker.js` with `APP_HEALTH_PORT` (and `--host=0.0.0.0` when probed
+  from outside its container). Migrations first: `node scripts/migrate.js --direction=up`, then
+  `--type=seed --direction=up`.
+- `APP_MODE=prod` is the default; dev mode never runs on a public network.
+- Replicas and several workers are fine. Each process opens up to 10 connections: all pools plus the migrator stay
+  below the server's `max_connections`.
+- The API and the worker share `upload/` (`/app/upload` in the image). Never share it between deployments: each one's
+  cleanup deletes the other's files.
+
+### The database account
+
+| Who | Needs |
+|---|---|
+| API, worker | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on the app's database |
+| `migrate`, `seed` | the same, plus the DDL of their files |
+| `migrate:verify` | every privilege on `migration\_verify\_%` |
+
+```sql
+CREATE USER 'app'@'%' IDENTIFIED BY '<password>';
+GRANT ALL PRIVILEGES ON `app`.* TO 'app'@'%';
+-- only where migrate:verify runs; an unescaped _ matches any character
+GRANT ALL PRIVILEGES ON `migration\_verify\_%`.* TO 'app'@'%';
+```
+
+- A runtime account with DML only suits the API and the worker; the migration step then names an account with DDL.
+- The start requires MariaDB 12.3+ and a `sql_mode` without `ANSI_QUOTES` (or `ANSI`). Keep `binlog_format` at
+  `MIXED` (the default) or `ROW`: under `STATEMENT` sign-ins, writes of groups and users and DML in migrations fail.
+
+### TLS to the database
+
+`APP_DATABASE_CA` names the PEM file of the CA that signed the server's certificate (relative to the working
+directory; `/etc/ssl/certs/ca-certificates.crt` for a public CA). The pool and the scripts then check the chain and
+the name: the certificate must name `APP_DATABASE_HOST`, a host name, never an IP. Without it the connection is plain
+TCP. Mount the file: `.dockerignore` keeps `*.pem` out of the image.
+
+### The Redis account
+
+Keys and channels start with `<APP_NAME>:<APP_DATABASE_NAME>:` (`APP_NAME` defaults to the `name` of `package.json`):
+two deployments on one Redis need another `APP_NAME` or database name. The least the main user needs:
+
+```text
+ACL SETUSER app on ><password> ~<prefix>* &<prefix>* -@all +get +set +mget +getdel +exists +del +unlink +incr +incrby +expire +pexpire +pttl +multi +exec +publish +subscribe +unsubscribe +eval +evalsha +info +ping
+```
+
+- `INFO` matters: the cache reads the server's `run_id`, the health check its eviction policy. Managed Redis often
+  grants `+@all -@dangerous`, which drops it: add `+info`, or cached reads go to the database.
+- A cache Redis of its own needs `get`, `set`, `mget`, `incr`, `unlink`, `multi`, `exec`, `info` and `ping`.
+- The `default` user of `docker-compose.yml` may do anything: development only.
+
+### Eviction
+
+- The main Redis runs `noeviction`: it holds session marks, limiter counters, alert state and, without a cache Redis,
+  the table versions.
+- A cache Redis of its own runs a `volatile-*` policy: versions have no TTL, so only entries go. `allkeys-*` would
+  evict the versions; `noeviction` would refuse writes when full.
+
+### The proxy in front
+
+The app speaks plain HTTP behind a reverse proxy; [SECURITY](SECURITY.md#the-edge-proxy) has the full contract.
+
+- **TLS ends at the proxy**; the app builds its URLs from `APP_PROTOCOL` and `APP_HOST`, never from headers.
+- **Only the proxy reaches the app's port**: `trustProxy: 'loopback,uniquelocal'` believes `X-Forwarded-For` from
+  loopback and private ranges (a literal on purpose: with a hop count Fastify 5 trusts nobody).
+- **It names the client in `X-Forwarded-For` on every request**: a private-address request without it is internal and
+  skips the limiter.
+- **It takes headers up to 16 KB** (the refresh answer sets four cookies: a smaller buffer gives `502` after the
+  rotation, and the next refresh ends the session) and bodies up to 12 MB.
+- It limits by address what the app does not count (unknown paths, preflights), never retries a request, and leaves
+  the app's security and CORS headers alone.
+
+```nginx
+location ~ ^/(api|upload)/ {
+  proxy_pass http://127.0.0.1:4173;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr; # behind another proxy: $proxy_add_x_forwarded_for
+  proxy_buffer_size 16k;                         # the refresh headers pass 4 KB
+  proxy_buffers 8 16k;                           # must grow with proxy_buffer_size
+  client_max_body_size 12m;                      # nginx defaults to 1 MB
+}
+```
+
+### Signals and grace periods
+
+Signal handlers are set only after a successful start; a normal stop never calls `process.exit()`.
+
+| Process | On `SIGTERM` or `SIGINT` | Grace |
+|---|---|---|
+| API | new requests get `503`; handlers 5 s, the pool 5 s, alerts in flight 10 s; then Redis | 30 s |
+| worker | scheduler and outbox stop within 40 s (runs end at their next batch, unstarted rows go back); then the rest | 1 minute |
+| `migrate`, `seed` | `KILL QUERY` on the running statement; exit once the server has undone it (a file with DDL stays dirty) | 1 minute |
+
+### Deploy rules
+
+- Migrations run while the old release still serves, so the schema changes by expand and contract: add what old code
+  does not mind (a column, a table, an index); drop in a later release what no running code reads.
+- A new task or notification type reaches the worker one release before its producer.
+- A rollback is the previous image (a newer migration passes its `migration` check), never across a contract.
+- Back up with `mariadb-dump --single-transaction`: a dump that locks tables over 5 s fails the app's writes
+  ([RECIPES](RECIPES.md#back-up-the-database)).
+
+## 27. Dependencies
+
+Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-apis-before-libraries.md));
+`package-lock.json` pins what `npm ci` installs.
+
+| Package | Version | Why |
+|---|---|---|
+| `fastify`, `fastify-plugin`, `@fastify/autoload` | 5.12.8, 6.0.1, 6.6.0 | the framework; plugins that reach every route; loading plugins and routes by name |
+| `pino`, `pino-pretty` | 10.4.0, 13.2.0 | logs; pretty in dev mode, which the image may run |
+| `ajv`, `ajv-formats` | 8.20.0, 3.0.1 | env validation before Fastify starts; route validators |
+| `mysql2` | 3.26.0 | the MariaDB driver |
+| `ioredis` | 6.1.0 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
+| `@fastify/swagger`, `@fastify/swagger-ui` | 9.9.5, 6.1.5 | OpenAPI 3.1 and its UI, dev mode only |
+| `@fastify/cookie`, `@fastify/jwt` | 11.1.5, 10.2.9 | `Set-Cookie` with `SameSite`; HS256 with a pinned algorithm |
+| `@fastify/helmet`, `@fastify/cors` | 13.2.0, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
+| `@fastify/compress`, `@fastify/rate-limit` | 9.3.1, 11.3.0 | br, gzip, deflate; an atomic Redis script with a memory fallback |
+| `@fastify/multipart`, `@fastify/static` | 10.1.9, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
+| `sharp` | 0.35.6 | JPEG, PNG and WebP under a pixel cap |
+| `nodemailer` | 10.6.2 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
+| `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.16.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
+| `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.14.0 | import rules, the `#…` aliases, Node globals (dev) |
+
+## 28. Known limits
+
+Left as they are on purpose; each is worth a change once it matters. Security trade-offs:
+[SECURITY](SECURITY.md#what-is-not-protected).
+
+- A wait in the pool's queue has no time limit, only a queue length (50).
+- A database that went silent without closing the socket holds `BEGIN`, `COMMIT` and `ROLLBACK` forever.
+- One transaction per context: a second database's transaction inside hides the first (module 19).
+- An empty list in `DELETE … RETURNING`, `UPDATE … ORDER BY … LIMIT` or `IN` under `OR`/`NOT` still reads and locks
+  every row: skip such a statement in code.
+- A statement over `max_allowed_packet` may get no answer: cut bulk inserts to it.
+- A migration checksum covers every character: editing a comment in an applied file stops `up`.
+- `migrate:verify` repeats a file's effects outside its database (`GRANT`, `SET GLOBAL`, other databases) and does not
+  compare triggers, procedures, events, sequences or partitions.
+- A lost answer to a `COMMIT` bumps no version: entries may be stale until their TTL.
+- OIDC has no nonce, so a provider must require PKCE. Basic client credentials are form-encoded (RFC 6749 §2.3.1):
+  test a secret with `+`, `/`, `=` or `:` against the real endpoint.
+- A permanently refused email address is not marked undeliverable (module 21).
+- `isEmail()` is minimal: an unquoted local part may hold `,;:<>()`; a domain takes only letters, marks, digits, `-`
+  and `_`. Delivery is the real check.
+
+[§2]: #2-stack
+[§5]: #5-the-app-buildapp-the-context-plugins-routes
+[§6.3]: #63-the-lexer-and-the-operations-on-sql
+[§6.5]: #65-the-cache-versions-of-tables
+[§6.7]: #67-migrations
+[§7]: #7-schemas-one-source-of-truth
+[§8]: #8-the-format-of-answers
+[§9]: #9-authentication
+[§9.4]: #94-refresh-theft-and-races
+[§9.6]: #96-oidc
+[§9.7]: #97-dev-sign-in
+[§10]: #10-authorization-groups-and-scopes
+[§11]: #11-guards-in-one-line
+[§12]: #12-rate-limit
+[§13]: #13-http-in-and-out
+[§14]: #14-files
+[§15]: #15-notifications-the-outbox-and-the-worker
+[§16]: #16-alerts
+[§18]: #18-the-scheduler-and-cleanups
+[§19]: #19-time-in-utc
+[§20]: #20-more-on-security
+[§25]: #25-optional-modules
+[§26]: #26-running-in-production
+[§27]: #27-dependencies

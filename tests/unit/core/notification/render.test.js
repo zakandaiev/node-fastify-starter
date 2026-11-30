@@ -30,8 +30,10 @@ const LEAKED_VALUES = Object.freeze(['undefined', 'null', 'NaN', '[object Object
 
 const SIGNATURE_DELIMITER = '\n-- \n';
 
-function run(fn) {
-  return runInContext(createContext({ config: CONFIG, log: createLogger(CONFIG.logger) }), fn);
+const OFF_SITE_MESSAGE = /: the web message of 'user\.welcome' requires a "url" that is a path of the site or null$/;
+
+function run(fn, config = CONFIG) {
+  return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
 }
 
 function render(options) {
@@ -175,6 +177,15 @@ describe('renderNotification(): refusals', () => {
 
   test('throws without its options', () => {
     assert.throws(() => run(() => renderNotification()), TypeError);
+  });
+
+  test('throws on a web message whose url leads off the site: a link of config.notification.links that is no path of it', () => {
+    ['https://evil.test/', '//evil.test/', 'settings/sessions'].forEach((home) => {
+      const config = createTestConfig({ notification: { links: { ...CONFIG.notification.links, home } } });
+      const renderWelcome = () => run(() => renderNotification({ type: NOTIFICATION_TYPE.USER_WELCOME, channel: NOTIFICATION_CHANNEL.WEB, payload: {} }), config);
+
+      assert.throws(renderWelcome, { name: 'TypeError', message: OFF_SITE_MESSAGE }, home);
+    });
   });
 });
 

@@ -6,6 +6,9 @@ export function createDbConfig(env) {
     user: env.APP_DATABASE_USER,
     password: env.APP_DATABASE_PASSWORD,
 
+    // The PEM file of the CA the certificate of the server must chain to, for TLS with the name checked; null: plain TCP.
+    caFile: env.APP_DATABASE_CA ?? null,
+
     // The pools of every process (API replicas, worker) plus the migrator must stay below max_connections.
     connectionLimit: 10,
     queueLimit: 50,

@@ -3,8 +3,9 @@ import { isNonEmptyString, isString, toString } from '#utils/type.js';
 import { BlockList, isIP } from 'node:net';
 
 export const EMAIL_MAX_LENGTH = 254;
-// Minimal on purpose: the real filter is the delivery of a message. A label cannot hold a dot, so the match is linear.
-const EMAIL_REGEXP = /^[^\s@\p{Cc}]+@[^\s@.\p{Cc}]+(?:\.[^\s@.\p{Cc}]+)+$/v;
+// Minimal on purpose: the real filter is the delivery of a message. A label of the domain holds what a host takes, as
+// the EHLO name is made of it; it cannot hold a dot, so the match is linear.
+const EMAIL_REGEXP = /^[^\s@\p{Cc}]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
 
 // The longest address that browsers, proxies and CDNs all take.
 export const URL_MAX_LENGTH = 2048;

@@ -341,7 +341,11 @@ async function runInTime(run) {
   timer.unref();
 
   try {
-    return await runHandler(run);
+    const outcome = await runHandler(run);
+
+    // Read as the work ends: a stop() that lands while the outcome is recorded must not turn a run that reached its
+    // ceiling into a stopped one.
+    return { ...outcome, isStopped: run.isStopped };
   } finally {
     clearTimeout(timer);
   }
@@ -361,19 +365,19 @@ async function recordOutcome(run, outcome) {
   }
 }
 
-function readDoneMessage(run, outcome) {
+function readDoneMessage(outcome) {
   if (!outcome.isCapped) {
     return DONE_MESSAGE;
   }
 
-  return run.isStopped
+  return outcome.isStopped
     ? STOPPED_MESSAGE
     : CAPPED_MESSAGE;
 }
 
 function logDone(run, outcome) {
   const { log } = getContext();
-  const message = readDoneMessage(run, outcome);
+  const message = readDoneMessage(outcome);
   const fields = {
     job: {
       ...describeRun(run),
@@ -721,7 +725,7 @@ async function claimAndRun(job, signal) {
     status: outcome.status,
     count: outcome.count,
     isCapped: outcome.isCapped,
-    isStopped: run.isStopped,
+    isStopped: outcome.isStopped,
     error: outcome.error,
   };
 }

@@ -1,19 +1,22 @@
+import { resolvePath } from '#config/path.js';
 import { TABLE } from '#enums/table.js';
 import { runMigrate } from '#root/scripts/migrate.js';
+import { createAlertReceiver, NO_THROTTLE, readBlock } from '#root/tests/helper/alert.js';
 import { waitFor } from '#root/tests/helper/async.js';
 import {
-  connectAdmin,
   countSessionsLeft,
   createDatabaseName,
   createDownEnv,
   createGate,
   createTestDb,
   findSessionId,
+  findSleepingSessionId,
 } from '#root/tests/helper/db.js';
 import {
   createMigrationDir,
   describeDirtyRefusal,
   describeTarget,
+  holdMigratorLock,
   listReferenceNames,
   listTableNames,
   loseMigratorLock,
@@ -27,8 +30,10 @@ import {
   REPOSITORY_SEEDS,
   REPOSITORY_TABLES,
   runMigrateProcess,
+  startMigrateProcess,
   writeMigrationFiles,
 } from '#root/tests/helper/migration.js';
+import { listAddedStopHandlers, listStopHandlers, waitForOutput } from '#root/tests/helper/process.js';
 import { createFakeRedis, createTestRedis, REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { unique } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
@@ -37,6 +42,7 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const DEFAULT_MODE = 'prod';
 const DEV = Object.freeze({ APP_MODE: 'dev' });
@@ -46,8 +52,6 @@ const PATH_SEPARATOR = '/';
 const TIME_REGEXP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/;
 const DURATION_REGEXP = /\b\d+ ms\b/;
 const DIRECTORY_REGEXP = /(?<=created: ).*\//;
-
-const LOCK_PREFIX = 'migrator:';
 
 // Either way: the clock of the database steps back by about 1.4 s now and then, so a moment it wrote can be ahead of it.
 const RECENT_SECONDS = 5;
@@ -119,6 +123,22 @@ const SET_COMMAND = 'SET';
 
 const VERSIONS_MOVED = 'every version moved';
 const VERSIONS_KEPT = 'no version moved';
+
+// Writes a row, then sleeps far longer than a test may run: a run caught there ends by its signal, or the test fails
+// on its limit.
+const SLEEP_MARK = 'awaits_the_signal';
+const SLEEPING = Object.freeze({
+  '0002_sleeping.up.sql': `INSERT INTO users (id, email) VALUES (1, 'first@example.com');\nSELECT SLEEP(60) AS ${SLEEP_MARK};\n`,
+});
+const HANG_TIMEOUT_MS = 10000;
+
+// A line on stdin is SIGTERM to the script: a stop also where no signal can be sent.
+const STOP_ON_INPUT = Object.freeze({ NODE_OPTIONS: `--import=${pathToFileURL(resolvePath('tests/fixture/stop-on-input.js')).href}` });
+const STOP_LINE = 'stop\n';
+
+const FAILED_TITLE = 'Migration failed';
+const WAITING_LINE = '⏳ Migration waiting: another migrator holds the lock of the database';
+const LOCK_WAITERS_SQL = "SELECT id FROM information_schema.processlist WHERE db = :database AND state = 'User lock'";
 
 // A cache Redis that is down, waited for a short while: a run waits for it as long as its connectTimeout.
 const CACHE_REDIS_DOWN = Object.freeze({
@@ -264,6 +284,11 @@ function describeStaleCache(label, client) {
 // The keys a fake Redis was asked to set, each once.
 function readSetKeys(fake) {
   return unique(fake.commands.filter(([name]) => name.toUpperCase() === SET_COMMAND).map(([, key]) => key)).toSorted();
+}
+
+// What the alerts a receiver got say: the title and the message of the error of each.
+function readAlerts(receiver) {
+  return receiver.requests.map((request) => [request.body.title, readBlock(request.body, 'Error').message]);
 }
 
 describe('migrate: the cycle of a migration', { skip }, () => {
@@ -872,21 +897,16 @@ describe('migrate: another build and another migrator', { skip }, () => {
 
   test('says that it waits while another migrator holds the lock of the database, and goes on once the lock is free', async (t) => {
     const directory = await createMigrationDir(t, USERS);
-    const holder = await connectAdmin();
-    const lock = `${LOCK_PREFIX}${testDb.name}`;
+    const holder = await holdMigratorLock(t, testDb);
     const waiting = '⏳ Migration waiting: another migrator holds the lock of the database';
     const lines = [];
-
-    t.after(() => holder.end());
-    await holder.query('SELECT GET_LOCK(?, 0)', [lock]);
-
     const running = migrate(['--direction=up'], { directory, lines });
 
     t.after(() => running);
     await waitFor(() => lines.includes(waiting), 'the line about the wait');
 
     assert.deepEqual(await migrate(['--direction=status'], { directory }), { code: 0, lines: [target('Migration'), '⏳ 0001_users: pending'] });
-    await holder.query('SELECT RELEASE_LOCK(?)', [lock]);
+    await holder.end();
 
     assert.deepEqual(await running, {
       code: 0,
@@ -902,12 +922,10 @@ describe('migrate: another build and another migrator', { skip }, () => {
 
   test('refuses to roll back while another migrator holds the lock, instead of waiting, and names the connection whose KILL frees it', async (t) => {
     const directory = await createMigrationDir(t, USERS);
-    const holder = await connectAdmin();
 
-    t.after(() => holder.end());
     await migrate(['--direction=up'], { directory });
 
-    const [[{ id }]] = await holder.query('SELECT CONNECTION_ID() AS id, GET_LOCK(?, 0)', [`${LOCK_PREFIX}${testDb.name}`]);
+    const { id } = await holdMigratorLock(t, testDb);
     const refused = await migrate(['--direction=down'], { directory });
 
     assert.deepEqual(refused, {
@@ -1375,6 +1393,14 @@ describe('migrate: as a process', { skip }, () => {
     assert.deepEqual([run.code, describeVersionChange(before, await readTableVersions(prefix))], [0, VERSIONS_MOVED]);
   });
 
+  test('prints no line of its Redis client while Redis is down: the run tells of the cache itself, when it has something to bump', async (t) => {
+    assert.deepEqual(await migrateAsProcess(t, ['--direction=down'], { env: REDIS_DOWN_ENV }), {
+      code: 0,
+      lines: [target('Migration'), '⚠️ Migration cancelled: nothing to do'],
+      stderr: '',
+    });
+  });
+
   test('refuses a flag that npm has swallowed, in one line and before it goes anywhere: nothing is rolled back', async (t) => {
     const directory = await createMigrationDir(t, USERS);
 
@@ -1391,5 +1417,82 @@ describe('migrate: as a process', { skip }, () => {
       },
     ]);
     assert.deepEqual(await listTableNames(testDb), ['_migrations', 'users']);
+  });
+});
+
+describe('migrate: a signal and the alert of a failure', { skip }, () => {
+  beforeEach(() => testDb.reset());
+
+  test('stops the file it runs at the first signal, ends with the code 1 and a last line that says so, and leaves no handler of a signal behind', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const directory = await createMigrationDir(t, { ...USERS, ...SLEEPING });
+    const handlers = listStopHandlers();
+    const running = migrate(['--direction=up'], { directory });
+
+    t.after(() => Promise.allSettled([running]));
+    await findSleepingSessionId(testDb, SLEEP_MARK);
+
+    const added = listAddedStopHandlers(handlers);
+
+    added.forEach((listener) => listener('SIGINT'));
+
+    assert.deepEqual(await running, {
+      code: 1,
+      lines: [
+        target('Migration'),
+        ...describeFiles('Migration', ['0001_users'], 'up'),
+        '⏳ Migration started: 0002_sleeping.up.sql',
+        '❌ Migration failed: Stopped by a signal: 0002_sleeping.up.sql: statement 2 failed: Query execution was interrupted; nothing of the file was applied',
+      ],
+    });
+    assert.equal(added.length, 1);
+    assert.deepEqual(listStopHandlers(), handlers);
+    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), []);
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', 'users']);
+  });
+
+  test('alerts a run of up or down that failed in prod mode, with its error: not one that passed, one in dev mode, a dry run nor a verify', async (t) => {
+    const receiver = await createAlertReceiver(t);
+    const alerting = { alert: { throttleWindow: NO_THROTTLE } };
+    const prod = testDb.open({ ...alerting, env: receiver.env.webhook }, t);
+    const dev = testDb.open({ ...alerting, env: { ...receiver.env.webhook, ...DEV } }, t);
+    const directory = await createMigrationDir(t, { ...USERS, ...BROKEN });
+    const dirtyRefusal = describeDirtyRefusal({ id: '0004_broken', version: 4, checksum: sha256(BROKEN['0004_broken.up.sql']) });
+    const runs = await mapSeries([
+      [['--direction=up', '--names=users'], prod],
+      [['--direction=up'], prod],
+      [['--direction=up'], dev],
+      [['--direction=up', '--dry-run'], prod],
+      [['--direction=verify'], prod],
+      [['--direction=down'], prod],
+    ], async ([args, pool]) => (await migrate(args, { directory, pool })).code);
+
+    assert.deepEqual(runs, [0, 1, 1, 1, 1, 1]);
+    assert.deepEqual(readAlerts(receiver), [
+      [FAILED_TITLE, "0004_broken.up.sql: statement 2 failed: Table 'halves' already exists; the migration is left dirty"],
+      [FAILED_TITLE, dirtyRefusal],
+    ]);
+  });
+
+  test('as a process: stops its wait for the lock at the first signal, exits with the code 1 and says so in its last line, and alerts the stop in prod mode', async (t) => {
+    const receiver = await createAlertReceiver(t);
+
+    await holdMigratorLock(t, testDb);
+
+    const script = await startMigrateProcess(t, { ...testDb.env, ...receiver.env.webhook }, ['--direction=up'], STOP_ON_INPUT);
+
+    await waitForOutput(script, new RegExp(WAITING_LINE));
+    await waitFor(async () => (await testDb.readRows(LOCK_WAITERS_SQL, { database: testDb.name })).length === 1, 'the script to wait for the lock on the server');
+    script.child.stdin.write(STOP_LINE);
+
+    const { code, stdout, stderr } = await script.exit;
+    const stopped = `Stopped by a signal while it waited for the lock of the database "${testDb.name}": nothing was run`;
+
+    assert.deepEqual({ code, lines: stdout.trimEnd().split(LINE_BREAK), stderr }, {
+      code: 1,
+      lines: [target('Migration'), WAITING_LINE, `❌ Migration failed: ${stopped}`],
+      stderr: '',
+    });
+    assert.deepEqual(readAlerts(receiver), [[FAILED_TITLE, stopped]]);
+    assert.deepEqual(await listTableNames(testDb), []);
   });
 });

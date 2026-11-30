@@ -7,6 +7,7 @@ import { createDb } from '#core/db/index.js';
 import { assertMigrated } from '#core/db/migrator.js';
 import { describeError } from '#core/error/describe.js';
 import { createLogger } from '#core/logger/index.js';
+import { handleStopSignals } from '#core/process/index.js';
 import { createRedisClients } from '#core/redis/index.js';
 import { runJobOnce } from '#core/scheduler/index.js';
 import { createStorage } from '#core/storage/index.js';
@@ -22,8 +23,6 @@ const LOG_LEVEL = 'warn';
 
 const CAPPED_NOTE = ' (stopped at its ceiling: the rest waits for the next run)';
 const STOPPED_NOTE = ': the rest waits for the next run';
-
-const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -47,29 +46,16 @@ function connectRedis(clients) {
   return Promise.all([clients.redis.whenReady(), clients.cacheRedis.whenReady()]);
 }
 
-function removeHandler(handler) {
-  STOP_SIGNALS.forEach((signal) => process.off(signal, handler));
-
-  return true;
-}
-
-// Only around the run, and once for both signals: a start that hangs on its database still ends at the first signal,
-// and a second one of either kind during the run ends a run whose statement does not answer, as a process without a
-// handler ends.
-async function runUntilSignal(name) {
+// Only around the run: a start that hangs on its database still ends at the first signal, and a later one during the
+// run ends a run whose statement does not answer.
+async function runUntilSignal(name, config) {
   const controller = new AbortController();
-
-  function onSignal() {
-    removeHandler(onSignal);
-    controller.abort();
-  }
-
-  STOP_SIGNALS.forEach((signal) => process.on(signal, onSignal));
+  const removeStopHandler = handleStopSignals({ stop: () => controller.abort(), echoWindow: config.app.signalEchoWindow });
 
   try {
     return await runJobOnce(name, { signal: controller.signal });
   } finally {
-    removeHandler(onSignal);
+    removeStopHandler();
   }
 }
 
@@ -92,7 +78,7 @@ async function runInServices(name, config) {
     await runInContext(context, () => assertMigrated());
     await connectRedis(clients);
 
-    return await runInContext(context, () => runUntilSignal(name));
+    return await runInContext(context, () => runUntilSignal(name, config));
   } finally {
     await closeRedisAfterAlerts(clients);
     await db.close();

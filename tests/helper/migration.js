@@ -8,8 +8,13 @@ import {
 import { MIGRATION_DIRECTION } from '#enums/migration-direction.js';
 import { waitFor } from '#root/tests/helper/async.js';
 import { createTestEnv, TEST_ENV } from '#root/tests/helper/config.js';
-import { DATABASE_PREFIX, killSession, toLikePattern } from '#root/tests/helper/db.js';
-import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import {
+  connectAdmin,
+  DATABASE_PREFIX,
+  killSession,
+  toLikePattern,
+} from '#root/tests/helper/db.js';
+import { createWorkDir, runNode, startNode } from '#root/tests/helper/process.js';
 import { connectAdmin as connectRedisAdmin, readRedisEnv, removeKeys } from '#root/tests/helper/redis.js';
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -18,6 +23,7 @@ import { parseArgs } from 'node:util';
 
 const MIGRATE = 'scripts/migrate.js';
 const LOCK_PREFIX = 'migrator:';
+const LOCK_GRANTED = 1;
 
 const CHANGING_DIRECTIONS = Object.freeze([MIGRATION_DIRECTION.UP, MIGRATION_DIRECTION.DOWN, MIGRATION_DIRECTION.FRESH]);
 
@@ -124,6 +130,21 @@ export function readAppliedRows(pool) {
 
 export async function readDirtyMarks(pool) {
   return (await readAppliedRows(pool)).map((row) => [row.name, row.is_dirty]);
+}
+
+// A session that holds a lock of the migrator on the database of a pool with nothing at work behind it: the lock of the
+// database, as another migrator at work or one that hangs holds it, or under another prefix the lock of a running file,
+// as a file whose client is gone leaves it. Resolves with the id of the session and with what ends it.
+export async function holdMigratorLock(t, pool, prefix = LOCK_PREFIX) {
+  const holder = await connectAdmin();
+
+  t.after(() => holder.end());
+
+  const [[{ id, taken }]] = await holder.query('SELECT CONNECTION_ID() AS id, GET_LOCK(?, 0) AS taken', [`${prefix}${pool.config.db.database}`]);
+
+  assert.equal(taken, LOCK_GRANTED);
+
+  return { id, end: () => holder.end() };
 }
 
 // The session a migrator at work on the database of a pool keeps its lock on, null when there is none.
@@ -297,20 +318,36 @@ async function removeKeysAfter(t, prefix) {
 // The script as npm runs it. From the project root it would work on the developer's database and "make" would write
 // into the repository, so: a test database in the .env and in "systemEnv" (a shell variable wins over the file),
 // "make" as a dry run only; a run that may change the database has the Redis keys of its prefix removed after the test.
-export async function runMigrateProcess(t, env, args, systemEnv = {}) {
+async function prepareMigrateProcess({
+  t, env, args, systemEnv, signature,
+}) {
   const database = systemEnv.APP_DATABASE_NAME ?? env.APP_DATABASE_NAME;
 
   if (![env.APP_DATABASE_NAME, database].every((name) => String(name).startsWith(DATABASE_PREFIX))) {
-    throw new Error(`runMigrateProcess(t, env, args) works on a database of the tests only: APP_DATABASE_NAME must start with ${DATABASE_PREFIX}`);
+    throw new Error(`${signature} works on a database of the tests only: APP_DATABASE_NAME must start with ${DATABASE_PREFIX}`);
   }
 
   if (isMakeForReal(args)) {
-    throw new Error('runMigrateProcess(t, env, args) runs --direction=make with --dry-run only: the files would be written into the repository');
+    throw new Error(`${signature} runs --direction=make with --dry-run only: the files would be written into the repository`);
   }
 
   if (isChangingRun(args)) {
     await removeKeysAfter(t, readScriptKeyPrefix(database));
   }
 
-  return runNode(MIGRATE, { args, cwd: await createWorkDir(t, { ...TEST_ENV, ...readRedisEnv(), ...env }), env: systemEnv });
+  return { args, cwd: await createWorkDir(t, { ...TEST_ENV, ...readRedisEnv(), ...env }), env: systemEnv };
+}
+
+export async function runMigrateProcess(t, env, args, systemEnv = {}) {
+  return runNode(MIGRATE, await prepareMigrateProcess({
+    t, env, args, systemEnv, signature: 'runMigrateProcess(t, env, args)',
+  }));
+}
+
+// The same script, running while the test acts on it: a stop, say, where NODE_OPTIONS of "systemEnv" preloads
+// tests/fixture/stop-on-input.js.
+export async function startMigrateProcess(t, env, args, systemEnv = {}) {
+  return startNode(MIGRATE, await prepareMigrateProcess({
+    t, env, args, systemEnv, signature: 'startMigrateProcess(t, env, args)',
+  }));
 }

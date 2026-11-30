@@ -13,6 +13,7 @@ import {
   bindMigrator,
   createMigrationDir,
   createMigrationEvents,
+  holdMigratorLock,
   listTableNames,
   loseMigratorLock,
   MIGRATION_TEXT,
@@ -32,7 +33,6 @@ const { SEED } = MIGRATION_TYPE;
 
 const LOCK_PREFIX = 'migrator:';
 const FILE_LOCK_PREFIX = 'migrator-file:';
-const LOCK_GRANTED = 1;
 
 // What the list of sessions shows of a rival that asks for the lock of a running file, of a migrator that waits
 // for the lock of the database and of a file that waits for the table of ADD_NAME.
@@ -294,21 +294,6 @@ function loseLockBefore(fileName) {
   };
 }
 
-// A session that holds a lock of the migrator with nothing at work behind it: the lock of the database, as
-// a migrator that hangs leaves it, or the lock of a running file, as a file whose client is gone leaves it.
-// Resolves with the id of the session and with what ends it.
-async function holdLock(t, prefix) {
-  const holder = await connectAdmin();
-
-  t.after(() => holder.end());
-
-  const [[{ id, taken }]] = await holder.query('SELECT CONNECTION_ID() AS id, GET_LOCK(?, 0) AS taken', [`${prefix}${testDb.name}`]);
-
-  assert.equal(taken, LOCK_GRANTED);
-
-  return { id, end: () => holder.end() };
-}
-
 // A session of the test database that is no migrator, for what a file of another migrator would do there.
 async function connectRival(t) {
   const rival = await connectAdmin();
@@ -379,7 +364,7 @@ describe('migrator: the lock of a database', { skip: testDb.skip }, () => {
     const directory = await createMigrationDir(t, USERS);
     const impatient = testDb.open({ db: { migrationLockTimeout: SHORT_LOCK_TIMEOUT } }, t);
     const { events, hooks } = createMigrationEvents();
-    const { id: holder } = await holdLock(t, LOCK_PREFIX);
+    const { id: holder } = await holdMigratorLock(t, testDb);
     const { error, waitedMs } = await timeRejection(up({ directory, ...hooks }, impatient));
 
     assert.equal(error.message, `Another migrator has held the lock of the database "${testDb.name}" for longer than ${SHORT_LOCK_TIMEOUT}, ${describeHolder(holder)}`);
@@ -399,7 +384,7 @@ describe('migrator: the lock of a database', { skip: testDb.skip }, () => {
     const account = await testDb.createOwner(t, [], { limit: `MAX_STATEMENT_TIME ${SHORT_STATEMENT_LIMIT_SECONDS}` });
     const limited = testDb.open({ env: account, db: { migrationLockTimeout: LONGER_LOCK_TIMEOUT } }, t);
     const directory = await createMigrationDir(t, USERS);
-    const { id: holder } = await holdLock(t, LOCK_PREFIX);
+    const { id: holder } = await holdMigratorLock(t, testDb);
     const { error, waitedMs } = await timeRejection(up({ directory }, limited));
 
     assert.equal(error.message, `Another migrator has held the lock of the database "${testDb.name}" for longer than ${LONGER_LOCK_TIMEOUT}, ${describeHolder(holder)}`);
@@ -575,7 +560,7 @@ describe('migrator: the lock of a database', { skip: testDb.skip }, () => {
   test('tells a wait for the lock that KILL QUERY has cut as a cut wait, not as a migrator that held on for too long: the run applies nothing', async (t) => {
     const directory = await createMigrationDir(t, USERS);
     const { events, hooks } = createMigrationEvents();
-    const { id: holder } = await holdLock(t, LOCK_PREFIX);
+    const { id: holder } = await holdMigratorLock(t, testDb);
     const waiting = timeRejection(up({ directory, ...hooks }));
 
     t.after(() => Promise.allSettled([waiting]));
@@ -954,7 +939,7 @@ describe('migrator: a lost connection', { skip: testDb.skip }, () => {
 
   test('refuses in the same words beside a session that only holds the lock of a running file, with no statement at work, and runs once that session has ended', async (t) => {
     const directory = await createMigrationDir(t, USERS);
-    const idler = await holdLock(t, FILE_LOCK_PREFIX);
+    const idler = await holdMigratorLock(t, testDb, FILE_LOCK_PREFIX);
 
     await assert.rejects(up({ directory }), { message: describeOrphan(idler.id) });
     assert.equal(await readCommand(idler.id), IDLE);
@@ -1010,7 +995,7 @@ describe('migrator: a lost connection', { skip: testDb.skip }, () => {
     const directory = await createMigrationDir(t, USERS);
     const { sessionId } = await readLocks(single);
 
-    await holdLock(t, LOCK_PREFIX);
+    await holdMigratorLock(t, testDb);
 
     const error = await rejectionOf(up({ directory, onLockWait: () => killSession(testDb, sessionId) }, single));
 

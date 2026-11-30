@@ -13,6 +13,7 @@ import {
 } from '#core/scheduler/runs.js';
 import { JOB } from '#enums/job.js';
 import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
+import { TABLE } from '#enums/table.js';
 import {
   accept,
   createAlertReceiver,
@@ -21,7 +22,7 @@ import {
   readTitles,
 } from '#root/tests/helper/alert.js';
 import { waitFor } from '#root/tests/helper/async.js';
-import { createDownDb, createTestDb } from '#root/tests/helper/db.js';
+import { createDownDb, createTestDb, findSessionId } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTcpProxy } from '#root/tests/helper/redis.js';
@@ -29,7 +30,7 @@ import { getServiceAddress } from '#root/tests/helper/service.js';
 import { sortBy } from '#utils/array.js';
 import { mapSeries, runBatches, sleep } from '#utils/async.js';
 import { convertMsToString, convertStringToMs, toDate } from '#utils/date.js';
-import { uuidv7 } from '#utils/id.js';
+import { isUuid, uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import {
@@ -38,6 +39,7 @@ import {
   describe,
   test,
 } from 'node:test';
+import { inspect } from 'node:util';
 
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
@@ -99,6 +101,9 @@ const NO_SETTINGS_REASON = 'the job has no settings in config.schedule.jobs';
 
 // The statement of a claim, which the proxy loses the answer to once the server has run it.
 const CLAIM_MARK = 'INSERT INTO job_runs';
+const FINISH_MARK = 'UPDATE job_runs';
+
+const CEILING_RESULT = Object.freeze({ count: 2, isCapped: true, cursor: 'at-the-ceiling' });
 
 const RUNS_SQL = 'SELECT * FROM job_runs WHERE job = :job ORDER BY slot';
 const RUN_SQL = 'SELECT * FROM job_runs WHERE job = :job AND slot = :slot';
@@ -254,12 +259,45 @@ function waitForTicks(schedulers) {
   return waitFor(() => schedulers.every((scheduler) => scheduler.readState().lastTickPerfNow !== null), 'the first tick of every scheduler');
 }
 
+// Until its first tick is over, a scheduler has no run under way yet either: a list without the job tells nothing then.
+async function waitForRunEnd(scheduler, slot) {
+  await waitForTicks([scheduler]);
+  await waitFor(() => !scheduler.readState().running.includes(NAME), `the run of ${NAME} to end`);
+
+  return readRun(NAME, slot);
+}
+
 function waitForTitle(receiver, title) {
   return waitFor(() => receiver.requests.find((request) => request.body.title === title), `the alert "${title}"`);
 }
 
 function describeRows(rows) {
   return rows.map((row) => [row.slot.toISOString(), row.status]);
+}
+
+// A job that reaches its ceiling once the keeper holds the row of its run: the record of its outcome waits for the row
+// until the keeper lets it go. whenRecording() resolves once that record is on its way; a run that ends first, as one
+// that fails before the hold, fails the test with what "ending" gives instead of leaving it waiting.
+function createHeldJob(keeper) {
+  const held = Promise.withResolvers();
+  const job = createJob(async ({ slot }) => {
+    const { id } = await readRun(NAME, slot);
+
+    await keeper.holdRow(TABLE.JOB_RUNS, id);
+    held.resolve(id);
+
+    return CEILING_RESULT;
+  });
+
+  async function whenRecording(ending) {
+    const heldId = await Promise.race([held.promise, ending]);
+
+    assert.ok(isUuid(heldId), `The run has ended, or never started, before the keeper held its row: ${inspect(heldId)}`);
+
+    return findSessionId(testDb, `${FINISH_MARK}%${heldId}`);
+  }
+
+  return { handler: job.handler, whenRecording };
 }
 
 describe('startScheduler', { skip: testDb.skip }, () => {
@@ -451,6 +489,28 @@ describe('startScheduler', { skip: testDb.skip }, () => {
     assert.deepEqual(job.calls.map((call) => call.cursor), [null, 4]);
     assert.deepEqual(seen, items);
     assert.equal(await testDb.run(() => readLastCursor(NAME)), null);
+  });
+
+  test('ends a run that reached its ceiling capped also when stop() comes while its outcome is recorded: its work was over', async (t) => {
+    const slots = await readSlots();
+    const sink = createLogSink();
+    const keeper = await testDb.openKeeper(t);
+    const job = createHeldJob(keeper);
+    const replica = openReplica(t, { jobs: toJobs(slots.schedule, [NAME]), sink });
+    const scheduler = replica.start({ [NAME]: job.handler });
+
+    await job.whenRecording(waitForRunEnd(scheduler, slots.current));
+
+    const stopping = scheduler.stop();
+
+    await keeper.release();
+    await stopping;
+
+    assert.deepEqual(findLogLines(sink, CAPPED_MESSAGE).map((line) => [line.level, pick(line.job, ['name', 'count', 'isCapped'])]), [
+      [LOG_LEVEL.WARN, { name: NAME, count: CEILING_RESULT.count, isCapped: true }],
+    ]);
+    assert.equal(findLogLines(sink, STOPPED_MESSAGE).length, 0);
+    assert.deepEqual(pick(await readRun(NAME, slots.current), ['status', 'result']), { status: DONE, result: CEILING_RESULT });
   });
 
   test('ends a run that its timeout aborted done and capped, and the next run goes on from its cursor', async (t) => {
@@ -740,6 +800,28 @@ describe('runJobOnce', { skip: testDb.skip }, () => {
       error: null,
     });
     assert.deepEqual((await readRuns()).map((row) => [row.status, row.result]), [[DONE, { count: 2, isCapped: true, cursor: null }]]);
+  });
+
+  test('answers a run that reached its ceiling capped, not stopped, when its signal comes while its outcome is recorded', async (t) => {
+    const slots = await readSlots();
+    const keeper = await testDb.openKeeper(t);
+    const job = createHeldJob(keeper);
+    const controller = new AbortController();
+    const replica = openReplica(t, { jobs: toJobs(slots.schedule, [NAME]) });
+    const running = replica.runOnce(NAME, { [NAME]: job.handler }, { signal: controller.signal });
+
+    await job.whenRecording(running);
+    controller.abort();
+    await keeper.release();
+
+    assert.deepEqual(await running, {
+      status: DONE,
+      count: CEILING_RESULT.count,
+      isCapped: true,
+      isStopped: false,
+      error: null,
+    });
+    assert.deepEqual((await readRuns()).map((row) => [row.status, row.result]), [[DONE, CEILING_RESULT]]);
   });
 
   test('refuses a run whose signal ended before its claim, and writes no row', async (t) => {

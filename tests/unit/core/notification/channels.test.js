@@ -233,6 +233,13 @@ describe('createEmailTransportOptions()', () => {
     assert.equal(readSmtpOptions({ APP_SMTP_FROM: 'noreply@пошта.укр' }).name, 'xn--80a1acn3a.xn--j1amh');
   });
 
+  test('names the domain of the From address in EHLO as it is written when the domain has no ASCII form', () => {
+    // A label that mixes a left-to-right and a right-to-left letter breaks the bidi rule of IDNA.
+    const domain = `relay${String.fromCharCode(0x05D0)}.test`;
+
+    assert.equal(readSmtpOptions({ APP_SMTP_FROM: `noreply@${domain}` }).name, domain);
+  });
+
   test('refuses settings that are no settings of SMTP', () => {
     const settings = SMTP_CONFIG.notification.email;
     const broken = [
@@ -401,6 +408,11 @@ describe('classifyEmailError(): refused, a refusal of the app', () => {
     {
       what: 'a status of the recipient on RCPT that names the refused recipient beside another address',
       error: refuseRecipient('550 5.1.1 <anna@example.com>: Recipient address rejected; from=<noreply@app.test>'),
+      reason: EMAIL_FAILURE_REASON.SENDER,
+    },
+    {
+      what: 'a status of the recipient on RCPT that names an address while the error lists no refused recipients',
+      error: refuseRecipient('550 5.1.1 <anna@example.com>: Recipient address rejected: User unknown', null),
       reason: EMAIL_FAILURE_REASON.SENDER,
     },
     {

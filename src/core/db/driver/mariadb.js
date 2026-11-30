@@ -27,6 +27,8 @@ import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds 
 import { compact } from '#utils/object.js';
 import { isArray, isFunction, isNonEmptyString } from '#utils/type.js';
 import { createConnection, createPool } from 'mysql2/promise';
+import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 
 const CLIENT_TIME_ZONE = 'Z';
 const SESSION_TIME_ZONE = '+00:00';
@@ -119,6 +121,11 @@ const SCRIPT_SAVEPOINT = 'script_start';
 const SAVEPOINT_SQL = `SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 const UNDO_SQL = `ROLLBACK TO SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 
+// Stops the statement a session runs and leaves the session. The server answers that statement with "Query execution was
+// interrupted" and runs no statement of its text after it, unless the statement takes the kill for its answer:
+// GET_LOCK() ends with NULL, DO SLEEP() with no error, and the text goes on.
+const KILL_SQL = 'KILL QUERY :id';
+
 // MariaDB keeps as JSON more than JSON.parse reads ("1.", "[1e]", "\d" in a string). Thrown in the row parser of
 // mysql2, the error would leave the rest of the result set to a connection with no statement to read it, and the
 // connection would be lost. run() fails the statement after its last row; a script drops its rows unread.
@@ -153,6 +160,20 @@ function castField(field, next, onUnreadableJson) {
     : text === BOOLEAN_TRUE;
 }
 
+// Without verifyIdentity mysql2 takes any certificate the CA has signed, and with the system bundle any public site.
+// It gives TLS no name for an IP address, and Node then checks the certificate against "localhost".
+function toSslOptions(config) {
+  if (!isNonEmptyString(config.caFile)) {
+    return false;
+  }
+
+  if (isIP(config.host)) {
+    throw new TypeError('config.db.caFile requires config.db.host to be a host name, not an IP address: mysql2 gives TLS no name for an address, and the certificate of the server would be checked against "localhost"');
+  }
+
+  return { ca: readFileSync(config.caFile, 'utf8'), rejectUnauthorized: true, verifyIdentity: true };
+}
+
 function toConnectionOptions(config) {
   return {
     host: config.host,
@@ -175,6 +196,7 @@ function toConnectionOptions(config) {
     // With the capability announced and no stream to read from, mysql2 fails LOAD DATA LOCAL on the client
     // while the server goes on with the rest of a script. Without it the server refuses the statement itself.
     flags: [LOCAL_FILES_OFF_FLAG],
+    ssl: toSslOptions(config),
   };
 }
 
@@ -485,12 +507,63 @@ async function verify(state) {
   }
 }
 
-// The 503 a busy server is answered with belongs to a request: what runs a script is told the error itself.
+// The 503 a busy server is answered with belongs to a request: what runs a script is told the error itself. A session
+// the server drops while it stands idle is told by an "error" event, which ends the process when nobody listens.
+// mysql2 takes the first one by a listener it happens to leave behind: this does not rely on it.
 async function connectAlone(options) {
   try {
-    return await createConnection(options);
+    const connection = await createConnection(options);
+
+    connection.on('error', () => {});
+
+    return connection;
   } catch (error) {
     throw findDbError(toDbError(error));
+  }
+}
+
+// On the server, never by a cut socket: the server goes on with a statement whose client is gone. Through a connection
+// of its own, with no database, which a dropped one would refuse: one of the pool may be the caller's only one. Never
+// rejects: a statement it could not stop runs on.
+async function killStatement(state, connection) {
+  try {
+    const killer = await connectAlone({ ...state.connectionOptions, database: undefined });
+
+    try {
+      await run(killer, prepare(state, KILL_SQL, { id: connection.threadId }).text);
+    } finally {
+      await killer.end();
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// An abort while fn runs kills the statement fn has sent, and fn settles as the server answers it. The kill is waited
+// for: one that arrives while the session runs its next statement would stop that one.
+async function runKillable(state, connection, fn, { signal } = {}) {
+  if (!isFunction(fn)) {
+    throw new TypeError('runKillable(connection, fn) requires a function');
+  }
+
+  assertSignal(signal, 'runKillable(connection, fn, { signal })');
+  signal?.throwIfAborted();
+
+  const kill = { pending: null };
+
+  function onAbort() {
+    kill.pending = killStatement(state, connection);
+  }
+
+  signal?.addEventListener(ABORT_EVENT, onAbort, { once: true });
+
+  try {
+    return await fn();
+  } finally {
+    signal?.removeEventListener(ABORT_EVENT, onAbort);
+    await kill.pending;
   }
 }
 
@@ -498,10 +571,6 @@ async function connectAlone(options) {
 // end() never rejects, also on a connection that is lost.
 async function openScriptConnection(state, database) {
   const connection = await connectAlone({ ...state.connectionOptions, database, multipleStatements: true });
-
-  // A session the server drops while it stands idle is told by an "error" event, which ends the process when
-  // nobody listens. mysql2 takes the first one by a listener it happens to leave behind: this does not rely on it.
-  connection.on('error', () => {});
 
   await initSession(connection);
 
@@ -570,14 +639,18 @@ async function toScriptError(state, connection, error, script) {
 
 // One transaction around the script: a file of plain writes is applied whole or not at all, and is not committed
 // row by row. DDL commits on its own, and so may the script: the COMMIT at the end then has nothing to do.
-async function runScript(state, session, text) {
+async function runScript(state, session, text, { signal } = {}) {
   if (!isNonEmptyString(text)) {
     throw new TypeError('script.run(text) requires the text of the script');
   }
 
+  assertSignal(signal, 'script.run(text, { signal })');
+
   if (session.isRun) {
     throw new TypeError('script.run(text) runs one script on its connection: the next one needs a connection of its own');
   }
+
+  signal?.throwIfAborted();
 
   const { connection } = session;
 
@@ -588,9 +661,11 @@ async function runScript(state, session, text) {
   const start = await readScriptState(state, connection);
 
   try {
-    await connection.query(text);
+    await runKillable(state, connection, () => connection.query(text), { signal });
   } catch (error) {
-    throw await toScriptError(state, connection, error, { start, text });
+    throw signal?.aborted && error === signal.reason
+      ? error
+      : await toScriptError(state, connection, error, { start, text });
   }
 
   await run(connection, COMMIT_SQL);
@@ -783,6 +858,7 @@ export function createMariadbDriver(config) {
     withConnection: withConnection.bind(null, state),
     prepare: prepare.bind(null, state),
     execute: execute.bind(null, state),
+    runKillable: runKillable.bind(null, state),
     database: config.database,
     withScript: withScript.bind(null, state),
     verify: verify.bind(null, state),

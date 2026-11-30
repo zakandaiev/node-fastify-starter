@@ -3,7 +3,12 @@ import { DbError } from '#core/db/error.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
 import { rejectionOf, timeIt, waitFor } from '#root/tests/helper/async.js';
-import { countSessionsLeft, createTestDb, findSessionId } from '#root/tests/helper/db.js';
+import {
+  countSessionsLeft,
+  createTestDb,
+  findSessionId,
+  findSleepingSessionId,
+} from '#root/tests/helper/db.js';
 import { createLogSink } from '#root/tests/helper/log.js';
 import { createTcpProxy } from '#root/tests/helper/redis.js';
 import { getServiceAddress } from '#root/tests/helper/service.js';
@@ -28,6 +33,11 @@ const CLOSE_TIMEOUT = '1s';
 
 const ABORTED_MESSAGE = 'The connection was closed with a statement in flight';
 const OUTLASTING_MARK = 'outlasts_the_close';
+
+// Far longer than a test may run, and a nap a kill sent after its function had settled would cut short.
+const KILLED_MARK = 'awaits_the_signal';
+const KILLED_SQL = `SELECT SLEEP(60) AS ${KILLED_MARK}`;
+const NAP_SQL = 'SELECT SLEEP(0.2) AS slept';
 
 const testDb = await createTestDb();
 const { db, run } = testDb;
@@ -844,5 +854,41 @@ describe('db: deadlines', { skip: testDb.skip }, () => {
     assert.match(error.message, /within config\.db\.closeTimeout: 1 of its connections were cut$/);
     assertPrompt(durationMs, CLOSE_TIMEOUT);
     assert.equal(await pool.db.close(), false);
+  });
+});
+
+describe('db: a statement its signal kills', { skip: testDb.skip }, () => {
+  function execute(connection, sql) {
+    return db.driver.execute(connection, db.driver.prepare(sql));
+  }
+
+  test('is killed on the server when its signal aborts while it runs: it fails as the server answers it, and its connection runs the next one', { timeout: HANG_TIMEOUT_MS }, async () => {
+    const controller = new AbortController();
+    const { driver } = db;
+    const { error, rows } = await driver.withConnection(async (connection) => {
+      const killed = rejectionOf(driver.runKillable(connection, () => execute(connection, KILLED_SQL), { signal: controller.signal }));
+
+      await findSleepingSessionId(testDb, KILLED_MARK);
+      controller.abort();
+
+      return { error: await killed, rows: (await execute(connection, 'SELECT 1 AS alive')).rows };
+    });
+
+    assert.ok(error instanceof DbError);
+    assert.deepEqual([error.message, error.code, error.isFatal === true], ['Query execution was interrupted', 'ER_QUERY_INTERRUPTED', false]);
+    assert.deepEqual(rows, [{ alive: 1 }]);
+  });
+
+  test('is left alone by an abort after its function has settled: the next statement of the connection runs whole', async () => {
+    const controller = new AbortController();
+    const { driver } = db;
+    const rows = await driver.withConnection(async (connection) => {
+      await driver.runKillable(connection, () => execute(connection, 'SELECT 1 AS done'), { signal: controller.signal });
+      controller.abort();
+
+      return (await execute(connection, NAP_SQL)).rows;
+    });
+
+    assert.deepEqual(rows, [{ slept: 0 }]);
   });
 });

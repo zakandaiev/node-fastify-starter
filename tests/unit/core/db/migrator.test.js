@@ -30,12 +30,14 @@ describe('migrator without a database', () => {
       [{ isDryRun: 'yes' }, /requires isDryRun to be a boolean and directory a path/],
       [{ directory: '' }, /requires isDryRun to be a boolean and directory a path/],
       [{ onFileStart: 'print' }, /requires onLockWait, onFileStart and onFileFinish to be functions/],
+      [{ signal: 'stop' }, /migrateUp\(options\) requires signal to be an AbortSignal/],
     ];
 
     await Promise.all(cases.map(([options, message]) => assert.rejects(down.run(() => migrateUp({ directory, ...options })), message)));
     await assert.rejects(down.run(() => migrateDown({ directory, type: 'schema' })), /migrateDown\(options\) requires type to be one of/);
     await assert.rejects(down.run(() => getMigrationStatus({ directory, type: 'schema' })), /getMigrationStatus\(options\) requires type to be one of/);
     await assert.rejects(down.run(() => verifyMigrations({ directory, onLockWait: 1 })), /verifyMigrations\(options\) requires onLockWait/);
+    await assert.rejects(down.run(() => migrateFresh({ directory, signal: {} })), /migrateFresh\(options\) requires signal to be an AbortSignal/);
     assert.equal(down.db.getStats().activeCount, 0);
   });
 

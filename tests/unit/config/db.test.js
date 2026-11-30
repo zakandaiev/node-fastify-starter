@@ -1,8 +1,12 @@
 import { createConfig } from '#config/index.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
+import { createWorkDir } from '#root/tests/helper/process.js';
+import { createCertificate } from '#root/tests/helper/tls.js';
 import { convertStringToSeconds } from '#utils/date.js';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import nodePath from 'node:path';
 import { describe, test } from 'node:test';
 
 const DURATION_KEYS = [
@@ -36,6 +40,15 @@ describe('config.db', () => {
     assert.equal(config.db.password, 'app-password');
   });
 
+  test('takes the CA file of TLS from env, and none without it: the connection then goes in plain text', async (t) => {
+    const caFile = nodePath.join(await createWorkDir(t), 'ca.pem');
+
+    await writeFile(caFile, createCertificate('db.internal').cert);
+
+    assert.equal(createConfig(createTestEnv({ APP_DATABASE_CA: caFile })).db.caFile, caFile);
+    assert.equal(createConfig(createTestEnv()).db.caFile, null);
+  });
+
   test('keeps the sizes of the pool and the durations in the code, the durations as text with a unit', () => {
     const { db } = createConfig(createTestEnv());
 
@@ -63,7 +76,7 @@ describe('config.db', () => {
     const overridden = createTestConfig({ db: { connectionLimit: 1 } });
 
     assert.ok(isDeepFrozen(db));
-    assert.equal(Object.values(db).every((value) => typeof value !== 'object'), true);
+    assert.equal(Object.values(db).every((value) => value === null || typeof value !== 'object'), true);
     assert.equal(overridden.db.connectionLimit, 1);
     assert.equal(overridden.db.queueLimit, db.queueLimit);
     assert.equal(overridden.db.statementTimeout, db.statementTimeout);

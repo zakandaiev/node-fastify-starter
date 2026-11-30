@@ -1,0 +1,197 @@
+# Security
+
+## Scope
+
+Protections hold when:
+
+- a browser [frontend](FRONTEND.md) of the same site, `https://<APP_HOST>`, calls `/api` with its cookies;
+- an [edge proxy](#the-edge-proxy) ends TLS, names the client and limits what the app does not;
+- MariaDB and Redis sit on a private network that only the app reaches;
+- `APP_MODE=prod`, the default.
+
+`Authorization: Bearer` also takes the access token (curl, servers); mobile apps need a sign-in of their own.
+The app trusts its environment, database, Redis and upload folder; nothing is encrypted at rest.
+
+## What is protected
+
+- **[Tokens](GUIDE.md#91-tokens-and-their-transport):** httpOnly, host-only, `SameSite=Lax` cookies, `Secure` with
+  `APP_PROTOCOL=https`: access for 10 minutes on `/api`, refresh for 30 days on its route; HS256; only a hash of the
+  refresh token is stored.
+- **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH` or `DELETE` from an `Origin` outside
+  the app's and `APP_CORS_ORIGINS` is `403`; CORS serves that list alone: only origins you serve, never a dev server in
+  production. Keep every `GET` but a sign-in free of writes.
+- **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
+  as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
+- **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request; Redis and
+  the database both down give `503`. Block and delete through the API: SQL by hand leaves sessions alive up to 10
+  minutes.
+- **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
+  link to its session, the landing page to this site. An email joins an account, and `APP_ADMIN_EMAILS` grants admin,
+  only when a provider confirmed it.
+- **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
+  groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
+  Reads trust the token up to 10 minutes: block a user to cut access at once.
+- **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
+  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20;
+  past 30 over, a ban with an alert.
+- **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
+  typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
+  `pattern` and `format` need `maxLength`; the response schema filters what leaves; a `5xx` in production hides its
+  error.
+- **[SQL](GUIDE.md#63-the-lexer-and-the-operations-on-sql):** values bind by name, columns come from code; no `?`,
+  executable comments, second statement or `LOAD DATA LOCAL`; an unsafe `sql_mode` stops the start.
+- **[Outbound calls](GUIDE.md#13-http-in-and-out):** a URL from outside goes through `fetchExternal()`: allowed hosts,
+  public addresses pinned after DNS, each redirect checked, size and time capped; `fetchUpstream()` and `fetchJson()`
+  only for your config's addresses.
+- **[Files](GUIDE.md#14-files):** type by the first bytes (JPEG, PNG, WebP, PDF), names by the server, limits in
+  `src/config/upload.js`; images re-encoded without metadata; served with `nosniff`, non-images as downloads. A
+  public route with `files` takes a guest's files.
+- **[Headers](GUIDE.md#20-more-on-security):** helmet; in production a CSP of `default-src 'none'`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS.
+- **Audit:** `writeAudit()` records the actions of `src/enums/audit-action.js` in the change's transaction, without
+  emails or names.
+- **Logs and alerts:** [no secrets](#what-never-reaches-the-logs).
+- **[Dev sign-in](GUIDE.md#97-dev-sign-in):** `POST /api/v1/auth/login-dev` exists in dev mode only, for loopback
+  with a `Host` of this machine or `APP_HOST`; it alerts once an hour per user.
+- **[Overload](GUIDE.md#17-health-and-observability):** `503` while the event loop lags; a request has 2 minutes; 50 queries may
+  wait for the pool.
+- **[Container](GUIDE.md#23-docker-and-deploy):** the image runs as `node`, holds no `.env` or keys and skips install
+  scripts; compose runs it read-only, without capabilities, ports on `127.0.0.1`. Its MariaDB `root` and Redis
+  `default` users are for development and CI: production makes its own [accounts](GUIDE.md#the-database-account). CI
+  runs `npm audit --omit=dev`.
+
+## What is not protected
+
+### Login CSRF through a planted flow cookie
+
+A sibling subdomain or a forged HTTP answer can plant the attacker's `oauthState`, or `accessToken` on a longer path
+such as `/api/v1`, and sign the victim into the attacker's account. **Do:** keep content you do not control off the
+parent domain and its subdomains; send HSTS with `includeSubDomains` from the parent domain; show who is signed in.
+
+### No nonce: PKCE alone binds the code
+
+A provider that skips the `code_verifier` check lets a stolen code sign another browser in as the victim. **Do:** add
+only providers that check PKCE, or add a nonce in `src/core/auth/oauth/`.
+
+### Deleting an account needs no recent sign-in
+
+`DELETE /api/v1/users/me` needs a live access token only: an XSS or a leaked Bearer token deletes the account. **Do:**
+if needed, compare `sessions.started_at` with a new limit in `src/config/auth.js`.
+
+### A revoked token still spends its user's quota
+
+The limiter checks the signature, not the session: a thief spends the user's quota until the token ends, 10 minutes
+at most. **Do:** if abused, put the session id into the key.
+
+### Unknown paths, preflights, foreign writes and files are not limited
+
+A `404`, an `OPTIONS` and a write from a foreign `Origin` are answered before the limiter; `GET /upload/<key>` skips
+it. **Do:** limit them at the [proxy](#what-it-must-do).
+
+### The image decoder runs in the process
+
+sharp decodes images in the API and the worker, beside their secrets: the limits stop costly files, not an exploit.
+**Do:** keep sharp current; decode untrusted images in bulk in a process without secrets.
+
+### Database and Redis traffic is plain by default
+
+MariaDB uses TLS only with `APP_DATABASE_CA`, and then `APP_DATABASE_HOST` must be a name, not an IP; Redis has no
+TLS; alert channels may be `http://`. **Do:** keep both on a private network, set `APP_DATABASE_CA` across one you do
+not own, tunnel to a remote Redis, use https for alerts.
+
+### An email a manager sets is trusted
+
+`PATCH /api/v1/users/:id` stores `email` as confirmed, so a provider sign-in with that address joins that account;
+listing the address in `APP_ADMIN_EMAILS` later gives that account full access. **Do:** grant `users:manage` only to
+people you trust; check who holds an address before adding it to `APP_ADMIN_EMAILS`.
+
+### Dev mode is never for a public network
+
+`APP_MODE=dev` adds a sign-in as anyone, Swagger, open dev routes and error details, and drops the CSP. **Do:** run
+`prod` everywhere but a developer's machine; keep a dev-mode staging server behind a network filter and off production
+data: `npm run migrate:fresh` drops its database.
+
+### XSS in your frontend acts as the user
+
+A script cannot read the tokens, but sends any request with the cookies and passes the Origin check. **Do:** give the
+frontend its own CSP, never insert users' text as HTML, audit its dependencies.
+
+### The Origin check proves no frontend
+
+A non-browser client sends any `Origin`, but without a victim's cookies; `POST /api/v1/log/error` passes its
+text to the alert channels. **Do:** read a frontend report as a stranger's text, links included.
+
+### Uploaded files are public by address
+
+`GET /upload/<key>` needs no token; the UUIDv7 key cannot be guessed but tells the upload time. **Do:** keep private
+documents out of the core's storage, which serves every key; serve them from a route that checks the owner.
+
+### A new scope code may be held already
+
+A code removed from `src/enums/scope.js` stays in `group_scopes` and tokens, and `<resource>:*` takes actions added
+later. **Do:** remove or rename scopes by a migration that rewrites `group_scopes`; put an action that wildcard
+holders must not get under a resource of its own.
+
+## The edge proxy
+
+The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx example:
+[GUIDE](GUIDE.md#the-proxy-in-front).
+
+### What it must do
+
+- [ ] **End TLS** and set `APP_PROTOCOL=https`. The app sends HSTS (a year, subdomains): change it in
+  `src/plugins/050.helmet.js` or replace it, never send two.
+- [ ] **Be the only way in:** a client that reaches the API port from a private range can forge its address.
+- [ ] **Name the client in `X-Forwarded-For` on every request**, appending behind another proxy: a request from a
+  private address that names no client skips the limiter. The header is trusted from loopback, `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16` and `fc00::/7` only (`TRUST_PROXY` in `src/app.js`): add the range of a proxy
+  outside them, or all guests share its quota. An SSR server that calls the API is such a proxy.
+- [ ] **Take response headers over 4 KB** (nginx: `proxy_buffer_size 8k` or more): a refresh sets an access token of up
+  to 4000 bytes, and a `502` after its rotation ends the session.
+- [ ] **Pass 12 MB bodies** to routes with files; buffer requests and cut slow clients: the app gives a request 2
+  minutes.
+- [ ] **Limit requests and connections by address:** unknown paths, `OPTIONS`, foreign writes and `/upload/` are
+  limited nowhere else.
+- [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` ends the session as a theft (nginx: no
+  `proxy_next_upstream non_idempotent`).
+- [ ] **Leave the app's security and CORS headers alone:** a second `Access-Control-Allow-Origin` fails in the browser.
+- [ ] **Keep `/health` inside:** it tells the state of the database, Redis and migrations.
+
+## Secrets
+
+Only `APP_*` variables, read by `initEnv()` of `src/config/env.js` from the process and `.env`. `.env`, `*.pem`,
+`*.key` and `*.cert` stay out of git and of the image. A wrong variable stops the start, named without its value.
+
+Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_REDIS_PASSWORD`,
+`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_ALERT_TELEGRAM_BOT_TOKEN`,
+`APP_ALERT_*_URL` (posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
+
+### JWT keys
+
+Base64url, 32 characters or more: `npm run keygen` prints one. The access key mints tokens with any scopes: guard it
+like an admin account. A `*_PREVIOUS` key only checks tokens.
+
+To rotate, put the new key into `*_PREVIOUS` on every replica and roll out, then swap the two and roll out again; one
+instance swaps at once. Drop `*_PREVIOUS` once the old tokens end: 10 minutes for the access key, 30 days for the
+refresh key. Replace a leaked key without `*_PREVIOUS`: a new refresh key signs everyone out.
+
+### What never reaches the logs
+
+Logs and alerts never carry:
+
+- the query and fragment of a URL, where OAuth codes ride;
+- headers, `Cookie` and `Authorization` included, and bodies of requests and upstream calls, a frontend report aside;
+- the value of a key that `src/utils/sensitive.js` takes for a secret (`token`, `secret`, `key`, `pass`…), in errors
+  and audit `meta` too;
+- SQL values at `info`;
+- the credentials, query values and named `secrets` of an upstream address.
+
+Alerts carry a request's method, path, address, user agent and ids.
+
+Rules for your code:
+
+- Log `log.error({ err }, 'message')`, data in the object: message text and child-logger bindings are not masked by key.
+- Keep the level at `info` (`src/config/logger.js`): `debug` writes every SQL value.
+- Name each secret of an upstream call in `secrets`.
+- A tracer on the `mysql2:query` diagnostics channel sees SQL values.
+- A secret an upstream echoes escaped (`\uXXXX`, HTML entities) reaches the error of `fetchJson()` unmasked.

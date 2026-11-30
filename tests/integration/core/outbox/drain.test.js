@@ -75,6 +75,7 @@ const NOTHING_DONE = Object.freeze({
 
 const UNRECORDED_MESSAGE = 'An outbox row was done and its outcome could not be recorded: the next drain records it';
 const FLUSH_FAILED_MESSAGE = 'An outbox row that was done is still not recorded: the next drain tries again';
+const RECORD_FAILED_MESSAGE = 'The outcome of an outbox row could not be recorded: the row goes back once its lease ends';
 const CLAIM_LOST_MESSAGE = 'An outbox row was taken from its claim before its outcome was recorded: a later attempt took it or it was cancelled, and a later attempt may repeat its work';
 
 const user = { id: null };
@@ -197,6 +198,20 @@ describe('createOutboxDrain: the outcomes of processRow', { skip: testDb.skip },
       payload: PUBLIC_PAYLOAD,
       sent_at: null,
       attempts: 1,
+    });
+  });
+
+  test('a cancel without a reason ends the row with no error', async (t) => {
+    const worker = openWorker(t);
+    const [id] = await insertNotifications(1);
+    const drain = createDrain(async () => ({ status: OUTBOX_OUTCOME.CANCELLED }));
+
+    await worker.run(() => drain.drain());
+
+    assert.deepEqual(pick(await readRow(NOTIFICATIONS, id), ['status', 'last_error', 'payload']), {
+      status: OUTBOX_STATUS.CANCELLED,
+      last_error: null,
+      payload: PUBLIC_PAYLOAD,
     });
   });
 
@@ -458,5 +473,33 @@ describe('createOutboxDrain: a success it cannot record', { skip: testDb.skip },
     assert.deepEqual(pick(readBlock(receiver.requests[0].body, 'Error'), ['message', 'table', 'id']), { message: UNRECORDED_MESSAGE, table: 'notifications', id: ids[0] });
     assert.deepEqual(findLogLines(sink, UNRECORDED_MESSAGE).map((line) => [line.outbox, line.err.code]), [[{ table: 'notifications', id: ids[0] }, 'ER_LOCK_WAIT_TIMEOUT']]);
     assert.equal(findLogLines(sink, FLUSH_FAILED_MESSAGE).length, 1);
+  });
+});
+
+describe('createOutboxDrain: a cancel it cannot record', { skip: testDb.skip }, () => {
+  test('leaves the row claimed until its lease ends with a line of the log, and gives back the rest of its claim untried', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const keeper = await testDb.openKeeper(t);
+    const sink = createLogSink();
+    const worker = openWorker(t, { sink, db: LOCK_WAIT });
+    const ids = await insertNotifications(2);
+    const processRow = t.mock.fn(async (row) => {
+      await keeper.holdRow(NOTIFICATIONS.table, row.id);
+
+      return { status: OUTBOX_OUTCOME.CANCELLED, reason: 'user-gone' };
+    });
+
+    await staggerDue(NOTIFICATIONS, ids);
+
+    const result = await worker.run(() => createDrain(processRow).drain());
+    const [held, untried] = await readRows(NOTIFICATIONS, ids);
+
+    await keeper.release();
+
+    assert.deepEqual(result, { ...NOTHING_DONE, processedCount: 1, releasedCount: 1 });
+    assert.deepEqual(processRow.mock.calls.map((call) => call.arguments[0].id), [ids[0]]);
+    assert.deepEqual([held.status, held.attempts, held.last_error, held.payload], [OUTBOX_STATUS.PROCESSING, 1, null, PAYLOAD]);
+    assert.match(held.claim_token, /^[0-9a-f-]{36}$/);
+    assert.deepEqual([untried.status, untried.attempts, untried.claim_token], [OUTBOX_STATUS.PENDING, 0, null]);
+    assert.deepEqual(findLogLines(sink, RECORD_FAILED_MESSAGE).map((line) => [line.outbox, line.err.code]), [[{ table: 'notifications', id: ids[0] }, 'ER_LOCK_WAIT_TIMEOUT']]);
   });
 });

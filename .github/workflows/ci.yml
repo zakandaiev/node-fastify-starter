@@ -1,0 +1,148 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run lint
+
+  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The versions of docker-compose.yml. With CI set (GitHub sets it) an integration test that cannot reach them fails
+    # instead of being skipped.
+    services:
+      mariadb:
+        image: mariadb:12.3.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:8.12.0-alpine3.23
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      APP_DATABASE_HOST: 127.0.0.1
+      APP_DATABASE_PORT: 3306
+      APP_DATABASE_USER: root
+      APP_DATABASE_PASSWORD: root
+      APP_REDIS_HOST: 127.0.0.1
+      APP_REDIS_PORT: 6379
+      APP_REDIS_USER: default
+      APP_REDIS_PASSWORD: redis
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # A service container takes no command: the password is set the way docker-compose.yml starts Redis.
+      - name: Set the password of Redis
+        run: docker exec ${{ job.services.redis.id }} redis-cli CONFIG SET requirepass redis
+
+      - run: npm ci
+
+      - run: npm test
+
+  audit:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      # What the image ships: the tools of development do not reach it.
+      - run: npm audit --omit=dev
+
+  image:
+    needs: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Write the .env of the stack
+        run: |
+          secret() { openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n'; }
+          cat > .env <<EOF
+          APP_MODE=prod
+          APP_PROTOCOL=http
+          APP_HOST=localhost:4173
+          APP_DATABASE_HOST=127.0.0.1
+          APP_DATABASE_PORT=3306
+          APP_DATABASE_NAME=app
+          APP_DATABASE_USER=root
+          APP_DATABASE_PASSWORD=$(secret)
+          APP_REDIS_HOST=127.0.0.1
+          APP_REDIS_PORT=6379
+          APP_REDIS_USER=default
+          APP_REDIS_PASSWORD=$(secret)
+          APP_JWT_ACCESS_SECRET=$(secret)
+          APP_JWT_REFRESH_SECRET=$(secret)
+          EOF
+
+      - name: Build the image
+        run: docker compose build
+
+      # Migrations and seeds run first: the API and the worker start after them and must turn healthy.
+      - name: Start the stack
+        run: docker compose up --detach --wait --wait-timeout 300
+
+      - name: Check the health of the API
+        run: curl --fail-with-body --silent --show-error http://127.0.0.1:4173/health/ready
+
+      - name: Stop the API and the worker
+        run: |
+          docker compose stop api worker
+          for service in api worker; do
+            code=$(docker inspect --format '{{.State.ExitCode}}' "$(docker compose ps --all --quiet "$service")")
+            echo "$service exited with $code"
+            test "$code" = 0
+          done
+
+      - name: Show the logs
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Remove the stack
+        if: always()
+        run: docker compose down --volumes

@@ -313,10 +313,10 @@
 - `async assertMigrated({ directory = MIGRATION_DIRECTORY } = {})`
 - `async findPendingMigrations({ directory = MIGRATION_DIRECTORY, signal } = {})`
 - `async getMigrationStatus({ type, directory } = {})`
-- `async migrateDown({ type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish } = {})`
-- `async migrateFresh({ isDryRun, directory, onLockWait, onFileStart, onFileFinish } = {})`
-- `async migrateUp({ type, names, namesExclude, isDryRun, directory, onLockWait, onFileStart, onFileFinish } = {})`
-- `async verifyMigrations({ directory, onLockWait, onFileStart, onFileFinish } = {})`
+- `async migrateDown({ type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish } = {})`
+- `async migrateFresh({ isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish } = {})`
+- `async migrateUp({ type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish } = {})`
+- `async verifyMigrations({ directory, signal, onLockWait, onFileStart, onFileFinish } = {})`
 
 ## #core/db/pagination.js
 
@@ -558,6 +558,7 @@
 ## #core/process/index.js
 
 - `handleFatalErrors({ context, shutdown, timeout } = {})`
+- `handleStopSignals({ stop, echoWindow } = {})`
 
 ## #core/rate-limit/index.js
 

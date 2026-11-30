@@ -2,7 +2,8 @@ import { readArgs } from '#config/arg.js';
 import { initEnv } from '#config/env.js';
 import { createConfig } from '#config/index.js';
 import { absPath } from '#config/path.js';
-import { closeRedisAfterAlerts } from '#core/alert/index.js';
+import { alert, closeRedisAfterAlerts } from '#core/alert/index.js';
+import { readErrorCause } from '#core/alert/message.js';
 import { invalidateCacheTables, retryPendingCacheBumps } from '#core/cache/index.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createDb } from '#core/db/index.js';
@@ -16,6 +17,7 @@ import {
 } from '#core/db/migrator.js';
 import { describeError } from '#core/error/describe.js';
 import { createLogger } from '#core/logger/index.js';
+import { handleStopSignals } from '#core/process/index.js';
 import { createRedisClients } from '#core/redis/index.js';
 import { MIGRATION_DIRECTION } from '#enums/migration-direction.js';
 import { MIGRATION_STATE } from '#enums/migration-state.js';
@@ -69,10 +71,19 @@ const STATE_TEXTS = Object.freeze({
   [MIGRATION_STATE.MISSING]: 'applied, not known to this build',
 });
 
-// The lines of the migrator are the output: a query of the pool is not logged beside them, a warning is.
+// The lines of the migrator are the output: a query of the pool is not logged beside them, a warning is. Of the clients
+// of Redis only an error is: the run says itself, in a line of its own, when the cache did not take the bump.
 const LOG_LEVEL = 'warn';
+const REDIS_LOG_LEVEL = 'error';
 
 const CHANGING_DIRECTIONS = Object.freeze([UP, DOWN, FRESH]);
+const STOPPABLE_DIRECTIONS = Object.freeze([UP, DOWN, FRESH, VERIFY]);
+
+// The failure of a deploy step that nobody may be watching; on the machine of a developer an alert would be noise.
+const ALERTED_DIRECTIONS = Object.freeze([UP, DOWN]);
+const ALERT_TITLE = 'Migration failed';
+const ALERT_KEY = 'migration-failed';
+const KEY_SEPARATOR = ':';
 
 // Every table: which of them the files changed is not known, and an entry cached before the run must not be read after it.
 const CACHED_TABLES = Object.freeze(Object.values(TABLE));
@@ -151,19 +162,21 @@ function printRun(job, { files, isDryRun, ahead = [] }, direction) {
 }
 
 async function runUp(job) {
-  return printRun(job, await migrateUp({ ...job.selection, ...createEvents(job) }), UP);
+  return printRun(job, await migrateUp({ ...job.selection, signal: job.signal, ...createEvents(job) }), UP);
 }
 
 async function runDown(job) {
-  return printRun(job, await migrateDown({ ...job.selection, ...createEvents(job) }), DOWN);
+  return printRun(job, await migrateDown({ ...job.selection, signal: job.signal, ...createEvents(job) }), DOWN);
 }
 
 // What "fresh" has dropped is said whatever follows: a database that was emptied must never read as
 // "cancelled: nothing to do".
 async function runFresh(job) {
-  const { label, print } = job;
+  const { label, print, signal } = job;
   const { directory, isDryRun } = job.selection;
-  const { files, database } = await migrateFresh({ directory, isDryRun, ...createEvents(job) });
+  const { files, database } = await migrateFresh({
+    directory, isDryRun, signal, ...createEvents(job),
+  });
   const total = countFiles(files, UP, MIGRATION_TYPE.MIGRATION);
 
   if (isDryRun) {
@@ -204,7 +217,7 @@ async function runVerify(job) {
   const { label, print } = job;
   const {
     database, tableCount, differences, notes,
-  } = await verifyMigrations({ directory: job.selection.directory, ...createEvents(job) });
+  } = await verifyMigrations({ directory: job.selection.directory, signal: job.signal, ...createEvents(job) });
 
   notes.forEach((note) => print(`⚠️ ${label} note: ${note}`));
 
@@ -265,9 +278,9 @@ function printTarget({ label, print }, config) {
 
 // Only a run that may change the database opens Redis. With a cache Redis of its own the main client is made beside
 // it, and is never connected.
-function createCacheClients({ direction, isDryRun }, redisConfig, log) {
+function createCacheClients({ direction, isDryRun }, redisConfig) {
   return CHANGING_DIRECTIONS.includes(direction) && !isDryRun
-    ? createRedisClients(redisConfig, { log })
+    ? createRedisClients(redisConfig, { log: createLogger({ level: REDIS_LOG_LEVEL }) })
     : null;
 }
 
@@ -288,13 +301,48 @@ async function bumpTableVersions(job, { cacheRedis, config }) {
   return isBumped;
 }
 
+// Only around a command that takes a signal, not around the check of the server nor the close: there the first signal
+// ends the process, as it does a status.
+async function runUntilSignal(job, config) {
+  const command = COMMANDS[job.options.direction];
+
+  if (!STOPPABLE_DIRECTIONS.includes(job.options.direction)) {
+    return command(job);
+  }
+
+  const controller = new AbortController();
+  const removeStopHandler = handleStopSignals({ stop: () => controller.abort(), echoWindow: config.app.signalEchoWindow });
+
+  try {
+    return await command({ ...job, signal: controller.signal });
+  } finally {
+    removeStopHandler();
+  }
+}
+
 // The warning of a bump comes before the line of a failure: what went wrong with the run itself is the last line.
 async function runAndBump(job, context) {
   try {
-    return await COMMANDS[job.options.direction](job);
+    return await runUntilSignal(job, context.config);
   } finally {
     await bumpTableVersions(job, context);
   }
+}
+
+// From the context of the run, before its Redis is closed; a run stopped by a signal is a failed step too. A dry run
+// changes nothing, and whoever ran it reads its verdict.
+async function alertFailure({ options }, config, error) {
+  if (config.app.isDev || options.isDryRun || !ALERTED_DIRECTIONS.includes(options.direction)) {
+    return false;
+  }
+
+  await alert({
+    title: ALERT_TITLE,
+    dedupeKey: [ALERT_KEY, options.type, options.direction, readErrorCause(error)].join(KEY_SEPARATOR),
+    error,
+  });
+
+  return true;
 }
 
 // The server is checked before anything is read or written on it; "fresh" may be refused before the database
@@ -306,7 +354,7 @@ async function runCommand(job, config) {
 
   printTarget(job, config);
 
-  const clients = createCacheClients(job.options, config.redis, log);
+  const clients = createCacheClients(job.options, config.redis);
   const context = createContext({
     config,
     log,
@@ -324,6 +372,10 @@ async function runCommand(job, config) {
     clients?.cacheRedis.connect();
 
     return await runInContext(context, () => runAndBump(job, context));
+  } catch (error) {
+    await runInContext(context, () => alertFailure(job, config, error));
+
+    throw error;
   } finally {
     if (clients) {
       await closeRedisAfterAlerts(clients);

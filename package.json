@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": false,
   "author": "Oleksandr Zakandaiev",
-  "description": "Node.js Fastify Starter is a boilerplate kit for building modern backend applications",
+  "description": "A backend starter for web applications with a frontend of their own: Node.js, Fastify, MariaDB, Redis, plain JavaScript, sign-in through OIDC",
   "keywords": [
     "nodejs",
     "fastify",
@@ -44,10 +44,10 @@
     "start:worker": "node src/worker.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test \"tests/**/*.test.js\"",
-    "test:unit": "node --test \"tests/unit/**/*.test.js\"",
-    "test:coverage": "node --test --experimental-test-coverage \"tests/**/*.test.js\"",
-    "test:watch": "node --test --watch \"tests/**/*.test.js\"",
+    "test": "node --test --test-timeout=120000 \"tests/**/*.test.js\"",
+    "test:unit": "node --test --test-timeout=120000 \"tests/unit/**/*.test.js\"",
+    "test:coverage": "node --test --test-timeout=120000 --experimental-test-coverage \"tests/**/*.test.js\"",
+    "test:watch": "node --test --test-timeout=120000 --watch \"tests/**/*.test.js\"",
     "migrate:up": "node scripts/migrate.js --direction=up",
     "migrate:down": "node scripts/migrate.js --direction=down",
     "migrate:status": "node scripts/migrate.js --direction=status",
@@ -76,7 +76,7 @@
   },
   "dependencies": {
     "@fastify/autoload": "^6.6.0",
-    "@fastify/compress": "^9.3.0",
+    "@fastify/compress": "^9.3.1",
     "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.0",
@@ -91,10 +91,10 @@
     "fastify": "^5.12.8",
     "fastify-plugin": "^6.0.1",
     "ioredis": "^6.1.0",
-    "mysql2": "^3.24.6",
-    "nodemailer": "^10.6.1",
+    "mysql2": "^3.26.0",
+    "nodemailer": "^10.6.2",
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   }
 }

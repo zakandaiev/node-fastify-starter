@@ -8,6 +8,7 @@ import {
   readStatementsByHand,
   removeMigrationFiles,
   runMigrateProcess,
+  startMigrateProcess,
   writeMigrationFiles,
 } from '#root/tests/helper/migration.js';
 import assert from 'node:assert/strict';
@@ -174,6 +175,17 @@ describe('runMigrateProcess', () => {
     await assert.rejects(
       runMigrateProcess(t, { APP_DATABASE_NAME: 'nfs_test_x' }, ['--direction=make', '--names=users'], systemEnv),
       /runs --direction=make with --dry-run only/,
+    );
+  });
+
+  test('refuses the same before it starts the script, under its own name', async (t) => {
+    await assert.rejects(
+      startMigrateProcess(t, { APP_DATABASE_NAME: 'nfs_dev' }, ['--direction=up']),
+      /^Error: startMigrateProcess\(t, env, args\) works on a database of the tests only/,
+    );
+    await assert.rejects(
+      startMigrateProcess(t, { APP_DATABASE_NAME: 'nfs_test_x' }, ['--direction=make', '--names=users']),
+      /^Error: startMigrateProcess\(t, env, args\) runs --direction=make with --dry-run only/,
     );
   });
 

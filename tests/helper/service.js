@@ -80,7 +80,7 @@ export async function getServiceSkip(names, { isRequired = isCi(), env } = {}) {
     return false;
   }
 
-  const reason = `${unavailable.join(', ')} not reachable: start the local services with "wdt start"`;
+  const reason = `${unavailable.join(', ')} not reachable: start the local services with "docker compose up --wait mariadb redis"`;
 
   if (isRequired) {
     throw new Error(`Integration tests must not be skipped here, but ${reason}`);

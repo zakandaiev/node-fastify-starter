@@ -50,7 +50,7 @@ import { uuidv7 } from '#utils/id.js';
 import { detectMime } from '#utils/mime.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm } from 'node:fs/promises';
 import nodePath from 'node:path';
 import {
   after,
@@ -151,8 +151,12 @@ const UNAVAILABLE_PATH = '/unavailable/photo.png';
 const CUT_PATH = '/cut/photo.png';
 
 const NOT_COPIED_MESSAGE = 'The picture of a provider is not copied to the avatar';
+const REMOVE_FAILED_MESSAGE = 'Failed to remove a copy of the picture of a provider';
 const REQUEST_MESSAGE = 'Upstream request';
 const FAILED_MESSAGE = 'Upstream request failed';
+
+// What the storage says of a key that names a folder: EISDIR on Linux, EPERM on Windows and macOS.
+const FOLDER_DELETE_ERROR = /^Storage failed to delete a file: E[A-Z]+$/;
 
 // What a task keeps of a failure that may pass, as its last error: the type of the error, its code and its message.
 const UNAVAILABLE_ERROR = 'UpstreamError::The upstream answered with a status that is not a success';
@@ -750,6 +754,46 @@ describe('the picture of a provider', { skip: testRedis.skip || testDb.skip }, (
       assert.deepEqual([task.status, task.attempts, task.claim_token], [OUTBOX_STATUS.PROCESSING, 2, claimToken]);
       assert.deepEqual(readWarnings(watch(NOT_COPIED_MESSAGE)), [[LOG_LEVEL.WARN, userId, PROVIDER_ID, 'taken']]);
       assert.deepEqual(await listAdded(), []);
+    });
+
+    test('gives "taken" all the same when the copy nobody took cannot be removed, with a warning that says so', async (t) => {
+      const watch = watchLog();
+      const listAdded = await watchRoot();
+      const keeper = await testDb.openKeeper(t);
+      const server = await createPictureServer(t, answerPicture);
+      const userId = await insertUser(testDb, { status: USER_STATUS.BLOCKED });
+
+      await keeper.holdRow(TABLE.USERS, userId);
+
+      const copying = runInApp(fastify, () => copyProviderPicture({
+        userId,
+        provider: PROVIDER,
+        pictureUrl: toPictureUrl(server),
+        task: { id: uuidv7(), claimToken: uuidv7() },
+      }));
+
+      t.after(() => Promise.allSettled([copying]));
+
+      const sessionId = await Promise.race([findSessionId(testDb, LOCK_USERS_MARK), copying]);
+
+      assert.ok(Number.isInteger(sessionId), 'The copy has ended before it waited for the row of its user');
+
+      const [key] = await listAdded();
+      const copyPath = nodePath.join(root, key);
+
+      t.after(() => rm(copyPath, { recursive: true, force: true }));
+      await rm(copyPath);
+      await mkdir(copyPath);
+      await keeper.release();
+
+      const outcome = await copying;
+      const [removal, ...others] = watch(REMOVE_FAILED_MESSAGE);
+
+      assert.deepEqual(outcome, TAKEN);
+      assert.deepEqual([removal.level, others], [LOG_LEVEL.WARN, []]);
+      assert.match(removal.err.message, FOLDER_DELETE_ERROR);
+      assert.deepEqual(readWarnings(watch(NOT_COPIED_MESSAGE)), [[LOG_LEVEL.WARN, userId, PROVIDER_ID, 'taken']]);
+      assert.equal(await readAvatarKey(userId), null);
     });
   });
 

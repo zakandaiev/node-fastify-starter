@@ -1,0 +1,19 @@
+# Ignore all
+**
+
+# Except
+!package.json
+!package-lock.json
+!migrations/
+!public/
+!scripts/
+!src/
+
+# But not
+**/node_modules/
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.cert
+**/*.pem
+**/*.key

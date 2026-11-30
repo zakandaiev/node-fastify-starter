@@ -5,6 +5,7 @@ import { convertStringToMs } from '#utils/date.js';
 import { isFunction } from '#utils/type.js';
 
 const FATAL_EVENTS = Object.freeze(['uncaughtException', 'unhandledRejection']);
+const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
 
 const FATAL_MESSAGE = 'Process failed: it shuts down';
 const AGAIN_MESSAGE = 'Process failed again while it shuts down';
@@ -93,4 +94,47 @@ export function handleFatalErrors({ context, shutdown, timeout } = {}) {
   });
 
   return true;
+}
+
+function removeStopHandler(handler) {
+  STOP_SIGNALS.forEach((signal) => process.off(signal, handler));
+
+  return true;
+}
+
+// A listener on SIGINT or SIGTERM turns off the default exit of Node: the handlers go when the echo window closes, so
+// the next signal ends the process as one without a handler.
+export function handleStopSignals({ stop, echoWindow } = {}) {
+  if (!isFunction(stop)) {
+    throw new TypeError('handleStopSignals({ stop, echoWindow }) requires a function that stops the work');
+  }
+
+  const echoWindowMs = convertStringToMs(echoWindow);
+
+  if (!(echoWindowMs > 0)) {
+    throw new TypeError('handleStopSignals({ echoWindow }) requires a duration above zero, such as "0.5s"');
+  }
+
+  const state = { timer: null };
+
+  function onSignal(signal) {
+    if (state.timer) {
+      return false;
+    }
+
+    state.timer = setTimeout(removeStopHandler, echoWindowMs, onSignal).unref();
+    stop(signal);
+
+    return true;
+  }
+
+  function removeHandlers() {
+    clearTimeout(state.timer);
+
+    return removeStopHandler(onSignal);
+  }
+
+  STOP_SIGNALS.forEach((signal) => process.on(signal, onSignal));
+
+  return removeHandlers;
 }

@@ -67,5 +67,9 @@ export function createAppConfig(env) {
     // A process that failed is shut down gracefully, and exits anyway once this has passed: a close that hangs
     // on a dead service must not keep a broken process up.
     fatalShutdownTimeout: '15s',
+
+    // A script stops gracefully on its first SIGINT or SIGTERM, and a second one this soon after it is its echo: npm
+    // forwards to its child the Ctrl+C the child has already got from the terminal. A later one ends the script at once.
+    signalEchoWindow: '0.5s',
   });
 }

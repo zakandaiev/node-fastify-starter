@@ -54,6 +54,7 @@ const SESSIONS_SQL = `
 const GATE_PREFIX = 'nfs-test-gate:';
 const GATE_WAIT_SECONDS = 10;
 const LOCK_WAIT_STATE = 'User lock';
+const SLEEP_STATE = 'User sleep';
 
 // A database that a session still holds locked is left for the next run instead of being waited for:
 // the server would wait a day.
@@ -223,6 +224,13 @@ async function findSession(pool, criteria, what) {
 // lists it.
 export function findSessionId(pool, mark, database) {
   return findSession(pool, { mark, database }, `a session that runs "${mark}"`);
+}
+
+// The session of another connection that sleeps in the statement with "mark" in its text, the only SLEEP() of its script.
+// Told by its state, as at a gate: the server lists the whole rest of a script against its session before it has reached
+// the statement. Unlike a gate, KILL QUERY fails a SELECT that sleeps, and the rest of its script is not run.
+export function findSleepingSessionId(pool, mark, database) {
+  return findSession(pool, { mark, database, state: SLEEP_STATE }, `a session to sleep in "${mark}"`);
 }
 
 // The ids of the sessions, once "count" of them wait in a statement with "mark" in its text: for a test that lets a

@@ -9,15 +9,20 @@ import packageData from '#root/package.json' with { type: 'json' };
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { TEST_ENV, createTestEnv } from '#root/tests/helper/config.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import { createCertificate } from '#root/tests/helper/tls.js';
 import { EMAIL_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
 
 const PRINT_ENV = 'tests/fixture/print-env.js';
 const SECRET = 'a'.repeat(32);
 const TOO_SHORT = 'must be at least 32 characters long: generate it with "npm run keygen"';
+
+const CA_KEY = 'APP_DATABASE_CA';
+const CA_FILE_NAME = 'ca.pem';
+const NO_CA_FILE = `${CA_KEY} must be the path of a file this process can read`;
 
 const BOT_TOKEN_KEY = 'APP_ALERT_TELEGRAM_BOT_TOKEN';
 const CHAT_ID_KEY = 'APP_ALERT_TELEGRAM_CHAT_ID';
@@ -39,6 +44,14 @@ function getErrorLines(values) {
   }
 
   return [];
+}
+
+async function writeCaFile(directory) {
+  const path = nodePath.join(directory, CA_FILE_NAME);
+
+  await writeFile(path, createCertificate('db.example.test').cert);
+
+  return path;
 }
 
 describe('parseEnv', () => {
@@ -340,6 +353,24 @@ describe('parseEnv', () => {
     assert.match(tokenAlone, new RegExp(`${CHAT_ID_KEY} is required`));
     assert.equal(tokenAlone.includes('987654:secret-token_value'), false);
   });
+
+  test('takes the CA of the database as the path of a file, and leaves a blank one unset', async (t) => {
+    const path = await writeCaFile(await createWorkDir(t));
+
+    assert.equal(parseEnv({ ...TEST_ENV, [CA_KEY]: path })[CA_KEY], path);
+    assert.equal(Object.hasOwn(parseEnv({ ...TEST_ENV, [CA_KEY]: ' ' }), CA_KEY), false);
+  });
+
+  test('refuses a CA of the database that is missing or a directory, and does not print the path', async (t) => {
+    const directory = await createWorkDir(t);
+
+    [nodePath.join(directory, CA_FILE_NAME), directory].forEach((value) => {
+      const lines = getErrorLines({ ...TEST_ENV, [CA_KEY]: value });
+
+      assert.ok(lines.includes(`  - ${NO_CA_FILE}`), value);
+      assert.equal(lines.join('\n').includes(directory), false, value);
+    });
+  });
 });
 
 describe('initEnv in a process of its own', () => {
@@ -418,6 +449,20 @@ describe('initEnv in a process of its own', () => {
     assert.match(stderr, /APP_ALERT_SLACK_URL must match format "url"/);
     assert.match(stderr, /APP_ALERT_DISCORD_URL must match format "url"/);
     assert.equal(stderr.includes('secret-host'), false);
+  });
+
+  test('reads a relative path of the CA of the database from the working directory', async (t) => {
+    const cwd = await createWorkDir(t, { ...TEST_ENV, [CA_KEY]: CA_FILE_NAME });
+    const missing = await runNode(PRINT_ENV, { cwd });
+
+    await writeCaFile(cwd);
+
+    const found = await runNode(PRINT_ENV, { cwd });
+
+    assert.equal(missing.code, 1);
+    assert.ok(missing.stderr.includes(NO_CA_FILE));
+    assert.equal(found.code, 0);
+    assert.equal(JSON.parse(found.stdout).env[CA_KEY], CA_FILE_NAME);
   });
 
   test('fails on a .env saved with a byte order mark', async (t) => {
