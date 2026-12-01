@@ -2,6 +2,7 @@ import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
 import { findNotificationChannel } from '#core/notification/channels/index.js';
 import { assertNotificationConfig } from '#core/notification/providers/index.js';
 import { assertVerificationConfig } from '#core/verification/index.js';
+import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { SCOPE } from '#enums/scope.js';
@@ -67,11 +68,15 @@ function useEmailRoutes(fastify) {
 }
 
 // As those of the email, by SMS. The removal stays without the channel: a stored number must not outlive the user's wish.
+// Every SMS is paid for and an account costs nothing: a code goes with a captcha too.
 function usePhoneRoutes(fastify) {
   const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
 
   fastify.get('/me/phone/code', { schema: getPhoneCodeSchema, security: OWN }, getPhoneCode);
-  fastify.post('/me/phone/code', { schema: postPhoneCodeSchema, security: { auth: true, rateLimit: contactCode } }, postPhoneCode);
+  fastify.post('/me/phone/code', {
+    schema: postPhoneCodeSchema,
+    security: { auth: true, rateLimit: contactCode, captcha: CAPTCHA_ACTION.PHONE_CODE },
+  }, postPhoneCode);
   fastify.put('/me/phone', { schema: putPhoneSchema, security: { auth: true, rateLimit: contactCheck } }, putPhone);
 }
 

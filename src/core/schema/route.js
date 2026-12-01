@@ -1,4 +1,5 @@
 import { assertScopeRequirement } from '#core/authz/match.js';
+import { assertCaptchaAction } from '#core/captcha/index.js';
 import { AppError } from '#core/error/index.js';
 import { assertRouteLimit } from '#core/rate-limit/index.js';
 import { isJsonField, rememberSourceSchema } from '#core/schema/docs.js';
@@ -8,7 +9,7 @@ import { gateRouteSchema } from '#core/schema/gate.js';
 import { REQUEST_PARTS } from '#core/schema/walk.js';
 import { FILE_OPTIONS, readFileOptions } from '#core/upload/options.js';
 import { ERROR_CODE } from '#enums/error-code.js';
-import { HTTP_METHOD } from '#enums/http-method.js';
+import { HTTP_METHOD, MUTATING_METHODS } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { toMimeEssence } from '#utils/mime.js';
@@ -61,17 +62,18 @@ const ROUTE_HOOK_NAMES = Object.freeze([
   'onRequestAbort',
 ]);
 
-// Put on requests by the auth plugin, the guard of scopes, the limiter and the multipart plugin alone. A scope opened
-// before such a plugin has none, whatever it decorates itself.
+// Put on requests by the auth plugin, the guard of scopes, the limiter, the captcha plugin and the multipart plugin alone.
+// A scope opened before such a plugin has none, whatever it decorates itself.
 export const AUTH_DECORATOR = Symbol('auth');
 export const SCOPES_DECORATOR = Symbol('scopes');
 export const RATE_LIMIT_DECORATOR = Symbol('rate limit');
+export const CAPTCHA_DECORATOR = Symbol('captcha');
 export const FILES_DECORATOR = Symbol('files');
 
 const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METHOD.PATCH]);
 
 // A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
-const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit']);
+const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha']);
 
 function isUnderPrefix(url, prefix) {
   return url === prefix || url.startsWith(`${prefix}/`);
@@ -430,6 +432,36 @@ function assertRateLimit(fastify, routeOptions) {
   return true;
 }
 
+// A token is spent by its first check: a request a browser or a proxy may send again, and the HEAD twin of a GET, would
+// be refused the second time. Every check spends the Google quota of the key, which only a limit bounds.
+function assertCaptcha(fastify, routeOptions) {
+  const { captcha, rateLimit } = routeOptions.security;
+
+  if (captcha === undefined) {
+    return false;
+  }
+
+  try {
+    assertCaptchaAction(captcha);
+  } catch (error) {
+    throw new Error(`${formatRoute(routeOptions)}: ${error.message}`, { cause: error });
+  }
+
+  if (![routeOptions.method].flat().every((method) => MUTATING_METHODS.includes(method))) {
+    throw new Error(`${formatRoute(routeOptions)} has security.captcha and a method that may be sent again: a token is good for one check, so a captcha guards ${MUTATING_METHODS.join(', ')}`);
+  }
+
+  if (rateLimit === false) {
+    throw new Error(`${formatRoute(routeOptions)} has security.captcha and security.rateLimit: false: every check spends the Google quota of the key, which only a limit bounds`);
+  }
+
+  if (fastify?.hasRequestDecorator(CAPTCHA_DECORATOR) === false) {
+    throw new Error(`${formatRoute(routeOptions)} has security.captcha and is out of reach of the captcha plugin, which guards what is declared after it, in scopes opened after it`);
+  }
+
+  return true;
+}
+
 // A guard is put on the routes declared after its plugin, in scopes opened after it: any other would be open to anyone.
 // The form is checked for every route that has security, also outside the prefixes: auth: 'true' would let anyone in.
 function assertGuard(fastify, routeOptions) {
@@ -439,6 +471,7 @@ function assertGuard(fastify, routeOptions) {
     assertSecurity(routeOptions);
     assertSecurityKeys(routeOptions);
     assertRateLimit(fastify, routeOptions);
+    assertCaptcha(fastify, routeOptions);
   }
 
   if (routeOptions.security?.auth === true && fastify?.hasRequestDecorator(AUTH_DECORATOR) === false) {

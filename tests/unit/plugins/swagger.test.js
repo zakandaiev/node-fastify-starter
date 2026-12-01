@@ -1,6 +1,7 @@
 import { MODE } from '#config/env.js';
 import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
 import { addErrorResponses, createSchema } from '#core/schema/create-schema.js';
+import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
@@ -622,5 +623,57 @@ describe('swagger plugin: security', () => {
     const answers = ['bare', 'guarded', 'scoped', 'search'].map((name) => paths[`${OUTSIDE_URL}/${name}`].get.responses['200']);
 
     assert.deepEqual(answers, [DEFAULT_ANSWER, DEFAULT_ANSWER, DEFAULT_ANSWER, DEFAULT_ANSWER]);
+  });
+});
+
+describe('swagger plugin: captcha', () => {
+  const CAPTCHA_HEADER = 'x-captcha-token';
+  const PAGE_HEADER = 'x-page';
+
+  function readCaptchaRoutes(paths) {
+    return ['public', 'guarded', 'outside'].map((name) => paths[name === 'outside' ? `${OUTSIDE_URL}/captcha` : `${PROBE_URL}/captcha-${name}`].post);
+  }
+
+  test('documents the token header, not a security scheme, on a public and a guarded route, under the API and outside it, with the 400 of its refusal and the 502 of Google', async (t) => {
+    const fastify = await buildModeApp(t, MODE.DEV);
+    const expected = documentErrorResponses([HTTP_STATUS.BAD_REQUEST, HTTP_STATUS.BAD_GATEWAY]);
+
+    fastify.post(`${PROBE_URL}/captcha-public`, { schema: { response: FOUND_RESPONSE }, security: { auth: false, captcha: CAPTCHA_ACTION.PHONE_CODE } }, answerNothing);
+    fastify.post(`${PROBE_URL}/captcha-guarded`, { schema: { response: FOUND_RESPONSE }, security: { auth: true, captcha: CAPTCHA_ACTION.PHONE_CODE } }, answerNothing);
+    fastify.post(`${OUTSIDE_URL}/captcha`, { security: { auth: false, captcha: CAPTCHA_ACTION.PHONE_CODE } }, answerNothing);
+
+    const { paths, components } = await readSpec(fastify);
+    const operations = readCaptchaRoutes(paths);
+
+    operations.forEach((operation) => {
+      const { [CAPTCHA_HEADER]: header } = readParameters(operation);
+
+      assert.deepEqual(omit(header, ['description']), { in: 'header', required: false, schema: { type: 'string' } });
+      assert.match(header.description, /grecaptcha\.execute\(siteKey, \{ action: 'phone_code' \}\)/);
+      assert.match(header.description, /APP_RECAPTCHA_SECRET/);
+      assert.deepEqual(pick(operation.responses, ['400', '502']), expected);
+    });
+    assert.equal(expected['400'].description, 'Bad Request: BAD_REQUEST_ERROR, CAPTCHA_ERROR');
+    assert.equal(expected['502'].description, 'Bad Gateway: UPSTREAM_ERROR');
+    assert.deepEqual(operations.map((operation) => Object.keys(operation.responses)), [['200', '400', '502'], ['200', '400', '401', '502'], ['200', '400', '502']]);
+    assert.deepEqual(operations.map((operation) => Object.hasOwn(operation, 'security')), [false, true, false]);
+    assert.deepEqual(Object.keys(components.securitySchemes), ['cookieAuth', 'bearerAuth']);
+  });
+
+  test('keeps the headers a route declares beside the token header, and leaves a route without a captcha without either', async (t) => {
+    const fastify = await buildModeApp(t, MODE.DEV);
+    const headers = { type: 'object', properties: { [PAGE_HEADER]: { type: 'integer' } }, required: [PAGE_HEADER] };
+
+    fastify.post(`${PROBE_URL}/captcha-headers`, { schema: { headers, response: FOUND_RESPONSE }, security: { auth: false, captcha: CAPTCHA_ACTION.PHONE_CODE } }, answerNothing);
+    fastify.post(`${PROBE_URL}/plain`, { schema: { response: FOUND_RESPONSE }, security: PUBLIC }, answerNothing);
+
+    const { paths } = await readSpec(fastify);
+    const declared = readParameters(paths[`${PROBE_URL}/captcha-headers`].post);
+    const plain = paths[`${PROBE_URL}/plain`].post;
+
+    assert.deepEqual(Object.keys(declared).toSorted(), [PAGE_HEADER, CAPTCHA_HEADER].toSorted());
+    assert.deepEqual([declared[PAGE_HEADER].required, declared[CAPTCHA_HEADER].required], [true, false]);
+    assert.deepEqual(readParameters(plain), {});
+    assert.deepEqual(Object.keys(plain.responses), ['200']);
   });
 });

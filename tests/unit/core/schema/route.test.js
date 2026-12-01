@@ -10,12 +10,14 @@ import { withFileFields } from '#core/schema/files.js';
 import {
   assertRouteContract,
   AUTH_DECORATOR,
+  CAPTCHA_DECORATOR,
   createRouteHook,
   FILES_DECORATOR,
   RATE_LIMIT_DECORATOR,
   SCOPES_DECORATOR,
 } from '#core/schema/route.js';
 import { FILE_OPTIONS, readFileOptions } from '#core/upload/options.js';
+import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { pingSchema } from '#root/src/routes/v1/system/controller.js';
 import { buildTestApp, readRequestId } from '#root/tests/helper/app.js';
@@ -62,6 +64,12 @@ const LIMIT_OUT_OF_REACH = 'has security.rateLimit and is out of reach of the ra
 const HAND_WRITTEN_LIMIT = 'names config.rateLimit: declare the limit of a route as security.rateLimit';
 const LIMIT_FORM_MESSAGE = 'security.rateLimit requires false, or { max, window } with an optional ban and key';
 const LIMIT_COUNT_MESSAGE = 'security.rateLimit requires max, a positive integer or a function (request, key) that gives one, and window, a duration above zero such as "1m"';
+
+const CAPTCHA = Object.freeze({ auth: false, captcha: CAPTCHA_ACTION.PHONE_CODE });
+const CAPTCHA_ACTION_MESSAGE = `security.captcha requires an action of src/enums/captcha-action.js: ${Object.values(CAPTCHA_ACTION).join(', ')}`;
+const CAPTCHA_METHOD = 'has security.captcha and a method that may be sent again: a token is good for one check, so a captcha guards POST, PUT, PATCH, DELETE';
+const CAPTCHA_UNLIMITED = 'has security.captcha and security.rateLimit: false: every check spends the Google quota of the key, which only a limit bounds';
+const CAPTCHA_OUT_OF_REACH = 'has security.captcha and is out of reach of the captcha plugin, which guards what is declared after it, in scopes opened after it';
 const LIMIT_OPTION_MESSAGE = 'security.rateLimit requires ban to be null or an integer not below zero, and key a function (request) that gives the key';
 
 // inject() comes from loopback, an internal request the limiter never counts: a proxy that names a client makes it count.
@@ -274,7 +282,7 @@ function unknownScopeMessage(code) {
 }
 
 function unreadKeyMessage(key) {
-  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit`;
+  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha`;
 }
 
 function unreadLimitKeyMessage(key) {
@@ -646,10 +654,11 @@ describe('createRouteHook', () => {
       [{ auth: true, scope: [GROUPS_READ] }, 'scope'],
       [{ auth: true, Scopes: [GROUPS_READ] }, 'Scopes'],
       [{ auth: true, roles: ['admin'] }, 'roles'],
-      [{ auth: false, captcha: { score: 0.5 } }, 'captcha'],
+      [{ auth: false, idempotency: { ttl: '1d' } }, 'idempotency'],
       [{ auth: true, scope: undefined }, 'scope'],
       [{ auth: true, scopes: [GROUPS_READ], scope: [GROUPS_MANAGE] }, 'scope'],
-      [{ auth: false, scopes: [GROUPS_READ], captcha: { score: 0.5 } }, 'captcha'],
+      [{ auth: false, scopes: [GROUPS_READ], idempotency: { ttl: '1d' } }, 'idempotency'],
+      [{ auth: false, captcha: 'login', Captcha: CAPTCHA_ACTION.PHONE_CODE }, 'Captcha'],
       [{ auth: true, scopes: ['groups:write'], roles: ['admin'] }, 'roles'],
       [{ auth: false, Auth: true }, 'Auth'],
     ];
@@ -995,6 +1004,145 @@ describe('createRouteHook: security.rateLimit', () => {
     assert.throws(() => early.get('/items', { security: LIMITED }, readRow), { message: `Route GET /early/items ${LIMIT_OUT_OF_REACH}` });
     early.get('/open', { security: PUBLIC }, readRow);
     assert.deepEqual(['/items', '/early/items', '/early/open'].map((url) => fastify.hasRoute({ method: 'GET', url })), [true, false, true]);
+  });
+});
+
+describe('createRouteHook: security.captcha', () => {
+  const WRITES = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+  test('the hook takes an action of the catalog on every method that writes, public or behind auth and scopes, with the limit of the tier or of the route', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const securities = [
+      CAPTCHA,
+      { ...CAPTCHA, rateLimit: LIMIT },
+      { auth: true, captcha: CAPTCHA_ACTION.PHONE_CODE },
+      {
+        auth: true, scopes: [GROUPS_READ], rateLimit: LIMIT, captcha: CAPTCHA_ACTION.PHONE_CODE,
+      },
+      { ...CAPTCHA, captcha: undefined },
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      WRITES.forEach((method) => {
+        securities.forEach((security) => {
+          assert.doesNotThrow(() => checkRoute(createRoute({ method, url, security })), `${method} ${url} ${inspect(security)}`);
+        });
+      });
+    });
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: WRITES, security: CAPTCHA })));
+  });
+
+  test('the hook refuses an action off the catalog, in another case or alphabet too, and names the route', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const actions = ['login', 'PHONE_CODE', 'Phone_Code', 'phone-code', ' phone_code', '', null, true, 1, ['phone_code'], { action: 'phone_code' }];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      actions.forEach((captcha) => {
+        assert.throws(
+          () => checkRoute(createRoute({ method: 'POST', url, security: { auth: false, captcha } })),
+          { name: 'Error', message: `Route POST ${url}: ${CAPTCHA_ACTION_MESSAGE}` },
+          `${url} ${inspect(captcha)}`,
+        );
+      });
+    });
+  });
+
+  test('the hook refuses a captcha on a method a browser or a proxy may send again, alone or among writes, and names every method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const methods = ['GET', 'HEAD', 'OPTIONS', ['GET', 'POST'], ['POST', 'HEAD'], ['PUT', 'PATCH', 'OPTIONS']];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      methods.forEach((method) => {
+        assert.throws(
+          () => checkRoute(createRoute({ method, url, security: CAPTCHA })),
+          { name: 'Error', message: `Route ${[method].flat().join(',')} ${url} ${CAPTCHA_METHOD}` },
+          `${url} ${inspect(method)}`,
+        );
+      });
+    });
+  });
+
+  test('the hook refuses a captcha on a route the limiter leaves out, after the action and the method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      assert.throws(
+        () => checkRoute(createRoute({ method: 'POST', url, security: { ...CAPTCHA, rateLimit: false } })),
+        { name: 'Error', message: `Route POST ${url} ${CAPTCHA_UNLIMITED}` },
+        url,
+      );
+    });
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'POST', security: { auth: false, rateLimit: false, captcha: 'login' } })),
+      { name: 'Error', message: `Route POST /api/v1/items: ${CAPTCHA_ACTION_MESSAGE}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { ...CAPTCHA, rateLimit: false } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${CAPTCHA_METHOD}` },
+    );
+  });
+
+  test('the hook checks the key of an unread name and the form of the limit before the captcha', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { auth: false, captcha: 'login', idempotency: true } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${unreadKeyMessage('idempotency')}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { auth: false, rateLimit: { max: 1 }, captcha: 'login' } })),
+      { name: 'Error', message: `Route GET /api/v1/items: ${LIMIT_COUNT_MESSAGE}` },
+    );
+  });
+
+  test('the hook refuses a captcha on an instance the captcha plugin has not reached, behind the limiter, auth and the guard too, and names it with every method; a route without one passes', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const { schema } = createRoute();
+
+    assert.throws(
+      () => fastify.post('/api/v1/items', { schema, security: CAPTCHA }, readRow),
+      { name: 'Error', message: `Route POST /api/v1/items ${CAPTCHA_OUT_OF_REACH}` },
+    );
+    assert.throws(
+      () => fastify.route({
+        method: ['PUT', 'PATCH'], url: '/items/:id', security: { auth: true, scopes: [GROUPS_READ], captcha: CAPTCHA_ACTION.PHONE_CODE }, handler: readRow,
+      }),
+      { name: 'Error', message: `Route PUT,PATCH /items/:id ${CAPTCHA_OUT_OF_REACH}` },
+    );
+    fastify.post('/limited', { security: LIMITED }, readRow);
+
+    assert.deepEqual(
+      ['/api/v1/items', '/items/:id', '/limited'].map((url) => ['POST', 'PUT'].some((method) => fastify.hasRoute({ method, url }))),
+      [false, false, true],
+    );
+  });
+
+  test('the hook refuses one in a scope opened before the captcha plugin however late it is declared, and takes it after', async (t) => {
+    const fastify = createAppBehindLimiter(t);
+    let early;
+
+    await fastify.register(async (scope) => {
+      early = scope;
+    }, { prefix: '/early' });
+
+    fastify.decorateRequest(CAPTCHA_DECORATOR, null);
+    fastify.post('/items', { security: CAPTCHA }, readRow);
+
+    assert.throws(() => early.post('/items', { security: CAPTCHA }, readRow), { message: `Route POST /early/items ${CAPTCHA_OUT_OF_REACH}` });
+    early.post('/open', { security: PUBLIC }, readRow);
+    assert.deepEqual(['/items', '/early/items', '/early/open'].map((url) => fastify.hasRoute({ method: 'POST', url })), [true, false, true]);
+  });
+
+  test('the hook called without an instance looks for no captcha plugin: it still checks the action, the method and the limit', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: 'POST', security: CAPTCHA })));
+    assert.throws(
+      () => checkRoute(createRoute({
+        method: 'POST', url: '/items', security: { auth: false, captcha: 'login' }, schema: undefined,
+      })),
+      { name: 'Error', message: `Route POST /items: ${CAPTCHA_ACTION_MESSAGE}` },
+    );
   });
 });
 
@@ -2013,8 +2161,8 @@ describe('route contract in the app', () => {
       { name: 'Error', message: `Route GET /api/v1/items ${unreadKeyMessage('scope')}` },
     );
     assert.throws(
-      () => fastify.get('/items', { security: { auth: false, captcha: { score: 0.5 } } }, readRow),
-      { name: 'Error', message: `Route GET /items ${unreadKeyMessage('captcha')}` },
+      () => fastify.get('/items', { security: { auth: false, idempotency: { ttl: '1d' } } }, readRow),
+      { name: 'Error', message: `Route GET /items ${unreadKeyMessage('idempotency')}` },
     );
     assert.deepEqual(['/api/v1/items', '/items'].map((url) => fastify.hasRoute({ method: 'GET', url })), [false, false]);
 

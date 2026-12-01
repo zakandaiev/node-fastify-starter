@@ -4,6 +4,7 @@ import { describe, test } from 'node:test';
 
 const EXPECTED_STATUSES = {
   BAD_REQUEST_ERROR: 400,
+  CAPTCHA_ERROR: 400,
   AUTHENTICATION_ERROR: 401,
   SESSION_REVOKED: 401,
   AUTHORIZATION_ERROR: 403,
@@ -57,7 +58,7 @@ describe('ERROR_CATALOG', () => {
   test('logs client errors and an overload as warnings, and never alerts on them', () => {
     const quiet = Object.entries(ERROR_CATALOG).filter(([, entry]) => entry.statusCode < 500 || entry.statusCode === 503);
 
-    assert.equal(quiet.length, 17);
+    assert.equal(quiet.length, 18);
     quiet.forEach(([code, entry]) => {
       assert.equal(entry.logLevel, 'warn', code);
       assert.equal(entry.isAlertable, false, code);

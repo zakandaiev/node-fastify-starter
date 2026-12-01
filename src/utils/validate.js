@@ -10,8 +10,8 @@ const EMAIL_REGEXP = /^[^\s@\p{Cc}]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_
 // The longest address that browsers, proxies and CDNs all take.
 export const URL_MAX_LENGTH = 2048;
 
-const WEB_PROTOCOLS = Object.freeze(['http:', 'https:']);
-const HOSTNAME_PROTOCOL = 'https:';
+const HTTPS_PROTOCOL = 'https:';
+const WEB_PROTOCOLS = Object.freeze(['http:', HTTPS_PROTOCOL]);
 
 export const REDIRECT_PATH_MAX_LENGTH = 512;
 // Browsers read "/\evil.com" as "//evil.com" and drop tabs and line breaks before that,
@@ -225,7 +225,7 @@ export function isHostname(value) {
     return false;
   }
 
-  const address = `${HOSTNAME_PROTOCOL}//${value}`;
+  const address = `${HTTPS_PROTOCOL}//${value}`;
 
   return URL.canParse(address) && toHostAddress(new URL(address).hostname) === value;
 }
@@ -243,6 +243,17 @@ export function isWebUrl(value) {
   const url = new URL(value);
 
   return WEB_PROTOCOLS.includes(url.protocol) && !url.username && !url.password;
+}
+
+// A secret or an answer trusted for where it comes from travels only over TLS: plain http is for a server on this machine.
+export function isSecureWebUrl(value) {
+  if (!isWebUrl(value)) {
+    return false;
+  }
+
+  const { protocol, hostname } = new URL(value);
+
+  return protocol === HTTPS_PROTOCOL || isLoopbackHostname(hostname);
 }
 
 function hasDotSegment(path) {

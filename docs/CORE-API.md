@@ -223,6 +223,12 @@
 - `async wrapCache(key, fn, { ttl, tables } = {})`
 - `async writeCache(key, value, { ttl } = {})`
 
+## #core/captcha/index.js
+
+- `assertCaptchaAction(action, name = 'security.captcha')`
+- `assertCaptchaConfig(captchaConfig)`
+- `async verifyCaptcha(token, { action } = {})`
+
 ## #core/context/index.js
 
 - `createContext({ config, log, db = null, redis = null, cacheRedis = null, jwt = null, storage = null, requestId = null, transaction = null } = {})`
@@ -773,6 +779,7 @@
 ## #core/schema/route.js
 
 - `AUTH_DECORATOR`
+- `CAPTCHA_DECORATOR`
 - `FILES_DECORATOR`
 - `RATE_LIMIT_DECORATOR`
 - `SCOPES_DECORATOR`
@@ -1100,6 +1107,7 @@
 - `isPhone(value, options)`
 - `isPrivateAddress(address)`
 - `isSafeRedirectPath(value)`
+- `isSecureWebUrl(value)`
 - `isWebUrl(value)`
 - `toHostAddress(hostname)`
 - `toIpAddress(value)`

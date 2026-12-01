@@ -11,6 +11,7 @@ import {
   isPhone,
   isPrivateAddress,
   isSafeRedirectPath,
+  isSecureWebUrl,
   isWebUrl,
   toHostAddress,
   toIpAddress,
@@ -530,6 +531,37 @@ describe('isWebUrl', () => {
   test('refuses credentials, which fetch() refuses to send, another scheme, and what is not an address', () => {
     ['https://user:pass@hooks.example.com/x', 'https://user@hooks.example.com/x', 'https://:pass@hooks.example.com/x', 'ftp://example.com/x', 'mailto:anna@example.com', 'file:///etc/passwd', '//example.com/x', 'not a url', '', null, 42, new URL('https://example.com')].forEach((value) => {
       assert.equal(isWebUrl(value), false, String(value));
+    });
+  });
+});
+
+describe('isSecureWebUrl', () => {
+  test('takes https anywhere and plain http on a loopback host alone', () => {
+    [
+      'https://www.google.com/recaptcha/api/siteverify',
+      'https://EXAMPLE.com:8443/x?y=1',
+      'http://127.0.0.1:4000/token',
+      'http://127.8.9.10/token',
+      'http://localhost/token',
+      'http://[::1]:8080/token',
+    ].forEach((value) => {
+      assert.equal(isSecureWebUrl(value), true, value);
+    });
+  });
+
+  test('refuses plain http to any other host, credentials, another scheme and what is not an address', () => {
+    [
+      'http://www.google.com/recaptcha/api/siteverify',
+      'http://10.0.0.5/token',
+      'http://localhost.example.com/token',
+      'https://user:pass@www.google.com/x',
+      'ftp://127.0.0.1/x',
+      'not a url',
+      '',
+      null,
+      42,
+    ].forEach((value) => {
+      assert.equal(isSecureWebUrl(value), false, String(value));
     });
   });
 });

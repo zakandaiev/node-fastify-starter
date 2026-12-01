@@ -2,6 +2,8 @@ import { readScopeTerms } from '#core/authz/match.js';
 import { addErrorResponses } from '#core/schema/create-schema.js';
 import { dropSchemaMarkers, readDocumentedSchema } from '#core/schema/docs.js';
 import { COOKIE } from '#enums/cookie.js';
+import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
+import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { isObject } from '#utils/type.js';
 import fastifySwagger from '@fastify/swagger';
@@ -24,6 +26,8 @@ const SECURITY_SCHEME_NAMES = Object.freeze(Object.keys(SECURITY_SCHEMES));
 
 // What @fastify/swagger documents for a route without a response schema: a map of refusals alone would replace it.
 const DEFAULT_RESPONSE = Object.freeze({ [HTTP_STATUS.OK]: { type: 'null', description: 'Default Response' } });
+
+const CAPTCHA_STATUSES = Object.freeze([ERROR_CODE.CAPTCHA_ERROR, ERROR_CODE.UPSTREAM_ERROR].map((code) => ERROR_CATALOG[code].statusCode));
 
 // The "/" of a plugin with a prefix is served with the slash and without it, and the docs are given the former.
 function readDocumentedUrl(url, { prefix, routePath, prefixTrailingSlash = BOTH_SLASHES }) {
@@ -58,9 +62,38 @@ function documentSecurity(schema, security) {
   };
 }
 
-function documentRoute({ schema, url, route }) {
+// A parameter, not a security scheme: the UI keeps what Authorize was given and sends it again, and a token is good for one
+// check. Documented with the checks off too: the docs are served in dev mode, where the secret mostly is not.
+function documentCaptcha(schema, security) {
+  if (security?.captcha === undefined) {
+    return schema;
+  }
+
+  const headers = isObject(schema?.headers)
+    ? schema.headers
+    : { type: 'object' };
+
   return {
-    schema: documentSecurity(schema && readDocumentedSchema(schema), route.security),
+    ...schema,
+    headers: {
+      ...headers,
+      properties: {
+        ...headers.properties,
+        [HEADER.X_CAPTCHA_TOKEN]: {
+          type: 'string',
+          description: `The token of grecaptcha.execute(siteKey, { action: '${security.captcha}' }) of a reCAPTCHA v3 key, good for one check within two minutes; checked while the server has APP_RECAPTCHA_SECRET`,
+        },
+      },
+    },
+    response: addErrorResponses(schema?.response ?? DEFAULT_RESPONSE, CAPTCHA_STATUSES),
+  };
+}
+
+function documentRoute({ schema, url, route }) {
+  const documented = documentSecurity(schema && readDocumentedSchema(schema), route.security);
+
+  return {
+    schema: documentCaptcha(documented, route.security),
     url: readDocumentedUrl(url, route),
   };
 }

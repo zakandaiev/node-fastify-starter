@@ -23,6 +23,7 @@ export const HEADER = Object.freeze({
   TRUE_CLIENT_IP: 'true-client-ip',
   USER_AGENT: 'user-agent',
   WWW_AUTHENTICATE: 'www-authenticate',
+  X_CAPTCHA_TOKEN: 'x-captcha-token',
   X_CONTENT_TYPE_OPTIONS: 'x-content-type-options',
   X_FORWARDED_FOR: 'x-forwarded-for',
   X_REAL_IP: 'x-real-ip',

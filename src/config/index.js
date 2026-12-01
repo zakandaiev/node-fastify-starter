@@ -2,6 +2,7 @@ import { createAlertConfig } from '#config/alert.js';
 import { createAppConfig } from '#config/app.js';
 import { createAuthConfig } from '#config/auth.js';
 import { createCacheConfig } from '#config/cache.js';
+import { createCaptchaConfig } from '#config/captcha.js';
 import { createCorsConfig } from '#config/cors.js';
 import { createDbConfig } from '#config/db.js';
 import { createHttpConfig } from '#config/http.js';
@@ -24,6 +25,7 @@ export function createConfig(env) {
     app: createAppConfig(env),
     cors: createCorsConfig(env),
     rateLimit: createRateLimitConfig(),
+    captcha: createCaptchaConfig(env),
     db: createDbConfig(env),
     redis: createRedisConfig(env),
     cache: createCacheConfig(),

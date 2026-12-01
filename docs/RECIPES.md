@@ -400,6 +400,11 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `src/modules/users/telegram.service.js` with its routes and the webhook's, `scripts/telegram-webhook.js`, `telegram`
   and the link `telegram` of `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*`
   columns and `is_telegram_muted` of `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
+- **The captcha** is off while `APP_RECAPTCHA_SECRET` is empty: routes with `security.captcha` check nothing. Gone:
+  `src/plugins/145.captcha.js`, `src/core/captcha/`, `src/config/captcha.js`, `src/enums/captcha-{action,refusal}.js`,
+  `captcha` of `SECURITY_KEYS` with `CAPTCHA_DECORATOR` and `assertCaptcha()` in `src/core/schema/route.js`,
+  `documentCaptcha()` of `src/plugins/200.swagger.js`, `CAPTCHA_ERROR`, `X_CAPTCHA_TOKEN`, the `captcha` of the phone
+  code route, `tests/helper/captcha.js` and the tests that name them.
 - **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
   its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
   and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone

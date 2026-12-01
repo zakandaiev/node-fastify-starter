@@ -6,3 +6,5 @@ export const HTTP_METHOD = Object.freeze({
   PATCH: 'PATCH',
   DELETE: 'DELETE',
 });
+
+export const MUTATING_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METHOD.PATCH, HTTP_METHOD.DELETE]);

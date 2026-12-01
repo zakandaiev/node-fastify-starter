@@ -73,6 +73,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_JWT_ACCESS_SECRET`, `APP_JWT_REFRESH_SECRET` | required | base64url, 32 characters at least (`npm run keygen`) |
 | `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
 | `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
+| `APP_RECAPTCHA_SECRET` | | the legacy secret of a reCAPTCHA v3 key: turns on `security.captcha` ([§11]) |
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
 | `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
 | `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock |
@@ -367,7 +368,7 @@ mode a 5xx but 503 carries `meta.stack`.
   becomes a `302` there.
 - Errors are never cached.
 - The catalog (`src/enums/error-code.js`): `BAD_REQUEST_ERROR` (a 4xx of Fastify or Node without a code, its status
-  kept), 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403 `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404
+  kept), 400 `CAPTCHA_ERROR`, 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403 `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404
   `NOT_FOUND_ERROR` (also another user's object and an invalid path parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`,
   `IDENTITY_TAKEN`, `GROUP_PROTECTED`, `CODE_INVALID` and `CODE_EXPIRED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415
   `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422
@@ -498,11 +499,16 @@ fastify.patch('/:id', {
 }, patchUser);
 ```
 
-- **`security` is required**, with `auth`, `scopes` and `rateLimit` only: a missing `security`, an unknown key, or a
-  scope that is a wildcard, unknown or used without `auth: true` fails the start.
+- **`security` is required**, with `auth`, `scopes`, `rateLimit` and `captcha` only: a missing `security`, an unknown
+  key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
 - `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request.
-- `auth` and `scopes` run in `onRequest`, before the body is parsed or files stored. A route outside the contract adds
-  `fastify.guard.auth` and `fastify.guard.scope(…)` as hooks.
+- `captcha: CAPTCHA_ACTION.<NAME>` (`src/enums/captcha-action.js`) asks for a reCAPTCHA v3 token of that action in
+  `X-Captcha-Token`, on a `POST`, `PUT`, `PATCH` or `DELETE` under a limit, while `APP_RECAPTCHA_SECRET` is set (a start
+  line says whether). No token, one Google refuses, or one of another host or action is `400 CAPTCHA_ERROR`; Google
+  unreachable, a wrong secret or an answer past the free quota is `502`; a score under `config.captcha.lowScore` (0.5)
+  passes. Both refusals and low scores alert as `warning`.
+- `auth`, `scopes` and `captcha` run in `onRequest` in that order, before the body is parsed or files stored. A route
+  outside the contract adds `fastify.guard.auth` and `fastify.guard.scope(…)` as hooks.
 
 **The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` (or else `Referer`) is not in
 `config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a browser, and browsers
@@ -713,7 +719,7 @@ await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`,
 The core alerts on a 5xx (not 503), a failed upstream, database trouble, a fatal error, an outage over a minute of the
 Redis that holds the cache, limits and bans, pressure, a refresh replay, a dev sign-in, a failed migration or job,
 outbox trouble, refusals of mail, SMS and Telegram providers, a failover, a provider's report of a failure of the app,
-a webhook without a valid signature, the daily cap of SMS codes, and frontend reports.
+a webhook without a valid signature, the daily cap of SMS codes, captcha refusals and low scores, and frontend reports.
 
 **Frontend errors**: `POST /api/v1/log/error` takes page reports from an allowed `Origin`, or, with no `Origin`, with
 `Authorization: Bearer <APP_LOG_API_KEY>`. The answer is always `200` and never waits for the channels, so a page
@@ -861,7 +867,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 20 | Realtime: SSE, WebSocket | a bus on Redis pub/sub; the session cookie authorizes, each message rechecks the session; the Origin check on the upgrade |
 | 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
-| 23 | reCAPTCHA | a `preHandler` guard; a low score only alerts (real people get 0.3 without billing) |
+| 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
 | 24 | `Idempotency-Key` | a `POST` result kept in Redis; a parallel repeat is `409` |
 | 25 | S3 storage | a second storage adapter with signed URLs |
 | 26 | Remote dev sign-in | TOTP or a static key, plus a CIDR allow-list |
@@ -1041,6 +1047,8 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   number keeps getting the SMS of the account that confirmed it.
 - No send rate per channel: a provider's `429` passes the message to the next provider, and a `429` of the last one
   leaves the row to its backoff, which ignores `Retry-After`. The Bot API takes about 30 messages a second.
+- The captcha goes through Google's legacy `siteverify` with the legacy secret of a v3 key; a token longer than a
+  header line nginx takes by default (8 KB) is refused at the proxy.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes

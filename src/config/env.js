@@ -185,6 +185,8 @@ export const ENV_SCHEMA = Object.freeze({
     APP_JWT_REFRESH_SECRET: SIGNING_SECRET,
     APP_JWT_REFRESH_SECRET_PREVIOUS: SIGNING_SECRET,
 
+    APP_RECAPTCHA_SECRET: { type: 'string', format: 'base64url' },
+
     APP_SMTP_HOST: TEXT,
     APP_SMTP_PORT: PORT,
     APP_SMTP_USER: TEXT,

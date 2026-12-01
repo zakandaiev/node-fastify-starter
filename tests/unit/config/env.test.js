@@ -8,6 +8,7 @@ import {
 import { resolvePath } from '#config/path.js';
 import packageData from '#root/package.json' with { type: 'json' };
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
+import { CAPTCHA_TEST_ENV } from '#root/tests/helper/captcha.js';
 import { TEST_ENV, createTestEnv } from '#root/tests/helper/config.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
 import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
@@ -52,6 +53,8 @@ const KYIVSTAR_SANDBOX_URL = 'https://api-gateway.kyivstar.ua/sandbox/rest/v1';
 
 const TELEGRAM_TOKEN_KEY = 'APP_TELEGRAM_BOT_TOKEN';
 const TELEGRAM_USERNAME_KEY = 'APP_TELEGRAM_BOT_USERNAME';
+
+const RECAPTCHA_SECRET_KEY = 'APP_RECAPTCHA_SECRET';
 
 function getErrorLines(values) {
   try {
@@ -485,6 +488,13 @@ describe('parseEnv', () => {
 
       Object.entries(values).forEach(([key, value]) => assert.equal(env[key], value, key));
     });
+  });
+
+  test('takes the secret of a reCAPTCHA key as base64url of any length, leaves a blank one unset, and never prints it', () => {
+    assertTaken(RECAPTCHA_SECRET_KEY, [CAPTCHA_TEST_ENV[RECAPTCHA_SECRET_KEY], '6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe', 'x']);
+    assertFormatRefused(RECAPTCHA_SECRET_KEY, 'base64url', ['secret with spaces', 'secret$', 'se"cret', 'sec\\ret', 'secret=']);
+    assert.equal(parseEnv({ ...TEST_ENV, [RECAPTCHA_SECRET_KEY]: ' ' })[RECAPTCHA_SECRET_KEY], undefined);
+    assert.equal(getErrorLines({ ...TEST_ENV, [RECAPTCHA_SECRET_KEY]: 'leaked$secret' }).join('\n').includes('leaked$secret'), false);
   });
 
   test('takes the token of the bot of the notifications in the format of the token of a bot', () => {

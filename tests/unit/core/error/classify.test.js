@@ -14,6 +14,7 @@ import { inspect } from 'node:util';
 
 const CATALOGUE_STATUSES = Object.freeze({
   BAD_REQUEST_ERROR: 400,
+  CAPTCHA_ERROR: 400,
   AUTHENTICATION_ERROR: 401,
   SESSION_REVOKED: 401,
   AUTHORIZATION_ERROR: 403,

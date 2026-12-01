@@ -5,6 +5,7 @@ const LOG_LEVEL_ERROR = 'error';
 
 export const ERROR_CODE = Object.freeze({
   BAD_REQUEST_ERROR: 'BAD_REQUEST_ERROR',
+  CAPTCHA_ERROR: 'CAPTCHA_ERROR',
   AUTHENTICATION_ERROR: 'AUTHENTICATION_ERROR',
   SESSION_REVOKED: 'SESSION_REVOKED',
   AUTHORIZATION_ERROR: 'AUTHORIZATION_ERROR',
@@ -45,6 +46,8 @@ function defineServerError(statusCode, message) {
 
 export const ERROR_CATALOG = Object.freeze({
   [ERROR_CODE.BAD_REQUEST_ERROR]: defineClientError(HTTP_STATUS.BAD_REQUEST, 'Bad request'),
+  // One code for every refusal: the reason is the log's, and a frontend only asks Google for a new token.
+  [ERROR_CODE.CAPTCHA_ERROR]: defineClientError(HTTP_STATUS.BAD_REQUEST, 'Captcha check failed'),
   [ERROR_CODE.AUTHENTICATION_ERROR]: defineClientError(HTTP_STATUS.UNAUTHORIZED, 'Authentication error'),
   [ERROR_CODE.SESSION_REVOKED]: defineClientError(HTTP_STATUS.UNAUTHORIZED, 'Session revoked'),
   [ERROR_CODE.AUTHORIZATION_ERROR]: defineClientError(HTTP_STATUS.FORBIDDEN, 'Authorization error'),

@@ -35,6 +35,9 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
   or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20;
   past 30 over, a ban with an alert. One-time codes count their attempts and caps in the database.
+- **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
+  request only with an unused reCAPTCHA v3 token of its action, solved on a host of the allowed origins; it is checked
+  after the limiter, auth and scopes, before the body. `POST /api/v1/users/me/phone/code` has one.
 - **[Webhooks](GUIDE.md#sms-providers-and-failover):** a provider's report is taken only with its signature (Twilio:
   HMAC-SHA1 with the auth token over `APP_PROTOCOL://APP_HOST`, the path, the query and every parameter of the form,
   compared in constant time, the account checked); a body other than the form is `415`, a form without that signature
@@ -106,7 +109,14 @@ it: `callingCodes` of `src/config/notification.js` (the countries texted, `380` 
 Caribbean too, `7` Kazakhstan with Russia) and `typeDailyLimits` of `src/config/verification.js` (1,000 SMS codes a
 day for all users, then `429` for everyone and an alert; sends that run at the same moment may pass it by their number,
 at most the pool connections of the API processes). **Do:** list only the countries you serve, keep Twilio's Geo
-Permissions to them and its SMS Pumping Protection on, set the providers' usage alerts.
+Permissions to them and its SMS Pumping Protection on, set the providers' usage alerts and `APP_RECAPTCHA_SECRET`.
+
+### A captcha is a signal, not a wall
+
+It is off without `APP_RECAPTCHA_SECRET`; a low score passes with an alert (without billing Google scores real people
+0.3 too); a bot in a real browser gets real tokens. Past 10,000 checks a month across the Google organization without
+billing, Google passes everyone, so the routes answer `502` until billing is on or the month ends. **Do:** set the
+secret in production, keep the key's domain verification on, enable billing.
 
 ### A phone is an address, never a proof
 
@@ -212,8 +222,9 @@ Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_RED
 `APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
 SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and
 the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot and derives the
-secret of its webhook: a new token needs `npm run telegram:webhook`), `APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL`
-(posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
+secret of its webhook: a new token needs `npm run telegram:webhook`), `APP_RECAPTCHA_SECRET` (spends the Google quota),
+`APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL` (posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a
+minute instead of 20).
 
 ### JWT keys
 

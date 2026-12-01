@@ -36,8 +36,8 @@ import {
 } from '#utils/type.js';
 import {
   isHostname,
-  isLoopbackHostname,
   isSafeRedirectPath,
+  isSecureWebUrl,
   isWebUrl,
   toValidEmail,
   URL_MAX_LENGTH,
@@ -64,7 +64,6 @@ const FLOW_PARAMS = Object.freeze([
 
 const OPENID_SCOPE = 'openid';
 const SCOPE_SEPARATOR = ' ';
-const HTTPS_PROTOCOL = 'https:';
 
 const ONE_NAME_CLAIMS = Object.freeze(['email', 'isEmailVerified', 'picture']);
 const NAME_CLAIMS = Object.freeze(['firstName', 'lastName']);
@@ -130,20 +129,9 @@ function assertId(id, label) {
   }
 }
 
-// The id_token is trusted for coming from the token endpoint over TLS, and the picture is copied from what its address
-// gives: plain http is for a provider on this machine.
-function isTrustedEndpoint(value) {
-  if (!isWebUrl(value)) {
-    return false;
-  }
-
-  const { protocol, hostname } = new URL(value);
-
-  return protocol === HTTPS_PROTOCOL || isLoopbackHostname(hostname);
-}
-
+// The id_token is trusted for coming from the token endpoint over TLS.
 function assertEndpoints(provider, label) {
-  const key = ['authorizationUrl', 'tokenUrl'].find((name) => !isTrustedEndpoint(provider[name]));
+  const key = ['authorizationUrl', 'tokenUrl'].find((name) => !isSecureWebUrl(provider[name]));
 
   if (key !== undefined) {
     throw new TypeError(`${label} requires ${key} to be an https URL without credentials, http only on a loopback host`);
@@ -563,8 +551,9 @@ function readName(claims, names) {
     .find((name) => name !== null) ?? null;
 }
 
+// The picture is copied from what its address gives.
 export function toValidPictureUrl(value) {
-  return isString(value) && value.length <= URL_MAX_LENGTH && isTrustedEndpoint(value)
+  return isString(value) && value.length <= URL_MAX_LENGTH && isSecureWebUrl(value)
     ? value
     : null;
 }

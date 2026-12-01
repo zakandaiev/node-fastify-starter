@@ -17,6 +17,12 @@ import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { createAlertReceiver, NO_THROTTLE, readBlock } from '#root/tests/helper/alert.js';
 import { errorBody, successBody } from '#root/tests/helper/app.js';
 import { waitFor } from '#root/tests/helper/async.js';
+import {
+  answerSiteverify,
+  CAPTCHA_TEST_ENV,
+  CAPTCHA_TEST_TOKEN,
+  createSiteverifyReceiver,
+} from '#root/tests/helper/captcha.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import {
   DEV_ENV,
@@ -779,6 +785,33 @@ describe('a blocked user and the routes of the phone', { skip: SKIP }, () => {
     ], (request) => send(fastify, device, request));
 
     responses.forEach((response) => assertRevoked(response));
+  });
+});
+
+describe('the captcha of POST /api/v1/users/me/phone/code', { skip: SKIP }, () => {
+  before(() => migrateAndSeed(testDb));
+
+  test('with APP_RECAPTCHA_SECRET answers 400 CAPTCHA_ERROR to a request without a token and to a token of another action, and writes nothing; a token of phone_code sends the code, and Google is asked only for the requests that carry a token', async (t) => {
+    const answers = [answerSiteverify({ action: 'login' }), answerSiteverify()];
+    const siteverify = await createSiteverifyReceiver(t, () => answers.shift());
+    const fastify = await openPhoneApp(t, { env: CAPTCHA_TEST_ENV, ...siteverify.config });
+    const device = await signInAs(fastify);
+    const number = createNumber();
+    const stateBefore = await readPhoneState(fastify);
+    const withToken = { ...postCodeRequest(number), headers: { [HEADER.X_CAPTCHA_TOKEN]: CAPTCHA_TEST_TOKEN } };
+    const refused = await mapSeries([postCodeRequest(number), withToken], (request) => send(fastify, device, request));
+
+    refused.forEach((response) => assertError(response, ERROR_CODE.CAPTCHA_ERROR));
+    assert.deepEqual(await readPhoneState(fastify), stateBefore);
+
+    const passed = await send(fastify, device, withToken);
+
+    assertIssued(passed, fastify.config);
+    assert.match(await readSentCode(fastify, device.userId), CODE_REGEXP);
+    assert.deepEqual(siteverify.findChecks().map((check) => check.body), [
+      { secret: CAPTCHA_TEST_ENV.APP_RECAPTCHA_SECRET, response: CAPTCHA_TEST_TOKEN },
+      { secret: CAPTCHA_TEST_ENV.APP_RECAPTCHA_SECRET, response: CAPTCHA_TEST_TOKEN },
+    ]);
   });
 });
 

@@ -2,6 +2,7 @@ import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
 import { NOTIFICATION_CHANNELS } from '#core/notification/channels/index.js';
 import { MUTED_FIELDS } from '#core/notification/recipient.js';
 import { assertRouteContract } from '#core/schema/route.js';
+import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { FILE_CHECK } from '#enums/file-check.js';
 import { HEADER } from '#enums/header.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
@@ -21,6 +22,12 @@ import {
 } from '#root/src/routes/v1/users/controller.js';
 import useUserRoutes from '#root/src/routes/v1/users/index.js';
 import { describeAnswer, errorBody, successBody } from '#root/tests/helper/app.js';
+import {
+  answerSiteverify,
+  CAPTCHA_TEST_ENV,
+  CAPTCHA_TEST_TOKEN,
+  createSiteverifyReceiver,
+} from '#root/tests/helper/captcha.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import {
   assertHeadsRefused,
@@ -1209,6 +1216,20 @@ describe('routes of users: a chat of Telegram, who may call them', () => {
     assert.equal(byPhone.statusCode, 503);
     assert.deepEqual(describeLimited(links.at(-1), contactCode.window), expectLimited(links.at(-1)));
   });
+
+  test('with APP_RECAPTCHA_SECRET POST /me/phone/code without a token is refused 400 CAPTCHA_ERROR before the database or Google is asked, and one of another action as well', async (t) => {
+    const siteverify = await createSiteverifyReceiver(t, () => answerSiteverify({ action: 'login' }));
+    const fastify = await buildOpenApp(t, { env: { ...TWILIO_TEST_ENV, ...CAPTCHA_TEST_ENV }, ...siteverify.config });
+    const { headers } = issueFor(fastify, NO_SCOPES);
+    const request = { method: 'POST', url: PHONE_CODE_URL, payload: { phone: NEW_PHONE } };
+    const [missing, wrong] = await mapSeries([headers, { ...headers, [HEADER.X_CAPTCHA_TOKEN]: CAPTCHA_TEST_TOKEN }], (sent) => fastify.inject({ ...request, headers: sent }));
+
+    [missing, wrong].forEach((response) => {
+      assert.equal(response.statusCode, 400);
+      assert.deepEqual(response.json(), errorBody(response, 'CAPTCHA_ERROR', 'Captcha check failed'));
+    });
+    assert.equal(siteverify.findChecks().length, 1);
+  });
 });
 
 describe('routes of users: a chat of Telegram, what they say', () => {
@@ -1264,7 +1285,7 @@ describe('routes of users: a phone confirmed by a code, where they are', () => {
     assertHeadsRefused(heads, NOT_FOUND, PHONE_HEAD_REQUESTS.map(([name]) => name));
   });
 
-  test('with the settings of Twilio, of Kyivstar or of both the folder declares, beside the routes it always has, GET /me/phone/code with its HEAD twin, POST /me/phone/code and PUT /me/phone for any signed-in user, the POST and the PUT each with a limit of its own, contactCode and contactCheck of config.rateLimit.routes, all by the contract', async (t) => {
+  test('with the settings of Twilio, of Kyivstar or of both the folder declares, beside the routes it always has, GET /me/phone/code with its HEAD twin, POST /me/phone/code and PUT /me/phone for any signed-in user, the POST and the PUT each with a limit of its own, contactCode and contactCheck of config.rateLimit.routes, the POST behind the captcha of its action, all by the contract', async (t) => {
     const providers = [['Twilio', TWILIO_TEST_ENV], ['Kyivstar', KYIVSTAR_TEST_ENV], ['both', SMS_TEST_ENV]];
     const always = await listDeclaredRoutes(await buildDownApp(t), useUserRoutes, MOVED_PREFIX);
     const declared = await mapSeries(providers, async ([, env]) => listDeclaredRoutes(await buildDownApp(t, { env }), useUserRoutes, MOVED_PREFIX));
@@ -1273,7 +1294,7 @@ describe('routes of users: a phone confirmed by a code, where they are', () => {
       ['DELETE', MOVED_PHONE_URL, OWN],
       ['GET', `${MOVED_PHONE_URL}/code`, OWN],
       ['HEAD', `${MOVED_PHONE_URL}/code`, OWN],
-      ['POST', `${MOVED_PHONE_URL}/code`, { auth: true, rateLimit: contactCode }],
+      ['POST', `${MOVED_PHONE_URL}/code`, { auth: true, rateLimit: contactCode, captcha: CAPTCHA_ACTION.PHONE_CODE }],
       ['PUT', MOVED_PHONE_URL, { auth: true, rateLimit: contactCheck }],
     ];
 

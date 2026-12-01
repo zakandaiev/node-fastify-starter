@@ -165,6 +165,8 @@ as `phone`, with `phoneVerifiedAt`; `DELETE /api/v1/users/me/phone` removes it a
 - `422` on `phone` with `operator: "callingCode"` and the codes in `operatorValue`: the server does not text that
   country, or no provider reaches the number. All users together take a daily cap of SMS: past it, `429` for everyone.
 - Another account may hold the same number; a phone signs nobody in.
+- While the server checks a captcha, `POST /api/v1/users/me/phone/code` takes a token of the action `phone_code`
+  ([Captcha](#captcha)).
 
 ## Linking Telegram
 
@@ -230,6 +232,33 @@ other field is dropped.
 - A page needs no token: its `Origin` is the app's or one of `APP_CORS_ORIGINS` (another is `403 ORIGIN_ERROR`). A
   server that renders pages sends `Authorization: Bearer <APP_LOG_API_KEY>`. Neither is `401`.
 - Up to 64 KB (`413`), 20 reports a minute or 100 with the key (`429`).
+
+## Captcha
+
+While the server has `APP_RECAPTCHA_SECRET`, a route with a captcha (Swagger names its action) takes the token of a
+reCAPTCHA v3 key in `X-Captcha-Token`:
+
+```js
+// <script src="https://www.google.com/recaptcha/api.js?render=SITE_KEY"></script>
+await new Promise((resolve) => { grecaptcha.ready(resolve); });
+const token = await grecaptcha.execute(SITE_KEY, { action: 'phone_code' });
+await fetch('/api/v1/users/me/phone/code', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Captcha-Token': token },
+  body: JSON.stringify({ phone }),
+});
+```
+
+- Execute right before each request: a token lives two minutes and serves one check, even when the request then fails.
+- `400 CAPTCHA_ERROR`: execute again and send once more, then show an error. A script that never loads (an ad blocker,
+  no consent) gives no token: wrap `ready` and `execute` in a timeout and say the check is unavailable. `502`: Google
+  failed, try later. A low score never refuses.
+- The page's host must be the app's or one of `APP_CORS_ORIGINS`; use a key of its own for `localhost`.
+- CSP: `script-src https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/`, `frame-src
+  https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/`, `connect-src
+  https://www.google.com/recaptcha/`, or a nonce on the script tag.
+- Hide the badge (`.grecaptcha-badge { visibility: hidden; }`) only with "This site is protected by reCAPTCHA" near the
+  form.
 
 ## Development
 
