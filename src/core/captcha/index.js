@@ -12,6 +12,7 @@ import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
+import { isHeaderToken } from '#utils/header.js';
 import { compact } from '#utils/object.js';
 import { truncate } from '#utils/string.js';
 import {
@@ -33,9 +34,6 @@ const ACTIONS = Object.freeze(Object.values(CAPTCHA_ACTION));
 const EXPIRED_CODE = 'timeout-or-duplicate';
 const CLIENT_CODES = Object.freeze(['invalid-input-response', EXPIRED_CODE]);
 const ERROR_CODES_FIELD = 'error-codes';
-
-// Printable ASCII without a space: Node gives a header sent twice as its values joined with ", ".
-const TOKEN_REGEXP = /^[\x21-\x7e]+$/;
 
 // A code is Google's text, and past the free quota a sentence.
 const CODE_REGEXP = /^[\x20-\x7e]+$/;
@@ -96,7 +94,7 @@ function findTokenRefusal(token) {
     return CAPTCHA_REFUSAL.MISSING_TOKEN;
   }
 
-  return TOKEN_REGEXP.test(token)
+  return isHeaderToken(token)
     ? null
     : CAPTCHA_REFUSAL.MALFORMED_TOKEN;
 }

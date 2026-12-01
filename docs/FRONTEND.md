@@ -14,7 +14,7 @@ out of the box, a dev server aside ([Development](#development)). Swagger (`/doc
 - **Show text by `code`**, the key of your translations, never by `message` or the status alone. `data` is in every
   success, `null` when empty; `204` has no body.
 - `422 VALIDATION_ERROR` has up to 20 `validation[]` entries: bind each to the field its `column` names (a dotted path).
-- `429` and `503` carry `Retry-After`; a `503` without the envelope is a proxy's.
+- `429`, `503` and `409 REQUEST_IN_PROGRESS` carry `Retry-After`; a `503` without the envelope is a proxy's.
 - Show `meta.requestId` (`X-Request-Id`) in an error report: it finds the request in the logs.
 - `PATCH`: a missing key keeps its value, `null` clears it where allowed, no field at all is `409 NO_CHANGES`.
 - Send no `Content-Type: application/json` without a body (`400`).
@@ -232,6 +232,31 @@ other field is dropped.
 - A page needs no token: its `Origin` is the app's or one of `APP_CORS_ORIGINS` (another is `403 ORIGIN_ERROR`). A
   server that renders pages sends `Authorization: Bearer <APP_LOG_API_KEY>`. Neither is `401`.
 - Up to 64 KB (`413`), 20 reports a minute or 100 with the key (`429`).
+
+## Retrying a write
+
+A route that takes `Idempotency-Key` (Swagger lists it; `POST /api/v1/groups` does) answers a retry of the same
+request with its first answer instead of running it again:
+
+```js
+const key = crypto.randomUUID(); // one per press of the button
+await fetch('/api/v1/groups', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  body: JSON.stringify(group),
+});
+```
+
+- The key: 1 to 255 printable ASCII characters without spaces; a UUID fits. Without the header the route runs every
+  time.
+- Keep the control disabled while the action runs, and send the same key and body with every retry of it: after a
+  network error, a `5xx` or a `429`, and after the forced refresh on `AUTHENTICATION_ERROR`.
+  `409 REQUEST_IN_PROGRESS` lasts until the first run ends, up to 2 minutes: repeat after `Retry-After`, never under
+  a new key.
+- A new action or a changed body takes a new key: an old one answers `409 IDEMPOTENCY_KEY_REUSED`, a bug of the page.
+- The first answer, a `4xx` too, comes back for an hour, with the `meta.requestId` of the retry.
+- `crypto.randomUUID()` needs HTTPS or `localhost`; elsewhere build the key from `crypto.getRandomValues()`.
+- On a route with a captcha each attempt takes a new token, and the key stays.
 
 ## Captcha
 

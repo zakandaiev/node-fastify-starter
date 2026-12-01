@@ -45,6 +45,7 @@ import { describe, test } from 'node:test';
 const PUBLIC = Object.freeze({ auth: false });
 const READ = freezeDeep({ auth: true, scopes: ['groups:read', 'groups:manage'] });
 const MANAGE = freezeDeep({ auth: true, scopes: ['groups:manage'] });
+const CREATE = freezeDeep({ ...MANAGE, idempotency: true });
 const READ_MEMBERS = freezeDeep({
   auth: true,
   scopes: [['groups:read', 'users:read'], ['groups:read', 'users:manage'], ['groups:manage', 'users:read'], ['groups:manage', 'users:manage']],
@@ -65,6 +66,11 @@ const PROTECTED = Object.freeze({ statusCode: 409, code: 'GROUP_PROTECTED', mess
 const UNCHANGED = Object.freeze({ statusCode: 409, code: 'NO_CHANGES', message: 'No changes' });
 
 const PROTECTED_EXAMPLE = Object.freeze({ status: 'error', code: PROTECTED.code, message: PROTECTED.message });
+
+// @fastify/swagger writes one example as "example" and several as "examples", each under a name of its own.
+function readFirstExample(media) {
+  return media.example ?? Object.values(media.examples)[0].value;
+}
 
 // A request each route takes from a caller with the scopes beside it: past the guard, it goes to the database.
 const REQUESTS = freezeDeep([
@@ -128,7 +134,7 @@ describe('routes of groups: who may call them', () => {
       ['GET', MOVED_PREFIX, READ],
       ['GET', `${MOVED_PREFIX}/scopes`, READ],
       ['GET', `${MOVED_PREFIX}/:id`, READ],
-      ['POST', MOVED_PREFIX, MANAGE],
+      ['POST', MOVED_PREFIX, CREATE],
       ['PATCH', `${MOVED_PREFIX}/:id`, MANAGE],
       ['DELETE', `${MOVED_PREFIX}/:id`, MANAGE],
       ['GET', `${MOVED_PREFIX}/:groupId/members`, READ_MEMBERS],
@@ -298,7 +304,7 @@ describe('routes of groups: what the service refuses before the database', () =>
 });
 
 describe('routes of groups: what they say', () => {
-  test('in dev mode the spec documents each with its scopes as role names of the cookie and of the Bearer header, with 401 and 403, and a route that may meet a protected group with a 409 of the codes it answers with, the first of them its example', async (t) => {
+  test('in dev mode the spec documents each with its scopes as role names of the cookie and of the Bearer header, with 401 and 403, a route that may meet a protected group with a 409 of the codes it answers with, the first of them its example, and the create with the optional key that makes it idempotent and its two 409 codes', async (t) => {
     const operations = await readDocumentedOperations(t, GROUPS_URL);
     const reading = [...bothWays(['groups:read']), ...bothWays(['groups:manage'])];
     const changing = bothWays(['groups:manage']);
@@ -326,13 +332,17 @@ describe('routes of groups: what they say', () => {
     assert.deepEqual(
       operations
         .filter(([, { responses }]) => Object.hasOwn(responses, '409'))
-        .map(([name, { responses }]) => [name, responses['409'].description, responses['409'].content[MEDIA_TYPE.JSON].example]),
+        .map(([name, { responses }]) => [name, responses['409'].description, readFirstExample(responses['409'].content[MEDIA_TYPE.JSON])]),
       [
-        [`POST ${GROUPS_URL}`, 'Conflict: GROUP_PROTECTED', PROTECTED_EXAMPLE],
+        [`POST ${GROUPS_URL}`, 'Conflict: GROUP_PROTECTED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED', PROTECTED_EXAMPLE],
         [`PATCH ${GROUPS_URL}/{id}`, 'Conflict: GROUP_PROTECTED, NO_CHANGES', PROTECTED_EXAMPLE],
         [`DELETE ${GROUPS_URL}/{id}`, 'Conflict: GROUP_PROTECTED', PROTECTED_EXAMPLE],
         [`DELETE ${GROUPS_URL}/{groupId}/members/{userId}`, 'Conflict: GROUP_PROTECTED', PROTECTED_EXAMPLE],
       ],
+    );
+    assert.deepEqual(
+      operations.map(([name, { parameters = [] }]) => [name, parameters.filter((parameter) => parameter.in === 'header').map((parameter) => [parameter.name, parameter.required])]),
+      operations.map(([name]) => [name, name === `POST ${GROUPS_URL}` ? [['idempotency-key', false]] : []]),
     );
   });
 

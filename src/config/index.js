@@ -6,6 +6,7 @@ import { createCaptchaConfig } from '#config/captcha.js';
 import { createCorsConfig } from '#config/cors.js';
 import { createDbConfig } from '#config/db.js';
 import { createHttpConfig } from '#config/http.js';
+import { createIdempotencyConfig } from '#config/idempotency.js';
 import { createLoggerConfig } from '#config/logger.js';
 import { createNotificationConfig } from '#config/notification.js';
 import { createOauthConfig } from '#config/oauth.js';
@@ -26,6 +27,7 @@ export function createConfig(env) {
     cors: createCorsConfig(env),
     rateLimit: createRateLimitConfig(),
     captcha: createCaptchaConfig(env),
+    idempotency: createIdempotencyConfig(),
     db: createDbConfig(env),
     redis: createRedisConfig(env),
     cache: createCacheConfig(),

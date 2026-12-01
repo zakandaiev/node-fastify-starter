@@ -13,6 +13,7 @@ import {
   CAPTCHA_DECORATOR,
   createRouteHook,
   FILES_DECORATOR,
+  IDEMPOTENCY_DECORATOR,
   RATE_LIMIT_DECORATOR,
   SCOPES_DECORATOR,
 } from '#core/schema/route.js';
@@ -71,6 +72,14 @@ const CAPTCHA_METHOD = 'has security.captcha and a method that may be sent again
 const CAPTCHA_UNLIMITED = 'has security.captcha and security.rateLimit: false: every check spends the Google quota of the key, which only a limit bounds';
 const CAPTCHA_OUT_OF_REACH = 'has security.captcha and is out of reach of the captcha plugin, which guards what is declared after it, in scopes opened after it';
 const LIMIT_OPTION_MESSAGE = 'security.rateLimit requires ban to be null or an integer not below zero, and key a function (request) that gives the key';
+
+const IDEMPOTENT = Object.freeze({ auth: true, idempotency: true });
+const IDEMPOTENCY_FORM = 'has security.idempotency other than true, the one form it takes';
+const IDEMPOTENCY_WITHOUT_AUTH = 'has security.idempotency without auth: true: a key and the answer it keeps belong to a signed-in user';
+const IDEMPOTENCY_METHOD = 'has security.idempotency and a method that changes nothing: the guard takes POST, PUT, PATCH, DELETE';
+const IDEMPOTENCY_FILES = 'has security.idempotency and "files": a form sends its files again with every retry, so a retry never matches';
+const IDEMPOTENCY_UNLIMITED = 'has security.idempotency and security.rateLimit: false: every kept answer stays in the main Redis for config.idempotency.ttl, and only a limit bounds how many a user leaves there';
+const IDEMPOTENCY_OUT_OF_REACH = 'has security.idempotency and is out of reach of the idempotency plugin, which guards what is declared after it, in scopes opened after it';
 
 // inject() comes from loopback, an internal request the limiter never counts: a proxy that names a client makes it count.
 const COUNTED = Object.freeze({ 'x-forwarded-for': '203.0.113.7' });
@@ -282,7 +291,7 @@ function unknownScopeMessage(code) {
 }
 
 function unreadKeyMessage(key) {
-  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha`;
+  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha, idempotency`;
 }
 
 function unreadLimitKeyMessage(key) {
@@ -654,10 +663,10 @@ describe('createRouteHook', () => {
       [{ auth: true, scope: [GROUPS_READ] }, 'scope'],
       [{ auth: true, Scopes: [GROUPS_READ] }, 'Scopes'],
       [{ auth: true, roles: ['admin'] }, 'roles'],
-      [{ auth: false, idempotency: { ttl: '1d' } }, 'idempotency'],
+      [{ auth: false, featureFlag: { name: 'beta' } }, 'featureFlag'],
       [{ auth: true, scope: undefined }, 'scope'],
       [{ auth: true, scopes: [GROUPS_READ], scope: [GROUPS_MANAGE] }, 'scope'],
-      [{ auth: false, scopes: [GROUPS_READ], idempotency: { ttl: '1d' } }, 'idempotency'],
+      [{ auth: false, scopes: [GROUPS_READ], featureFlag: { name: 'beta' } }, 'featureFlag'],
       [{ auth: false, captcha: 'login', Captcha: CAPTCHA_ACTION.PHONE_CODE }, 'Captcha'],
       [{ auth: true, scopes: ['groups:write'], roles: ['admin'] }, 'roles'],
       [{ auth: false, Auth: true }, 'Auth'],
@@ -1086,8 +1095,8 @@ describe('createRouteHook: security.captcha', () => {
     const checkRoute = createRouteHook(PREFIXES);
 
     assert.throws(
-      () => checkRoute(createRoute({ method: 'GET', security: { auth: false, captcha: 'login', idempotency: true } })),
-      { name: 'Error', message: `Route GET /api/v1/items ${unreadKeyMessage('idempotency')}` },
+      () => checkRoute(createRoute({ method: 'GET', security: { auth: false, captcha: 'login', featureFlag: true } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${unreadKeyMessage('featureFlag')}` },
     );
     assert.throws(
       () => checkRoute(createRoute({ method: 'GET', security: { auth: false, rateLimit: { max: 1 }, captcha: 'login' } })),
@@ -1143,6 +1152,93 @@ describe('createRouteHook: security.captcha', () => {
       })),
       { name: 'Error', message: `Route POST /items: ${CAPTCHA_ACTION_MESSAGE}` },
     );
+  });
+});
+
+describe('createRouteHook: security.idempotency', () => {
+  const WRITES = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
+  const FILES = freezeDeep({ fields: { avatar: { maxSize: '5MB', mime: ['image/png'], image: 'avatar' } } });
+
+  test('the hook takes true on every method that writes, behind auth, with scopes, a limit and a captcha beside it', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const securities = [
+      IDEMPOTENT,
+      { ...IDEMPOTENT, scopes: [GROUPS_READ] },
+      { ...IDEMPOTENT, rateLimit: LIMIT, captcha: CAPTCHA_ACTION.PHONE_CODE },
+      { ...IDEMPOTENT, idempotency: undefined },
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      WRITES.forEach((method) => {
+        securities.forEach((security) => {
+          assert.doesNotThrow(() => checkRoute(createRoute({ method, url, security })), `${method} ${url} ${inspect(security)}`);
+        });
+      });
+    });
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: WRITES, security: IDEMPOTENT })));
+  });
+
+  test('the hook refuses any form but true, without auth: true, on a method that changes nothing, beside "files" and outside the limiter, and names the route with every method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const refusals = [
+      ...[false, 'true', 1, {}, { ttl: '1d' }, null].map((idempotency) => [{ security: { ...IDEMPOTENT, idempotency } }, ` ${IDEMPOTENCY_FORM}`]),
+      [{ security: { auth: false, idempotency: true } }, ` ${IDEMPOTENCY_WITHOUT_AUTH}`],
+      ...['GET', 'HEAD', 'OPTIONS', ['GET', 'POST'], ['POST', 'HEAD']].map((method) => [{ method }, ` ${IDEMPOTENCY_METHOD}`]),
+      [{ files: FILES }, ` ${IDEMPOTENCY_FILES}`],
+      [{ security: { ...IDEMPOTENT, rateLimit: false } }, ` ${IDEMPOTENCY_UNLIMITED}`],
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      refusals.forEach(([overrides, reason]) => {
+        const route = createRoute({
+          method: 'POST', url, security: IDEMPOTENT, ...overrides,
+        });
+
+        assert.throws(
+          () => checkRoute(route),
+          { name: 'Error', message: `Route ${[route.method].flat().join(',')} ${url}${reason}` },
+          `${url} ${inspect(overrides)}`,
+        );
+      });
+    });
+  });
+
+  test('the hook checks the captcha first, and the form of idempotency before auth, the method and the files', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { ...IDEMPOTENT, captcha: 'login' } })),
+      { name: 'Error', message: `Route GET /api/v1/items: ${CAPTCHA_ACTION_MESSAGE}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', files: FILES, security: { auth: false, idempotency: 'yes' } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${IDEMPOTENCY_FORM}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', files: FILES, security: { auth: false, idempotency: true } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${IDEMPOTENCY_WITHOUT_AUTH}` },
+    );
+  });
+
+  test('the hook refuses idempotency on an instance its plugin has not reached, behind the limiter, auth and the guard too, and takes it once the plugin is there', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const { schema } = createRoute();
+
+    assert.throws(
+      () => fastify.post('/api/v1/items', { schema, security: IDEMPOTENT }, readRow),
+      { name: 'Error', message: `Route POST /api/v1/items ${IDEMPOTENCY_OUT_OF_REACH}` },
+    );
+    fastify.decorateRequest(IDEMPOTENCY_DECORATOR, null);
+    fastify.post('/api/v1/items', { schema, security: IDEMPOTENT }, readRow);
+
+    assert.equal(fastify.hasRoute({ method: 'POST', url: '/api/v1/items' }), true);
+  });
+
+  test('the hook called without an instance looks for no idempotency plugin: it still checks the form, auth, the method and the files', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: 'POST', security: IDEMPOTENT })));
+    assert.throws(() => checkRoute(createRoute({ method: 'POST', security: { auth: false, idempotency: true } })), { message: `Route POST /api/v1/items ${IDEMPOTENCY_WITHOUT_AUTH}` });
   });
 });
 
@@ -2161,8 +2257,8 @@ describe('route contract in the app', () => {
       { name: 'Error', message: `Route GET /api/v1/items ${unreadKeyMessage('scope')}` },
     );
     assert.throws(
-      () => fastify.get('/items', { security: { auth: false, idempotency: { ttl: '1d' } } }, readRow),
-      { name: 'Error', message: `Route GET /items ${unreadKeyMessage('idempotency')}` },
+      () => fastify.get('/items', { security: { auth: false, featureFlag: { name: 'beta' } } }, readRow),
+      { name: 'Error', message: `Route GET /items ${unreadKeyMessage('featureFlag')}` },
     );
     assert.deepEqual(['/api/v1/items', '/items'].map((url) => fastify.hasRoute({ method: 'GET', url })), [false, false]);
 

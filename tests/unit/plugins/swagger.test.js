@@ -1,6 +1,6 @@
 import { MODE } from '#config/env.js';
 import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
-import { addErrorResponses, createSchema } from '#core/schema/create-schema.js';
+import { addErrorCodes, addErrorResponses, createSchema } from '#core/schema/create-schema.js';
 import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
@@ -675,5 +675,65 @@ describe('swagger plugin: captcha', () => {
     assert.deepEqual([declared[PAGE_HEADER].required, declared[CAPTCHA_HEADER].required], [true, false]);
     assert.deepEqual(readParameters(plain), {});
     assert.deepEqual(Object.keys(plain.responses), ['200']);
+  });
+});
+
+describe('swagger plugin: idempotency', () => {
+  const KEY_HEADER = 'idempotency-key';
+  const CAPTCHA_HEADER = 'x-captcha-token';
+  const PAGE_HEADER = 'x-page';
+  const GUARD_CODES = Object.freeze([ERROR_CODE.REQUEST_IN_PROGRESS, ERROR_CODE.IDEMPOTENCY_KEY_REUSED]);
+  const IDEMPOTENT = Object.freeze({ auth: true, idempotency: true });
+
+  test('documents an optional key header with its ceiling and its ttl, the 400 of a malformed key, and the two 409 codes alone where the route declares no 409', async (t) => {
+    const fastify = await buildModeApp(t, MODE.DEV);
+
+    fastify.post(`${PROBE_URL}/idempotent`, { schema: { response: FOUND_RESPONSE }, security: IDEMPOTENT }, answerNothing);
+    fastify.post(`${OUTSIDE_URL}/idempotent`, { security: IDEMPOTENT }, answerNothing);
+
+    const { paths } = await readSpec(fastify);
+    const operations = [paths[`${PROBE_URL}/idempotent`].post, paths[`${OUTSIDE_URL}/idempotent`].post];
+    const expected = {
+      ...documentErrorResponses([HTTP_STATUS.BAD_REQUEST]),
+      409: toDocumentedError(addErrorCodes({}, HTTP_STATUS.CONFLICT, GUARD_CODES)[HTTP_STATUS.CONFLICT]),
+    };
+
+    operations.forEach((operation) => {
+      const { [KEY_HEADER]: header } = readParameters(operation);
+
+      assert.deepEqual(omit(header, ['description']), {
+        in: 'header',
+        required: false,
+        schema: {
+          type: 'string', minLength: 1, maxLength: 255, pattern: String.raw`^[\x21-\x7e]+$`,
+        },
+      });
+      assert.match(header.description, /gets the first answer for 1h$/);
+      assert.deepEqual(pick(operation.responses, ['400', '409']), expected);
+    });
+    assert.equal(expected['409'].description, 'Conflict: REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED');
+    assert.deepEqual(operations.map((operation) => Object.keys(operation.responses)), [['200', '400', '401', '409'], ['200', '400', '401', '409']]);
+  });
+
+  test('names the two codes after the 409 codes the route declares, beside the captcha header and the headers of the route, and leaves a route without the guard as it was', async (t) => {
+    const fastify = await buildModeApp(t, MODE.DEV);
+    const headers = { type: 'object', properties: { [PAGE_HEADER]: { type: 'integer' } } };
+    const schema = createSchema(userSchema)
+      .response(HTTP_STATUS.OK, { data: ['id'] })
+      .response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.GROUP_PROTECTED] })
+      .build();
+
+    fastify.post(`${PROBE_URL}/idempotent-declared`, { schema: { ...schema, headers }, security: { ...IDEMPOTENT, captcha: CAPTCHA_ACTION.PHONE_CODE } }, answerNothing);
+    fastify.post(`${PROBE_URL}/idempotent-plain`, { schema, security: GUARDED }, answerNothing);
+
+    const { paths } = await readSpec(fastify);
+    const declared = paths[`${PROBE_URL}/idempotent-declared`].post;
+    const plain = paths[`${PROBE_URL}/idempotent-plain`].post;
+
+    assert.deepEqual(Object.keys(readParameters(declared)).toSorted(), [CAPTCHA_HEADER, KEY_HEADER, PAGE_HEADER].toSorted());
+    assert.equal(declared.responses['409'].description, 'Conflict: GROUP_PROTECTED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED');
+    assert.deepEqual(Object.values(declared.responses['409'].content[JSON_MEDIA_TYPE].examples).map(({ value }) => value.code), [ERROR_CODE.GROUP_PROTECTED, ERROR_CODE.REQUEST_IN_PROGRESS]);
+    assert.deepEqual(readParameters(plain), {});
+    assert.equal(plain.responses['409'].description, 'Conflict: GROUP_PROTECTED');
   });
 });

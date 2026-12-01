@@ -39,6 +39,8 @@ const SUCCESS_STATUS_MIN = 200;
 const SUCCESS_STATUS_MAX = 299;
 const REDIRECT_STATUS_MIN = 300;
 const REDIRECT_STATUS_MAX = 399;
+const CLIENT_ERROR_STATUS_MIN = 400;
+const CLIENT_ERROR_STATUS_MAX = 499;
 
 const MASK = '***';
 const OPAQUE_ORIGIN = 'null';
@@ -551,6 +553,10 @@ export function isSuccessStatus(status) {
 
 export function isRedirectStatus(status) {
   return isStatusBetween(status, REDIRECT_STATUS_MIN, REDIRECT_STATUS_MAX);
+}
+
+export function isClientErrorStatus(status) {
+  return isStatusBetween(status, CLIENT_ERROR_STATUS_MIN, CLIENT_ERROR_STATUS_MAX);
 }
 
 // The start of a refusal goes into the error, for the code an upstream gives, with the secrets it echoes and the values

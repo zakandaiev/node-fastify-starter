@@ -62,18 +62,19 @@ const ROUTE_HOOK_NAMES = Object.freeze([
   'onRequestAbort',
 ]);
 
-// Put on requests by the auth plugin, the guard of scopes, the limiter, the captcha plugin and the multipart plugin alone.
-// A scope opened before such a plugin has none, whatever it decorates itself.
+// Put on requests by the auth plugin, the guard of scopes, the limiter, the captcha, idempotency and multipart plugins
+// alone. A scope opened before such a plugin has none, whatever it decorates itself.
 export const AUTH_DECORATOR = Symbol('auth');
 export const SCOPES_DECORATOR = Symbol('scopes');
 export const RATE_LIMIT_DECORATOR = Symbol('rate limit');
 export const CAPTCHA_DECORATOR = Symbol('captcha');
+export const IDEMPOTENCY_DECORATOR = Symbol('idempotency');
 export const FILES_DECORATOR = Symbol('files');
 
 const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METHOD.PATCH]);
 
 // A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
-const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha']);
+const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency']);
 
 function isUnderPrefix(url, prefix) {
   return url === prefix || url.startsWith(`${prefix}/`);
@@ -462,6 +463,42 @@ function assertCaptcha(fastify, routeOptions) {
   return true;
 }
 
+// The key and the answer it keeps belong to the user of the token. A form sends its files again with every retry, under
+// new storage keys, so its retry would never match. Every kept answer stays in the main Redis, which evicts nothing.
+function assertIdempotency(fastify, routeOptions) {
+  const { idempotency, auth, rateLimit } = routeOptions.security;
+
+  if (idempotency === undefined) {
+    return false;
+  }
+
+  if (idempotency !== true) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency other than true, the one form it takes`);
+  }
+
+  if (auth !== true) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency without auth: true: a key and the answer it keeps belong to a signed-in user`);
+  }
+
+  if (![routeOptions.method].flat().every((method) => MUTATING_METHODS.includes(method))) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency and a method that changes nothing: the guard takes ${MUTATING_METHODS.join(', ')}`);
+  }
+
+  if (routeOptions.files !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency and "files": a form sends its files again with every retry, so a retry never matches`);
+  }
+
+  if (rateLimit === false) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency and security.rateLimit: false: every kept answer stays in the main Redis for config.idempotency.ttl, and only a limit bounds how many a user leaves there`);
+  }
+
+  if (fastify?.hasRequestDecorator(IDEMPOTENCY_DECORATOR) === false) {
+    throw new Error(`${formatRoute(routeOptions)} has security.idempotency and is out of reach of the idempotency plugin, which guards what is declared after it, in scopes opened after it`);
+  }
+
+  return true;
+}
+
 // A guard is put on the routes declared after its plugin, in scopes opened after it: any other would be open to anyone.
 // The form is checked for every route that has security, also outside the prefixes: auth: 'true' would let anyone in.
 function assertGuard(fastify, routeOptions) {
@@ -472,6 +509,7 @@ function assertGuard(fastify, routeOptions) {
     assertSecurityKeys(routeOptions);
     assertRateLimit(fastify, routeOptions);
     assertCaptcha(fastify, routeOptions);
+    assertIdempotency(fastify, routeOptions);
   }
 
   if (routeOptions.security?.auth === true && fastify?.hasRequestDecorator(AUTH_DECORATOR) === false) {

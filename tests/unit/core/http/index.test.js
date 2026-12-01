@@ -7,6 +7,7 @@ import {
   fetchJson,
   fetchUpstream,
   findUpstreamError,
+  isClientErrorStatus,
   isRedirectStatus,
   isSuccessStatus,
   logUpstreamCall,
@@ -1171,6 +1172,15 @@ describe('isRedirectStatus', () => {
     [300, 301, 304, 308, 399].forEach((status) => assert.equal(isRedirectStatus(status), true, String(status)));
     [200, 299, 400, 404, 500, 300.5, '301', null, undefined, Number.NaN].forEach((status) => {
       assert.equal(isRedirectStatus(status), false, String(status));
+    });
+  });
+});
+
+describe('isClientErrorStatus', () => {
+  test('takes the integers from 400 to 499 only', () => {
+    [400, 401, 409, 429, 499].forEach((status) => assert.equal(isClientErrorStatus(status), true, String(status)));
+    [200, 302, 399, 500, 503, 404.5, '404', null, undefined, Number.NaN].forEach((status) => {
+      assert.equal(isClientErrorStatus(status), false, String(status));
     });
   });
 });

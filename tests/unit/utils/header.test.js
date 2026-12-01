@@ -2,6 +2,7 @@ import { TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
 import { decodeFormValue } from '#utils/encoding.js';
 import {
   hasBearerScheme,
+  isHeaderToken,
   readBearerToken,
   readCookie,
   readRequestOrigin,
@@ -35,6 +36,20 @@ function readBasicPair(credentials) {
 
   return [pair.slice(0, separatorIndex), pair.slice(separatorIndex + 1)];
 }
+
+describe('isHeaderToken', () => {
+  test('takes one value of printable ASCII without a space, of any length', () => {
+    ['k', TOKEN, '"8e03978e-40d5-43e8-bc93-6894a57f9324"', '!~', 'x'.repeat(LONG)].forEach((value) => {
+      assert.equal(isHeaderToken(value), true, value.slice(0, 40));
+    });
+  });
+
+  test('refuses an empty value, a space or a tab, the values of a header sent twice as Node joins them, what is not ASCII and what is not a string', () => {
+    ['', ' ', 'a b', 'a\tb', `${TOKEN}, ${TOKEN}`, 'a\r\nb', 'ключ', `a${String.fromCharCode(0x7f)}b`, null, undefined, ['k'], 1].forEach((value) => {
+      assert.equal(isHeaderToken(value), false, inspect(value));
+    });
+  });
+});
 
 describe('hasBearerScheme', () => {
   test('is true for the scheme in any case, also with no token or a token of several parts after it', () => {

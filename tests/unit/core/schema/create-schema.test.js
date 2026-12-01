@@ -1,7 +1,7 @@
 import { PAGINATION } from '#config/pagination.js';
 import { SCHEMA_LIMITS } from '#config/schema.js';
 import { AppError } from '#core/error/index.js';
-import { addErrorResponses, createSchema } from '#core/schema/create-schema.js';
+import { addErrorCodes, addErrorResponses, createSchema } from '#core/schema/create-schema.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { FILTER_OPERATOR, FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
@@ -42,11 +42,11 @@ const USERS_URL = `${PROBE_URL}/users`;
 const GROUPS_URL = `${PROBE_URL}/groups`;
 const ITEMS_URL = `${PROBE_URL}/items`;
 
-const CONFLICT_DESCRIPTION = 'Conflict: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED';
+const CONFLICT_DESCRIPTION = 'Conflict: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED';
 const ERROR_STATUSES = Object.freeze([...new Set(Object.values(ERROR_CATALOG).map((entry) => entry.statusCode))]);
 
 const RESPONSE_SIGNATURE = 'createSchema(...sources).response(409)';
-const CONFLICT_CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED';
+const CONFLICT_CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED';
 const PROTECTED_DESCRIPTION = 'Conflict: GROUP_PROTECTED, NO_CHANGES';
 const NO_CODE_REFUSAL = 'no code of src/enums/error-code.js answers with this status';
 
@@ -1199,6 +1199,48 @@ describe('addErrorResponses', () => {
         `${ADD_SIGNATURE} for ${statusCode}: ${NO_CODE_REFUSAL}`,
         String(statusCode),
       );
+    });
+  });
+});
+
+describe('addErrorCodes', () => {
+  const GUARD_CODES = Object.freeze([ERROR_CODE.REQUEST_IN_PROGRESS, ERROR_CODE.IDEMPOTENCY_KEY_REUSED]);
+  const CODES_SIGNATURE = 'addErrorCodes(response, statusCode, codes)';
+
+  test('adds a status the map lacks with the codes it is given alone, as .response() declares them', () => {
+    assert.deepEqual(addErrorCodes({}, HTTP_STATUS.CONFLICT, GUARD_CODES), {
+      409: readErrorResponse(HTTP_STATUS.CONFLICT, { codes: GUARD_CODES }),
+    });
+  });
+
+  test('names the codes after those the route declares for the status, keeps its schema and its examples and adds the example of the first new code', () => {
+    const { response } = buildWithSuccess(createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.CODE_INVALID], data: ['attemptsLeft'] }));
+    const declared = response[HTTP_STATUS.CONFLICT];
+    const added = addErrorCodes(response, HTTP_STATUS.CONFLICT, GUARD_CODES);
+
+    assert.deepEqual(added[HTTP_STATUS.CONFLICT], {
+      ...declared,
+      description: 'Conflict: CODE_INVALID, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED',
+      examples: [...declared.examples, createErrorExample(ERROR_CODE.REQUEST_IN_PROGRESS)],
+    });
+    assert.equal(added[HTTP_STATUS.NO_CONTENT], response[HTTP_STATUS.NO_CONTENT]);
+    assert.deepEqual(declared.description, 'Conflict: CODE_INVALID');
+  });
+
+  test('describes a declared status that carries no description of its own by the codes it adds', () => {
+    const declared = { ...errorEnvelope };
+    const added = addErrorCodes({ 409: declared }, HTTP_STATUS.CONFLICT, GUARD_CODES);
+
+    assert.equal(added[HTTP_STATUS.CONFLICT].description, 'Conflict: REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED');
+    assert.deepEqual(added[HTTP_STATUS.CONFLICT].examples, [createErrorExample(ERROR_CODE.REQUEST_IN_PROGRESS)]);
+  });
+
+  test('refuses what is not a response map, a status or a list of codes, and codes the status does not answer with', () => {
+    [[null, HTTP_STATUS.CONFLICT, GUARD_CODES], [[], HTTP_STATUS.CONFLICT, GUARD_CODES], [{}, '409', GUARD_CODES], [{}, 409.5, GUARD_CODES], [{}, HTTP_STATUS.CONFLICT, []], [{}, HTTP_STATUS.CONFLICT, undefined]].forEach(([response, statusCode, codes]) => {
+      assertRefused(() => addErrorCodes(response, statusCode, codes), `${CODES_SIGNATURE} requires the response map of a route, an HTTP status and the codes to add`, inspect([statusCode, codes]));
+    });
+    [[ERROR_CODE.NO_CHANGES, ERROR_CODE.NOT_FOUND_ERROR], [ERROR_CODE.CAPTCHA_ERROR]].forEach((codes) => {
+      assert.throws(() => addErrorCodes({}, HTTP_STATUS.CONFLICT, codes), (error) => error instanceof TypeError && error.message.startsWith(`${CODES_SIGNATURE} takes "codes"`), inspect(codes));
     });
   });
 });

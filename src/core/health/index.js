@@ -27,7 +27,7 @@ const VOLATILE_POLICY_PREFIX = 'volatile-';
 
 const MAIN_POLICY = Object.freeze({
   isFit: (policy) => policy === NO_EVICTION_POLICY,
-  advice: 'it should be noeviction, since it holds the session marks, the limiter, the alert state and, without a cache Redis, the table versions',
+  advice: 'it should be noeviction, since it holds the session marks, the limiter, the alert state, the idempotency keys and, without a cache Redis, the table versions',
 });
 
 // The table versions have no TTL and the entries have one: a volatile-* policy evicts the entries only.

@@ -5,6 +5,9 @@ import { isNonEmptyString, isString } from '#utils/type.js';
 const BEARER_SCHEME_REGEXP = /^Bearer(?:[ \t]|$)/i;
 const BEARER_REGEXP = /^Bearer[ \t]+(\S+)[ \t]*$/i;
 
+// Printable ASCII without a space: Node gives a header sent twice as its values joined with ", ".
+export const HEADER_TOKEN_REGEXP = /^[\x21-\x7e]+$/;
+
 const BASIC_SCHEME = 'Basic';
 const BASIC_SEPARATOR = ':';
 const BASE64 = 'base64';
@@ -15,6 +18,10 @@ const REFERER_HEADER = 'referer';
 
 // What URL gives as the origin of an address it cannot place: file:, data:, a scheme it does not know.
 const OPAQUE_ORIGIN = 'null';
+
+export function isHeaderToken(value) {
+  return isString(value) && HEADER_TOKEN_REGEXP.test(value);
+}
 
 // Whatever follows the scheme: "Bearer" alone or with a text of several parts is a token nobody can use, not none.
 export function hasBearerScheme(authorization) {

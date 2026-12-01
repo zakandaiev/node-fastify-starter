@@ -1,10 +1,11 @@
 import { readScopeTerms } from '#core/authz/match.js';
-import { addErrorResponses } from '#core/schema/create-schema.js';
+import { addErrorCodes, addErrorResponses } from '#core/schema/create-schema.js';
 import { dropSchemaMarkers, readDocumentedSchema } from '#core/schema/docs.js';
 import { COOKIE } from '#enums/cookie.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import { HEADER_TOKEN_REGEXP } from '#utils/header.js';
 import { isObject } from '#utils/type.js';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
@@ -28,6 +29,7 @@ const SECURITY_SCHEME_NAMES = Object.freeze(Object.keys(SECURITY_SCHEMES));
 const DEFAULT_RESPONSE = Object.freeze({ [HTTP_STATUS.OK]: { type: 'null', description: 'Default Response' } });
 
 const CAPTCHA_STATUSES = Object.freeze([ERROR_CODE.CAPTCHA_ERROR, ERROR_CODE.UPSTREAM_ERROR].map((code) => ERROR_CATALOG[code].statusCode));
+const IDEMPOTENCY_CODES = Object.freeze([ERROR_CODE.REQUEST_IN_PROGRESS, ERROR_CODE.IDEMPOTENCY_KEY_REUSED]);
 
 // The "/" of a plugin with a prefix is served with the slash and without it, and the docs are given the former.
 function readDocumentedUrl(url, { prefix, routePath, prefixTrailingSlash = BOTH_SLASHES }) {
@@ -62,13 +64,7 @@ function documentSecurity(schema, security) {
   };
 }
 
-// A parameter, not a security scheme: the UI keeps what Authorize was given and sends it again, and a token is good for one
-// check. Documented with the checks off too: the docs are served in dev mode, where the secret mostly is not.
-function documentCaptcha(schema, security) {
-  if (security?.captcha === undefined) {
-    return schema;
-  }
-
+function withHeader(schema, name, property) {
   const headers = isObject(schema?.headers)
     ? schema.headers
     : { type: 'object' };
@@ -77,23 +73,52 @@ function documentCaptcha(schema, security) {
     ...schema,
     headers: {
       ...headers,
-      properties: {
-        ...headers.properties,
-        [HEADER.X_CAPTCHA_TOKEN]: {
-          type: 'string',
-          description: `The token of grecaptcha.execute(siteKey, { action: '${security.captcha}' }) of a reCAPTCHA v3 key, good for one check within two minutes; checked while the server has APP_RECAPTCHA_SECRET`,
-        },
-      },
+      properties: { ...headers.properties, [name]: property },
     },
+  };
+}
+
+// A parameter, not a security scheme: the UI keeps what Authorize was given and sends it again, and a token is good for one
+// check. Documented with the checks off too: the docs are served in dev mode, where the secret mostly is not.
+function documentCaptcha(schema, security) {
+  if (security?.captcha === undefined) {
+    return schema;
+  }
+
+  return {
+    ...withHeader(schema, HEADER.X_CAPTCHA_TOKEN, {
+      type: 'string',
+      description: `The token of grecaptcha.execute(siteKey, { action: '${security.captcha}' }) of a reCAPTCHA v3 key, good for one check within two minutes; checked while the server has APP_RECAPTCHA_SECRET`,
+    }),
     response: addErrorResponses(schema?.response ?? DEFAULT_RESPONSE, CAPTCHA_STATUSES),
   };
 }
 
-function documentRoute({ schema, url, route }) {
+// Not required: a request without the key runs unguarded, so the UI need not make one up for every try.
+function documentIdempotency(schema, security, { ttl, keyMaxLength }) {
+  if (security?.idempotency !== true) {
+    return schema;
+  }
+
+  const response = addErrorResponses(schema?.response ?? DEFAULT_RESPONSE, [HTTP_STATUS.BAD_REQUEST]);
+
+  return {
+    ...withHeader(schema, HEADER.IDEMPOTENCY_KEY, {
+      type: 'string',
+      minLength: 1,
+      maxLength: keyMaxLength,
+      pattern: HEADER_TOKEN_REGEXP.source,
+      description: `A key of one action of the user, such as a random UUID: a retry with the same key and request gets the first answer for ${ttl}`,
+    }),
+    response: addErrorCodes(response, HTTP_STATUS.CONFLICT, IDEMPOTENCY_CODES),
+  };
+}
+
+function documentRoute({ schema, url, route }, idempotencyConfig) {
   const documented = documentSecurity(schema && readDocumentedSchema(schema), route.security);
 
   return {
-    schema: documentCaptcha(documented, route.security),
+    schema: documentIdempotency(documentCaptcha(documented, route.security), route.security, idempotencyConfig),
     url: readDocumentedUrl(url, route),
   };
 }
@@ -137,7 +162,7 @@ async function useSwagger(fastify) {
       info: { title: nameFormatted, version, description },
       components: { securitySchemes: SECURITY_SCHEMES },
     },
-    transform: documentRoute,
+    transform: (route) => documentRoute(route, fastify.config.idempotency),
     transformObject: documentComponents,
   });
 

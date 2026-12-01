@@ -405,6 +405,13 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `captcha` of `SECURITY_KEYS` with `CAPTCHA_DECORATOR` and `assertCaptcha()` in `src/core/schema/route.js`,
   `documentCaptcha()` of `src/plugins/200.swagger.js`, `CAPTCHA_ERROR`, `X_CAPTCHA_TOKEN`, the `captcha` of the phone
   code route, `tests/helper/captcha.js` and the tests that name them.
+- **The idempotency key** guards only routes with `security.idempotency`; any other ignores the header. Gone:
+  `src/plugins/143.idempotency.js`, `src/core/idempotency/`, `src/config/idempotency.js`, `idempotency` of
+  `SECURITY_KEYS` with `IDEMPOTENCY_DECORATOR` and `assertIdempotency()` in `src/core/schema/route.js`,
+  `documentIdempotency()` of `src/plugins/200.swagger.js`, `addErrorCodes()` of `src/core/schema/create-schema.js`,
+  `isClientErrorStatus()` of `src/core/http/index.js`, `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`,
+  `IDEMPOTENCY_KEY`, the `idempotency` of `POST /api/v1/groups`, the idempotency keys in the eviction advice of
+  `src/core/health/index.js`, `tests/helper/idempotency.js` and the tests that name them.
 - **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
   its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
   and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone

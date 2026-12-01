@@ -443,6 +443,7 @@
 - `async fetchJson(url, options = {})`
 - `async fetchUpstream(url, options = {})`
 - `findUpstreamError(error)`
+- `isClientErrorStatus(status)`
 - `isRedirectStatus(status)`
 - `isSuccessStatus(status)`
 - `logUpstreamCall(call, extra)`
@@ -451,6 +452,14 @@
 - `parseUpstreamUrl(url)`
 - `readTimeout(value, fallback, signature)`
 - `toUpstreamAppError(upstreamError)`
+
+## #core/idempotency/index.js
+
+- `IDEMPOTENCY_CLAIM`
+- `IDEMPOTENCY_KEY`
+- `assertIdempotencyConfig(idempotencyConfig, dbConfig)`
+- `createIdempotencyGuard({ config, redis = null } = {})`
+- `readIdempotencyKey(headers, maxLength)`
 
 ## #core/image/header.js
 
@@ -751,6 +760,7 @@
 
 ## #core/schema/create-schema.js
 
+- `addErrorCodes(response, statusCode, codes)`
 - `addErrorResponses(response, statusCodes)`
 - `createSchema(...sources)`
 
@@ -781,6 +791,7 @@
 - `AUTH_DECORATOR`
 - `CAPTCHA_DECORATOR`
 - `FILES_DECORATOR`
+- `IDEMPOTENCY_DECORATOR`
 - `RATE_LIMIT_DECORATOR`
 - `SCOPES_DECORATOR`
 - `assertRouteContract(routeOptions)`
@@ -965,7 +976,9 @@
 
 ## #utils/header.js
 
+- `HEADER_TOKEN_REGEXP`
 - `hasBearerScheme(authorization)`
+- `isHeaderToken(value)`
 - `readBearerToken(authorization)`
 - `readCookie(header, name)`
 - `readRequestOrigin(headers)`

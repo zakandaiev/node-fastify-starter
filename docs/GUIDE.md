@@ -360,20 +360,21 @@ mode a 5xx but 503 carries `meta.stack`.
 - **A success has no `code`.** General codes end in `_ERROR`; states and conflicts (`SESSION_REVOKED`,
   `NO_CHANGES`) do not. A frontend shows text by `code`, never `message`.
 - **JSON goes out only through `reply.ok()`, `reply.list(query.getAll())`, `reply.created()`, `reply.noContent()` and
-  `reply.fail()`**; redirects, streams and files are the exceptions. `ok`, `created` and `list` throw when the response
-  schema lacks their status.
+  `reply.fail()`**; redirects, streams and files are the exceptions, and a replay of an idempotent request ([§11])
+  sends the envelope it keeps with the id of the retry. `ok`, `created` and `list` throw when the response schema lacks
+  their status.
 - **`reply.fail()` throws**: on the stack of a handler or hook only. In a stream, timer or emitter callback the throw
   kills the process; use `reply.send(error)` there.
 - A route reached by browser navigation names its failure page in `config.failureLocation(code, request)`: an error
   becomes a `302` there.
 - Errors are never cached.
 - The catalog (`src/enums/error-code.js`): `BAD_REQUEST_ERROR` (a 4xx of Fastify or Node without a code, its status
-  kept), 400 `CAPTCHA_ERROR`, 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403 `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404
-  `NOT_FOUND_ERROR` (also another user's object and an invalid path parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`,
-  `IDENTITY_TAKEN`, `GROUP_PROTECTED`, `CODE_INVALID` and `CODE_EXPIRED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415
-  `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422
-  `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500 `SERVER_ERROR`, 502 `UPSTREAM_ERROR`, 503
-  `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that cannot be checked).
+  kept; a malformed `Idempotency-Key`), 400 `CAPTCHA_ERROR`, 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403
+  `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404 `NOT_FOUND_ERROR` (also another user's object and an invalid path
+  parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`, `IDENTITY_TAKEN`, `GROUP_PROTECTED`, `CODE_INVALID`, `CODE_EXPIRED`,
+  `REQUEST_IN_PROGRESS` and `IDEMPOTENCY_KEY_REUSED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415
+  `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422 `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500 `SERVER_ERROR`, 502
+  `UPSTREAM_ERROR`, 503 `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that cannot be checked).
 - **401 and 403 mean "signed out" or "blocked" to a frontend**, so only authentication, authorization and the Origin
   check give them; a plugin's 401 or 403 goes out as `400`. Infrastructure failures are 429 or 503, with
   `Retry-After`.
@@ -499,16 +500,26 @@ fastify.patch('/:id', {
 }, patchUser);
 ```
 
-- **`security` is required**, with `auth`, `scopes`, `rateLimit` and `captcha` only: a missing `security`, an unknown
-  key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
+- **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha` and `idempotency` only: a missing
+  `security`, an unknown key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
 - `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request.
 - `captcha: CAPTCHA_ACTION.<NAME>` (`src/enums/captcha-action.js`) asks for a reCAPTCHA v3 token of that action in
   `X-Captcha-Token`, on a `POST`, `PUT`, `PATCH` or `DELETE` under a limit, while `APP_RECAPTCHA_SECRET` is set (a start
   line says whether). No token, one Google refuses, or one of another host or action is `400 CAPTCHA_ERROR`; Google
   unreachable, a wrong secret or an answer past the free quota is `502`; a score under `config.captcha.lowScore` (0.5)
   passes. Both refusals and low scores alert as `warning`.
-- `auth`, `scopes` and `captcha` run in `onRequest` in that order, before the body is parsed or files stored. A route
-  outside the contract adds `fastify.guard.auth` and `fastify.guard.scope(…)` as hooks.
+- `idempotency: true` (with `auth: true`, on a write under a limit, without `files`) takes an optional
+  `Idempotency-Key`: 1 to 255 printable ASCII characters without spaces, one per user action. The first run claims the
+  key of its user; a retry with the same key and request (method, route, params, query, body) gets the first answer for
+  `config.idempotency.ttl` (1 h), a 2xx or a 4xx but 401 and 429. A 5xx, a 3xx, an answer that is no envelope (a
+  stream, a file) or is over `answerMaxBytes` (16 KiB), and one sent past `onSend` (`reply.hijack()`) free the key. A
+  retry while the first runs is
+  `409 REQUEST_IN_PROGRESS` with `Retry-After`, another request under the key `409 IDEMPOTENCY_KEY_REUSED`, a
+  malformed key `400`. The records live in the main Redis, and each process keeps its own in memory too, for the time
+  Redis is away. Not for an answer with a countdown or a one-time link.
+- `auth`, `scopes`, the idempotency key and `captcha` run in `onRequest` in that order, before the body is parsed or
+  files stored; the key is claimed once the body is valid. A route outside the contract adds `fastify.guard.auth` and
+  `fastify.guard.scope(…)` as hooks.
 
 **The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` (or else `Referer`) is not in
 `config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a browser, and browsers
@@ -868,7 +879,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
 | 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
-| 24 | `Idempotency-Key` | a `POST` result kept in Redis; a parallel repeat is `409` |
+| 24 | `Idempotency-Key` | built: [§11](#11-guards-in-one-line) |
 | 25 | S3 storage | a second storage adapter with signed URLs |
 | 26 | Remote dev sign-in | TOTP or a static key, plus a CIDR allow-list |
 | 27 | Metrics: OpenTelemetry, Prometheus | the `mysql2` tracing channels carry statement values: mask them |
@@ -938,8 +949,9 @@ ACL SETUSER app on ><password> ~<prefix>* &<prefix>* -@all +get +set +mget +getd
 
 ### Eviction
 
-- The main Redis runs `noeviction`: it holds session marks, limiter counters, alert state and, without a cache Redis,
-  the table versions.
+- The main Redis runs `noeviction`: it holds session marks, limiter counters, alert state, idempotency records and,
+  without a cache Redis, the table versions. An idempotency record lives `config.idempotency.ttl` (1 h) and takes up to
+  `answerMaxBytes` (16 KiB); a user makes as many as the limiter lets through.
 - A cache Redis of its own runs a `volatile-*` policy: versions have no TTL, so only entries go. `allkeys-*` would
   evict the versions; `noeviction` would refuse writes when full.
 
@@ -1047,6 +1059,10 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   number keeps getting the SMS of the account that confirmed it.
 - No send rate per channel: a provider's `429` passes the message to the next provider, and a `429` of the last one
   leaves the row to its backoff, which ignores `Retry-After`. The Bot API takes about 30 messages a second.
+- The idempotency guard runs a request again after a 5xx that came past its commit, after its lease
+  (`config.idempotency.lease`, 2 min) ran out before the answer, and on another process while Redis is away or
+  refuses its writes, and after that until the process that ran it gets its next keyed request or reconnects; the
+  keys of a process that dies stay held until their lease ends.
 - The captcha goes through Google's legacy `siteverify` with the legacy secret of a v3 key; a token longer than a
   header line nginx takes by default (8 KB) is refused at the proxy.
 

@@ -211,7 +211,7 @@ describe('health plugin on the database and Redis', { skip: testDb.skip || testR
     await fastify.inject(READY_URL);
     await fastify.inject(CACHE_REDIS_URL);
 
-    const main = findLogLines(sink, `Redis runs with the eviction policy ${policy}: it should be noeviction, since it holds the session marks, the limiter, the alert state and, without a cache Redis, the table versions`);
+    const main = findLogLines(sink, `Redis runs with the eviction policy ${policy}: it should be noeviction, since it holds the session marks, the limiter, the alert state, the idempotency keys and, without a cache Redis, the table versions`);
     const cache = findLogLines(sink, `Cache Redis runs with the eviction policy ${policy}: it should be a volatile-* policy, since allkeys-* evicts the table versions and noeviction refuses the writes of the cache once it is full`);
 
     assert.equal(main.length, policy === 'noeviction' ? 0 : 1);

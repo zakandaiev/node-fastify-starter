@@ -14,6 +14,7 @@ export const HEADER = Object.freeze({
   DATE: 'date',
   FORWARDED: 'forwarded',
   HOST: 'host',
+  IDEMPOTENCY_KEY: 'idempotency-key',
   LOCATION: 'location',
   REQUEST_ID: 'x-request-id',
   RETRY_AFTER: 'retry-after',

@@ -521,7 +521,7 @@ describe('listServiceChecks: Redis', () => {
     const fake = await createFakeRedis(t, answerPolicy('allkeys-lru'));
     const opened = await openClients(t, toRedisEnv(fake.port), { isConnected: true });
     const registry = openServiceRegistry(createServiceContext(opened, STANDING_DB));
-    const message = 'Redis runs with the eviction policy allkeys-lru: it should be noeviction, since it holds the session marks, the limiter, the alert state and, without a cache Redis, the table versions';
+    const message = 'Redis runs with the eviction policy allkeys-lru: it should be noeviction, since it holds the session marks, the limiter, the alert state, the idempotency keys and, without a cache Redis, the table versions';
 
     await registry.runCheck(HEALTH_CHECK.REDIS);
     await registry.runAll();

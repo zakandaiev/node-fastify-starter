@@ -9,8 +9,10 @@ import { SCOPE, SCOPE_ALL, SCOPE_CATALOG } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { readRequestId, successBody } from '#root/tests/helper/app.js';
+import { waitFor } from '#root/tests/helper/async.js';
 import { createTestDb, findSessionId } from '#root/tests/helper/db.js';
 import { DEV_ENV, NO_STORE, readSpec } from '#root/tests/helper/guard.js';
+import { toIdempotencyRecordKey } from '#root/tests/helper/idempotency.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import {
   assertChallenged,
@@ -80,6 +82,9 @@ const GRANT_ACTION = 'user.group_grant';
 const REVOKE_ACTION = 'user.group_revoke';
 const GROUPS_ENTITY = 'groups';
 const USERS_ENTITY = 'users';
+
+// What a kept answer has and a lock has not.
+const KEPT_ANSWER_MARK = '"statusCode"';
 
 const CATALOG_CODES = Object.freeze(SCOPE_CATALOG.map((entry) => entry.code));
 const SORTED_CATALOG_CODES = Object.freeze([
@@ -221,6 +226,17 @@ function postGroupRequest(payload) {
   return { method: 'POST', url: GROUPS_URL, payload };
 }
 
+function withKey(request, key) {
+  return { ...request, headers: { ...request.headers, [HEADER.IDEMPOTENCY_KEY]: key } };
+}
+
+// The answer of a create is stored once its client has it: a retry waits for it, as a client does after a lost answer.
+function waitForKeptAnswer(fastify, actor, key) {
+  const recordKey = toIdempotencyRecordKey(fastify.redis.keyPrefix, actor.userId, key);
+
+  return waitFor(async () => (await testRedis.admin.get(recordKey))?.includes(KEPT_ANSWER_MARK), 'the kept answer');
+}
+
 function patchGroupRequest(id, payload) {
   return { method: 'PATCH', url: `${GROUPS_URL}/${id}`, payload };
 }
@@ -255,6 +271,31 @@ function listEveryRoute(groupId, userId) {
 // Unique in the database of the file, and a slug by its pattern.
 function createSlug(word) {
   return `${word}-${uuidv7()}`;
+}
+
+// The conflicts of the key of a create: its first run waits for the row of its actor, which the keeper holds, while a
+// retry and a request of another body come with the same key.
+async function answerKeyConflicts(fastify, keeper, actor) {
+  const name = `POST ${GROUPS_URL}`;
+  const key = uuidv7();
+  const request = withKey(postGroupRequest({ slug: createSlug('keyed'), name: 'Keyed' }), key);
+  const other = withKey(postGroupRequest({ slug: createSlug('other'), name: 'Other' }), key);
+
+  await keeper.holdRow(TABLE.USERS, actor.userId);
+
+  const waiting = send(fastify, actor, request);
+
+  await findSessionId(testDb, USERS_LOCK_MARK);
+
+  const inProgress = await send(fastify, actor, request);
+  const reused = await send(fastify, actor, other);
+
+  await keeper.release();
+
+  return {
+    scenarios: [[name, request, 409], [name, other, 409], [name, request, 201]],
+    responses: [inProgress, reused, await waiting],
+  };
 }
 
 async function makeGroup(fastify, actor, fields = {}) {
@@ -608,6 +649,26 @@ describe('POST /api/v1/groups', { skip: testRedis.skip || testDb.skip }, () => {
     assert.deepEqual(readStatuses(responses).toSorted(), [201, 422]);
     assertTaken(refused, 'slug', slug);
     assert.equal(created.json().data.id, id);
+    assert.deepEqual((await readAudit(fastify, id)).map((row) => [row.action, row.request_id]), [[CREATE_ACTION, readRequestId(created)]]);
+  });
+
+  test('a retry with the key of a create gets the group its first run made, under its own request id: one row and one record; the key under another body is 409 IDEMPOTENCY_KEY_REUSED', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const root = await signInAs(fastify, [SCOPE_ALL]);
+    const key = uuidv7();
+    const slug = createSlug('once');
+    const request = withKey(postGroupRequest({ slug, name: 'Once' }), key);
+    const created = await send(fastify, root, request);
+
+    await waitForKeptAnswer(fastify, root, key);
+
+    const replayed = await send(fastify, root, request);
+    const reused = await send(fastify, root, withKey(postGroupRequest({ slug: createSlug('other'), name: 'Other' }), key));
+    const id = await findGroupId(fastify, slug);
+
+    assert.equal(created.statusCode, 201, created.body);
+    assert.deepEqual({ statusCode: replayed.statusCode, body: replayed.json() }, { statusCode: 201, body: successBody(replayed, created.json().data) });
+    assertError(reused, 'IDEMPOTENCY_KEY_REUSED');
     assert.deepEqual((await readAudit(fastify, id)).map((row) => [row.action, row.request_id]), [[CREATE_ACTION, readRequestId(created)]]);
   });
 
@@ -1475,7 +1536,8 @@ describe('a user who was just blocked', { skip: testRedis.skip || testDb.skip },
 describe('the conflicts of the routes of groups', { skip: testRedis.skip || testDb.skip }, () => {
   before(() => migrateAndSeed(testDb));
 
-  test('are the ones the docs name for each route: GROUP_PROTECTED to POST, GROUP_PROTECTED and NO_CHANGES to PATCH, GROUP_PROTECTED to the DELETE of a group and of a member, and none to the others', async (t) => {
+  test('are the ones the docs name for each route: GROUP_PROTECTED and the two of its key to POST, GROUP_PROTECTED and NO_CHANGES to PATCH, GROUP_PROTECTED to the DELETE of a group and of a member, and none to the others', async (t) => {
+    const keeper = await testDb.openKeeper(t);
     const fastify = await openRouteApp(t, testDb, { env: DEV_ENV });
     const root = await signInAs(fastify, [SCOPE_ALL]);
     const group = await makeGroup(fastify, root);
@@ -1500,11 +1562,13 @@ describe('the conflicts of the routes of groups', { skip: testRedis.skip || test
       [`PUT ${GROUPS_URL}/{groupId}/members/{userId}`, putMemberRequest(group.id, memberId), 204],
       [`DELETE ${GROUPS_URL}/{groupId}/members/{userId}`, deleteMemberRequest(adminId, lastId), 409],
     ];
-    const responses = await mapSeries(scenarios, ([, request]) => send(fastify, root, request));
+    const answered = await mapSeries(scenarios, ([, request]) => send(fastify, root, request));
+    const keyed = await answerKeyConflicts(fastify, keeper, root);
+    const responses = [...answered, ...keyed.responses];
 
     assert.equal(spec.statusCode, 200);
-    assert.deepEqual(readStatuses(responses), scenarios.map(([, , statusCode]) => statusCode));
-    assert.deepEqual(readAnsweredConflicts(scenarios, responses), readDocumentedConflicts(spec.json().paths, GROUPS_URL));
+    assert.deepEqual(readStatuses(responses), [...scenarios, ...keyed.scenarios].map(([, , statusCode]) => statusCode));
+    assert.deepEqual(readAnsweredConflicts([...scenarios, ...keyed.scenarios], responses), readDocumentedConflicts(spec.json().paths, GROUPS_URL));
     responses.filter((response) => response.statusCode === HTTP_STATUS.CONFLICT).forEach((response) => assertError(response, response.json().code));
   });
 });

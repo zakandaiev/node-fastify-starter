@@ -34,6 +34,7 @@ import {
   isArray,
   isNonEmptyArray,
   isNonEmptyObject,
+  isNonEmptyString,
   isObject,
   isString,
 } from '#utils/type.js';
@@ -50,6 +51,8 @@ const OPTION_FIELD_TYPES = Object.freeze(['string', 'number', 'integer', 'boolea
 const NUMBER_KEYWORDS = Object.freeze(['type', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf']);
 
 const STATUS_MAX = 599;
+
+const CODE_SEPARATOR = ', ';
 
 // The statuses any route can answer with; a route that calls out adds 502 itself.
 const DEFAULT_ERROR_STATUSES = Object.freeze([
@@ -408,7 +411,7 @@ function buildErrorResponse(statusCode, signature, { description, codes, data } 
 
   return {
     ...envelope,
-    description: description ?? `${STATUS_CODES[statusCode]}: ${listed.join(', ')}`,
+    description: description ?? `${STATUS_CODES[statusCode]}: ${listed.join(CODE_SEPARATOR)}`,
     examples: [example],
   };
 }
@@ -427,6 +430,33 @@ export function addErrorResponses(response, statusCodes) {
   return {
     ...response,
     ...Object.fromEntries(missing.map((statusCode) => [statusCode, buildErrorResponse(statusCode, `${signature} for ${statusCode}`)])),
+  };
+}
+
+// The codes a guard adds to a status, named after those the route declares for it, or alone where it declares none.
+export function addErrorCodes(response, statusCode, codes) {
+  const signature = 'addErrorCodes(response, statusCode, codes)';
+
+  if (!isObject(response) || !Number.isInteger(statusCode) || !isNonEmptyArray(codes)) {
+    throw new TypeError(`${signature} requires the response map of a route, an HTTP status and the codes to add`);
+  }
+
+  const added = buildErrorResponse(statusCode, signature, { codes });
+  const declared = response[statusCode];
+
+  if (!isObject(declared)) {
+    return { ...response, [statusCode]: added };
+  }
+
+  return {
+    ...response,
+    [statusCode]: {
+      ...declared,
+      description: isNonEmptyString(declared.description)
+        ? `${declared.description}${CODE_SEPARATOR}${codes.join(CODE_SEPARATOR)}`
+        : added.description,
+      examples: [...(isArray(declared.examples) ? declared.examples : []), ...added.examples],
+    },
   };
 }
 
