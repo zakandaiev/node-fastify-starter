@@ -171,8 +171,8 @@ export function toValidEmail(value) {
     : null;
 }
 
-export function isPhone(value) {
-  return isString(value) && normalizePhone(value) !== null;
+export function isPhone(value, options) {
+  return isString(value) && normalizePhone(value, options) !== null;
 }
 
 export function isCidr(value) {

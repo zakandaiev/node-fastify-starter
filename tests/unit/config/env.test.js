@@ -1,6 +1,7 @@
 import {
   ENV_SCHEMA,
   isCi,
+  isTwilioServiceSid,
   parseEnv,
   readEnvList,
 } from '#config/env.js';
@@ -9,6 +10,8 @@ import packageData from '#root/package.json' with { type: 'json' };
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { TEST_ENV, createTestEnv } from '#root/tests/helper/config.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { createCertificate } from '#root/tests/helper/tls.js';
 import { EMAIL_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
@@ -36,6 +39,20 @@ const SMTP_ENV = Object.freeze({
 });
 const SMTP_CREDENTIALS_ENV = Object.freeze({ APP_SMTP_USER: 'mailer', APP_SMTP_PASSWORD: 'mailer-password' });
 
+const TWILIO_SID_KEY = 'APP_SMS_TWILIO_ACCOUNT_SID';
+const TWILIO_TOKEN_KEY = 'APP_SMS_TWILIO_AUTH_TOKEN';
+const TWILIO_FROM_KEY = 'APP_SMS_TWILIO_FROM';
+const KYIVSTAR_ID_KEY = 'APP_SMS_KYIVSTAR_CLIENT_ID';
+const KYIVSTAR_SECRET_KEY = 'APP_SMS_KYIVSTAR_CLIENT_SECRET';
+const KYIVSTAR_FROM_KEY = 'APP_SMS_KYIVSTAR_FROM';
+const KYIVSTAR_URL_KEY = 'APP_SMS_KYIVSTAR_API_URL';
+
+const HEX_32 = '0123456789abcdef'.repeat(2);
+const KYIVSTAR_SANDBOX_URL = 'https://api-gateway.kyivstar.ua/sandbox/rest/v1';
+
+const TELEGRAM_TOKEN_KEY = 'APP_TELEGRAM_BOT_TOKEN';
+const TELEGRAM_USERNAME_KEY = 'APP_TELEGRAM_BOT_USERNAME';
+
 function getErrorLines(values) {
   try {
     parseEnv(values);
@@ -44,6 +61,25 @@ function getErrorLines(values) {
   }
 
   return [];
+}
+
+// formatProblems() of env.js opens the error with a heading and ends it with a hint: the lines between are the problems.
+function getProblems(values) {
+  return getErrorLines({ ...TEST_ENV, ...values }).slice(1, -1);
+}
+
+function assertTaken(key, values, env = {}) {
+  values.forEach((value) => assert.equal(parseEnv({ ...TEST_ENV, ...env, [key]: value })[key], value, `${key}=${value}`));
+}
+
+function assertFormatRefused(key, format, values, env = {}) {
+  values.forEach((value) => {
+    assert.ok(getErrorLines({ ...TEST_ENV, ...env, [key]: value }).includes(`  - ${key} must match format "${format}"`), `${key}=${value}`);
+  });
+}
+
+function describeDependency(key, setKey) {
+  return `  - ${key} is required when ${setKey} is set`;
 }
 
 async function writeCaFile(directory) {
@@ -290,6 +326,209 @@ describe('parseEnv', () => {
     assert.equal(Object.hasOwn(parseEnv({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_USER: '' }), 'APP_SMTP_USER'), false);
   });
 
+  test('takes the settings of Twilio and of Kyivstar, each value as it is written', () => {
+    const values = { ...SMS_TEST_ENV, [KYIVSTAR_URL_KEY]: KYIVSTAR_SANDBOX_URL };
+    const env = parseEnv({ ...TEST_ENV, ...values });
+
+    Object.entries(values).forEach(([key, value]) => assert.equal(env[key], value, key));
+  });
+
+  test('takes the account SID of Twilio only as "AC" and 32 hexadecimal digits in lower case', () => {
+    assertTaken(TWILIO_SID_KEY, [TWILIO_TEST_ENV[TWILIO_SID_KEY], `AC${'f'.repeat(32)}`], TWILIO_TEST_ENV);
+    assertFormatRefused(TWILIO_SID_KEY, 'twilio-account-sid', [
+      `AC${HEX_32.slice(1)}`,
+      `AC${HEX_32}0`,
+      `ac${HEX_32}`,
+      `AC${HEX_32.toUpperCase()}`,
+      `MG${HEX_32}`,
+      `AC${'g'.repeat(32)}`,
+      ` AC${HEX_32}`,
+      `AC${HEX_32} `,
+    ], TWILIO_TEST_ENV);
+  });
+
+  test('takes the auth token of Twilio only as 32 hexadecimal digits in lower case', () => {
+    assertTaken(TWILIO_TOKEN_KEY, [HEX_32, 'f'.repeat(32)], TWILIO_TEST_ENV);
+    assertFormatRefused(TWILIO_TOKEN_KEY, 'twilio-auth-token', [
+      HEX_32.slice(1),
+      `${HEX_32}0`,
+      HEX_32.toUpperCase(),
+      `${HEX_32.slice(1)}g`,
+      `${HEX_32.slice(1)} `,
+    ], TWILIO_TEST_ENV);
+  });
+
+  test('takes as the sender of Twilio a number in E.164 exactly, a name of 1 to 11 Latin letters, digits and inner spaces with a letter among them, or the SID of a Messaging Service', () => {
+    assertTaken(TWILIO_FROM_KEY, ['+15005550006', '+380671234567', 'A', 'MyApp', 'My App 2026', 'ABCDEFGHIJK', '2FA', `MG${HEX_32}`], TWILIO_TEST_ENV);
+    assertFormatRefused(TWILIO_FROM_KEY, 'twilio-sender', [
+      '15005550006',
+      '+1 500 555 0006',
+      '+1-500-555-0006',
+      '+15005550006 ',
+      '+0671234567',
+      '00380671234567',
+      '+1500555000600000',
+      'ABCDEFGHIJKL',
+      '12345678',
+      ' MyApp',
+      'MyApp ',
+      'My-App',
+      'My_App',
+      'Магазин',
+      `MG${HEX_32.slice(1)}`,
+      `MG${HEX_32.toUpperCase()}`,
+    ], TWILIO_TEST_ENV);
+  });
+
+  test('takes the sender name of Kyivstar only as 1 to 11 Latin letters, digits and inner spaces with a letter among them, as written', () => {
+    assertTaken(KYIVSTAR_FROM_KEY, ['TestSender', 'A', 'Shop 24', 'ABCDEFGHIJK', 'myshop', 'MyShop'], KYIVSTAR_TEST_ENV);
+    assertFormatRefused(KYIVSTAR_FROM_KEY, 'sms-alpha-sender', [
+      'ABCDEFGHIJKL',
+      '+380671234567',
+      '12345',
+      ' Shop',
+      'Shop ',
+      'Shop-24',
+      'Магазин',
+      `MG${HEX_32}`,
+    ], KYIVSTAR_TEST_ENV);
+  });
+
+  test('takes the API address of Kyivstar only as an http or https URL without credentials, a query, a fragment or a closing slash, the paths of a send are joined to it, its sandbox and mock servers among them', () => {
+    assertTaken(KYIVSTAR_URL_KEY, [KYIVSTAR_SANDBOX_URL, 'https://api-gateway.kyivstar.ua/mock/rest/v1', 'http://127.0.0.1:9000/kyivstar/rest/v1'], KYIVSTAR_TEST_ENV);
+    [
+      'ftp://api-gateway.kyivstar.ua/rest/v1',
+      'api-gateway.kyivstar.ua/rest/v1',
+      'not a url',
+      'https://user:pass@api-gateway.kyivstar.ua/rest/v1',
+      'https://api-gateway.kyivstar.ua/sandbox/rest/v1/',
+      'https://api-gateway.kyivstar.ua/',
+      'https://api-gateway.kyivstar.ua/rest/v1?x=1',
+      'https://api-gateway.kyivstar.ua/rest/v1#v1',
+    ].forEach((value) => {
+      assert.ok(getErrorLines({ ...TEST_ENV, ...KYIVSTAR_TEST_ENV, [KYIVSTAR_URL_KEY]: value })
+        .includes(`  - ${KYIVSTAR_URL_KEY} must be an http or https URL without credentials, a query, a fragment or a closing slash`), value);
+    });
+  });
+
+  test('takes Twilio only with its account SID, its auth token and its sender, and the token or the sender only with the SID: half of the settings would leave the provider off without a word', () => {
+    const { [TWILIO_SID_KEY]: sid, [TWILIO_TOKEN_KEY]: token, [TWILIO_FROM_KEY]: from } = TWILIO_TEST_ENV;
+
+    assert.deepEqual(getProblems({ [TWILIO_SID_KEY]: sid }), [
+      describeDependency(TWILIO_TOKEN_KEY, TWILIO_SID_KEY),
+      describeDependency(TWILIO_FROM_KEY, TWILIO_SID_KEY),
+    ]);
+    assert.deepEqual(getProblems({ [TWILIO_SID_KEY]: sid, [TWILIO_TOKEN_KEY]: token }), [describeDependency(TWILIO_FROM_KEY, TWILIO_SID_KEY)]);
+    assert.deepEqual(getProblems({ [TWILIO_SID_KEY]: sid, [TWILIO_FROM_KEY]: from }), [describeDependency(TWILIO_TOKEN_KEY, TWILIO_SID_KEY)]);
+    assert.deepEqual(getProblems({ [TWILIO_TOKEN_KEY]: token }), [describeDependency(TWILIO_SID_KEY, TWILIO_TOKEN_KEY)]);
+    assert.deepEqual(getProblems({ [TWILIO_FROM_KEY]: from }), [describeDependency(TWILIO_SID_KEY, TWILIO_FROM_KEY)]);
+    assert.deepEqual(getProblems({ [TWILIO_TOKEN_KEY]: token, [TWILIO_FROM_KEY]: from }), [
+      describeDependency(TWILIO_SID_KEY, TWILIO_TOKEN_KEY),
+      describeDependency(TWILIO_SID_KEY, TWILIO_FROM_KEY),
+    ]);
+    assert.deepEqual(getProblems(TWILIO_TEST_ENV), []);
+    assert.deepEqual(getProblems({ [TWILIO_SID_KEY]: ' ', [TWILIO_TOKEN_KEY]: '', [TWILIO_FROM_KEY]: '' }), []);
+  });
+
+  test('takes Kyivstar only with its client id, its client secret and its sender, and each of the others, the API address among them, only with the client id', () => {
+    const { [KYIVSTAR_ID_KEY]: id, [KYIVSTAR_SECRET_KEY]: secret, [KYIVSTAR_FROM_KEY]: from } = KYIVSTAR_TEST_ENV;
+
+    assert.deepEqual(getProblems({ [KYIVSTAR_ID_KEY]: id }), [
+      describeDependency(KYIVSTAR_SECRET_KEY, KYIVSTAR_ID_KEY),
+      describeDependency(KYIVSTAR_FROM_KEY, KYIVSTAR_ID_KEY),
+    ]);
+    assert.deepEqual(getProblems({ [KYIVSTAR_ID_KEY]: id, [KYIVSTAR_SECRET_KEY]: secret }), [describeDependency(KYIVSTAR_FROM_KEY, KYIVSTAR_ID_KEY)]);
+    assert.deepEqual(getProblems({ [KYIVSTAR_ID_KEY]: id, [KYIVSTAR_FROM_KEY]: from }), [describeDependency(KYIVSTAR_SECRET_KEY, KYIVSTAR_ID_KEY)]);
+    assert.deepEqual(getProblems({ [KYIVSTAR_SECRET_KEY]: secret, [KYIVSTAR_FROM_KEY]: from, [KYIVSTAR_URL_KEY]: KYIVSTAR_SANDBOX_URL }), [
+      describeDependency(KYIVSTAR_ID_KEY, KYIVSTAR_SECRET_KEY),
+      describeDependency(KYIVSTAR_ID_KEY, KYIVSTAR_FROM_KEY),
+      describeDependency(KYIVSTAR_ID_KEY, KYIVSTAR_URL_KEY),
+    ]);
+    assert.deepEqual(getProblems({ [KYIVSTAR_URL_KEY]: KYIVSTAR_SANDBOX_URL }), [describeDependency(KYIVSTAR_ID_KEY, KYIVSTAR_URL_KEY)]);
+    assert.deepEqual(getProblems(KYIVSTAR_TEST_ENV), []);
+    assert.deepEqual(getProblems({ ...KYIVSTAR_TEST_ENV, [KYIVSTAR_URL_KEY]: KYIVSTAR_SANDBOX_URL }), []);
+    assert.deepEqual(getProblems({
+      [KYIVSTAR_ID_KEY]: ' ', [KYIVSTAR_SECRET_KEY]: '', [KYIVSTAR_FROM_KEY]: '', [KYIVSTAR_URL_KEY]: '',
+    }), []);
+  });
+
+  test('takes either SMS provider without the other, and both', () => {
+    [TWILIO_TEST_ENV, KYIVSTAR_TEST_ENV, SMS_TEST_ENV].forEach((values) => assert.deepEqual(getErrorLines({ ...TEST_ENV, ...values }), []));
+  });
+
+  test('never prints the value of an SMS setting in the error', () => {
+    const values = {
+      [TWILIO_SID_KEY]: 'AC-secret-account-sid',
+      [TWILIO_TOKEN_KEY]: 'secret-auth-token',
+      [TWILIO_FROM_KEY]: '+secret-sender',
+      [KYIVSTAR_ID_KEY]: 'secret-client-id',
+      [KYIVSTAR_SECRET_KEY]: 'secret-client-secret',
+      [KYIVSTAR_FROM_KEY]: 'secret-sender-name',
+      [KYIVSTAR_URL_KEY]: 'ftp://secret-host.example.com/rest/v1',
+    };
+    const text = getErrorLines({ ...TEST_ENV, ...values }).join('\n');
+    const secretAlone = getErrorLines({ ...TEST_ENV, [KYIVSTAR_SECRET_KEY]: values[KYIVSTAR_SECRET_KEY], [TWILIO_TOKEN_KEY]: HEX_32 }).join('\n');
+
+    [TWILIO_SID_KEY, TWILIO_TOKEN_KEY, TWILIO_FROM_KEY, KYIVSTAR_FROM_KEY].forEach((key) => assert.match(text, new RegExp(`${key} must match format`)));
+    assert.match(text, new RegExp(`${KYIVSTAR_URL_KEY} must be an http or https URL`));
+    Object.values(values).forEach((value) => assert.equal(text.includes(value), false, value));
+    assert.match(secretAlone, new RegExp(`${KYIVSTAR_ID_KEY} is required`));
+    assert.match(secretAlone, new RegExp(`${TWILIO_SID_KEY} is required`));
+    [values[KYIVSTAR_SECRET_KEY], HEX_32].forEach((value) => assert.equal(secretAlone.includes(value), false, value));
+  });
+
+  test('takes the token and the username of the bot of the notifications as they are written, beside the bot of the alerts or as that same bot', () => {
+    const sameBot = { ...TELEGRAM_TEST_ENV, [TELEGRAM_TOKEN_KEY]: TELEGRAM_TEST_ENV[BOT_TOKEN_KEY], [TELEGRAM_USERNAME_KEY]: 'AcmeAlertsBot' };
+
+    [TELEGRAM_BOT_ENV, { ...TELEGRAM_TEST_ENV, ...TELEGRAM_BOT_ENV }, sameBot].forEach((values) => {
+      const env = parseEnv({ ...TEST_ENV, ...values });
+
+      Object.entries(values).forEach(([key, value]) => assert.equal(env[key], value, key));
+    });
+  });
+
+  test('takes the token of the bot of the notifications in the format of the token of a bot', () => {
+    assertTaken(TELEGRAM_TOKEN_KEY, ['123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11', TELEGRAM_BOT_ENV[TELEGRAM_TOKEN_KEY]], TELEGRAM_BOT_ENV);
+    assertFormatRefused(TELEGRAM_TOKEN_KEY, 'telegram-bot-token', ['ABC-DEF1234ghIkl', '123456', '123456:', 'bot123456:ABC', '123456:ABC DEF'], TELEGRAM_BOT_ENV);
+  });
+
+  test('takes the username of a bot without its "@": 5 to 32 Latin letters, digits and underscores, a letter first and "bot" in any case last', () => {
+    assertTaken(TELEGRAM_USERNAME_KEY, ['AcmeNoticesBot', 'acme_bot', 'abbot', 'A1_BOT', 'AcmeBoT', `a${'b'.repeat(28)}bot`], TELEGRAM_BOT_ENV);
+    assertFormatRefused(TELEGRAM_USERNAME_KEY, 'telegram-bot-username', [
+      '@AcmeNoticesBot',
+      'AcmeNotices',
+      'AcmeBots',
+      'acme-bot',
+      'acme bot',
+      '1acmebot',
+      '_acmebot',
+      'abot',
+      `a${'b'.repeat(29)}bot`,
+      'АкмеBot',
+      ' AcmeBot',
+      'AcmeBot ',
+      'https://t.me/AcmeBot',
+    ], TELEGRAM_BOT_ENV);
+  });
+
+  test('takes the token and the username of the bot of the notifications only together: one without the other would leave the channel off without a word', () => {
+    assert.deepEqual(getProblems({ [TELEGRAM_TOKEN_KEY]: TELEGRAM_BOT_ENV[TELEGRAM_TOKEN_KEY] }), [describeDependency(TELEGRAM_USERNAME_KEY, TELEGRAM_TOKEN_KEY)]);
+    assert.deepEqual(getProblems({ [TELEGRAM_USERNAME_KEY]: TELEGRAM_BOT_ENV[TELEGRAM_USERNAME_KEY] }), [describeDependency(TELEGRAM_TOKEN_KEY, TELEGRAM_USERNAME_KEY)]);
+    assert.deepEqual(getProblems(TELEGRAM_BOT_ENV), []);
+    assert.deepEqual(getProblems({ [TELEGRAM_TOKEN_KEY]: ' ', [TELEGRAM_USERNAME_KEY]: '' }), []);
+  });
+
+  test('never prints the value of a setting of the bot of the notifications in the error', () => {
+    const values = { [TELEGRAM_TOKEN_KEY]: 'secret-notices-token', [TELEGRAM_USERNAME_KEY]: '@secret_name_bot' };
+    const text = getErrorLines({ ...TEST_ENV, ...values }).join('\n');
+    const tokenAlone = getErrorLines({ ...TEST_ENV, [TELEGRAM_TOKEN_KEY]: TELEGRAM_BOT_ENV[TELEGRAM_TOKEN_KEY] }).join('\n');
+
+    [TELEGRAM_TOKEN_KEY, TELEGRAM_USERNAME_KEY].forEach((key) => assert.match(text, new RegExp(`${key} must match format`)));
+    Object.values(values).forEach((value) => assert.equal(text.includes(value), false, value));
+    assert.match(tokenAlone, new RegExp(`${TELEGRAM_USERNAME_KEY} is required`));
+    assert.equal(tokenAlone.includes(TELEGRAM_BOT_ENV[TELEGRAM_TOKEN_KEY]), false);
+  });
+
   test('takes the token of a Telegram bot only as digits, a colon and letters', () => {
     ['123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11', TELEGRAM_TEST_ENV[BOT_TOKEN_KEY]].forEach((value) => {
       assert.equal(parseEnv({ ...TEST_ENV, ...TELEGRAM_TEST_ENV, [BOT_TOKEN_KEY]: value })[BOT_TOKEN_KEY], value);
@@ -486,6 +725,30 @@ describe('isCi', () => {
       [true, true, false, false, false],
     );
     assert.equal(typeof isCi(), 'boolean');
+  });
+});
+
+describe('isTwilioServiceSid', () => {
+  test('takes "MG" and 32 hexadecimal digits in lower case, the SID of a Messaging Service, and nothing else', () => {
+    [`MG${HEX_32}`, `MG${'f'.repeat(32)}`].forEach((value) => assert.equal(isTwilioServiceSid(value), true, value));
+    [
+      `MG${HEX_32.slice(1)}`,
+      `MG${HEX_32}0`,
+      `mg${HEX_32}`,
+      `MG${HEX_32.toUpperCase()}`,
+      `AC${HEX_32}`,
+      ` MG${HEX_32}`,
+      `MG${HEX_32} `,
+      `MG${HEX_32}\n`,
+      '+15005550006',
+      'MyApp',
+      'MG',
+      '',
+      null,
+      undefined,
+      42,
+      [`MG${HEX_32}`],
+    ].forEach((value) => assert.equal(isTwilioServiceSid(value), false, JSON.stringify(value)));
   });
 });
 

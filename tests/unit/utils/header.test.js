@@ -1,20 +1,40 @@
+import { TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
+import { decodeFormValue } from '#utils/encoding.js';
 import {
   hasBearerScheme,
   readBearerToken,
   readCookie,
   readRequestOrigin,
+  toBasicCredentials,
 } from '#utils/header.js';
 import fastifyCookie from '@fastify/cookie';
 import createFastify from 'fastify';
 import assert from 'node:assert/strict';
 import { maxHeaderSize } from 'node:http';
 import { describe, test } from 'node:test';
+import { inspect } from 'node:util';
 
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.e30.signature-part_1~+/=';
 
 const MANY = 2500;
 const LONG = 100_000;
 const INSTANT_MS = 1000;
+
+const BASIC_PREFIX = 'Basic ';
+const BASIC_SEPARATOR = ':';
+const CREDENTIALS_MESSAGE = 'toBasicCredentials(id, secret) requires an id and a secret, non-empty strings';
+
+function toBase64(text) {
+  return Buffer.from(text, 'utf8').toString('base64');
+}
+
+// As RFC 7617 has a server read it: the user-id ends at the first colon.
+function readBasicPair(credentials) {
+  const pair = Buffer.from(credentials.slice(BASIC_PREFIX.length), 'base64').toString('utf8');
+  const separatorIndex = pair.indexOf(BASIC_SEPARATOR);
+
+  return [pair.slice(0, separatorIndex), pair.slice(separatorIndex + 1)];
+}
 
 describe('hasBearerScheme', () => {
   test('is true for the scheme in any case, also with no token or a token of several parts after it', () => {
@@ -26,6 +46,38 @@ describe('hasBearerScheme', () => {
   test('is false for another scheme, for a word that only begins with it and for what is not a string', () => {
     ['Basic dXNlcjpwYXNzd29yZA==', `Bearer${TOKEN}`, `Token ${TOKEN}`, ` Bearer ${TOKEN}`, '', undefined, null, [`Bearer ${TOKEN}`]].forEach((value) => {
       assert.equal(hasBearerScheme(value), false, JSON.stringify(value));
+    });
+  });
+});
+
+describe('toBasicCredentials', () => {
+  test('writes the Basic credentials of RFC 6749 §2.3.1: each part form-encoded as URLSearchParams writes it, then the pair in base64', () => {
+    assert.equal(
+      toBasicCredentials('corp:client id+1', 'secret/=%&~'),
+      `${BASIC_PREFIX}${toBase64('corp%3Aclient+id%2B1:secret%2F%3D%25%26%7E')}`,
+    );
+  });
+
+  test('lets a server split the pair at its first colon and decode each part back: a colon of the id cannot end it', () => {
+    const id = 'corp:client:id';
+    const secret = `Секрет: 1 + 1 = 2 ${String.fromCodePoint(0x1F600)}`;
+    const parts = readBasicPair(toBasicCredentials(id, secret));
+
+    assert.deepEqual(parts.map((part) => decodeFormValue(part)), [id, secret]);
+  });
+
+  test('leaves an id and a secret of letters, digits and "*-._" as they are, so a service that reads plain HTTP Basic, as Twilio reads its account SID and auth token, gets them as written', () => {
+    const { APP_SMS_TWILIO_ACCOUNT_SID: accountSid, APP_SMS_TWILIO_AUTH_TOKEN: authToken } = TWILIO_TEST_ENV;
+
+    assert.equal(toBasicCredentials(accountSid, authToken), `${BASIC_PREFIX}${toBase64(`${accountSid}:${authToken}`)}`);
+    assert.deepEqual(readBasicPair(toBasicCredentials('Client-1.app_x*', 'secret-2.KEY_y*')), ['Client-1.app_x*', 'secret-2.KEY_y*']);
+  });
+
+  test('requires an id and a secret, non-empty strings', () => {
+    ['', null, undefined, 42, ['id'], { id: 'id' }].forEach((value) => {
+      [[value, 'secret'], ['id', value]].forEach(([id, secret]) => {
+        assert.throws(() => toBasicCredentials(id, secret), { name: 'TypeError', message: CREDENTIALS_MESSAGE }, inspect([id, secret]));
+      });
     });
   });
 });

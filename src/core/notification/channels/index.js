@@ -1,22 +1,28 @@
 import { emailChannel } from '#core/notification/channels/email.js';
+import { smsChannel } from '#core/notification/channels/sms.js';
+import { telegramChannel } from '#core/notification/channels/telegram.js';
 import { webChannel } from '#core/notification/channels/web.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
-import { isString } from '#utils/type.js';
+import { isFunction, isString } from '#utils/type.js';
 
-// A channel is { name, isImmediate, isEnabled(config), readRecipient(user, address) }, and one that is not immediate also
-// { send(message, recipient), classify(error) }: a worker sends its rows. One with a contact, the key of notify({ to }) that
-// names an address of its own, may go there; its markRefused({ userId, recipient }) and markDelivered({ userId, user,
-// recipient }) keep the mark of a confirmed contact refused for good, and undeliverableType names the notice of the inbox
-// a new mark writes. Another channel is one more record here.
+// A channel without isSendable() sends to every address it reads; one without markRefused() keeps no undeliverable mark
+// of its contact, and one without markDelivered() clears none by a delivery; isAddressNamed lets the notice of a mark name
+// the refused address. Another channel is one more record here.
 export const NOTIFICATION_CHANNELS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: webChannel,
   [NOTIFICATION_CHANNEL.EMAIL]: emailChannel,
+  [NOTIFICATION_CHANNEL.SMS]: smsChannel,
+  [NOTIFICATION_CHANNEL.TELEGRAM]: telegramChannel,
 });
 
 export function findNotificationChannel(name) {
   return isString(name) && Object.hasOwn(NOTIFICATION_CHANNELS, name)
     ? NOTIFICATION_CHANNELS[name]
     : null;
+}
+
+export function isSendableRecipient(channel, recipient, config) {
+  return !isFunction(channel.isSendable) || channel.isSendable(recipient, config);
 }
 
 export function listEnabledChannels(config) {

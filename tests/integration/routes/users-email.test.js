@@ -59,6 +59,7 @@ import {
   TEST_CLIENT,
   toBearer,
 } from '#root/tests/helper/session.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { mapSeries } from '#utils/async.js';
 import {
   convertStringToMs,
@@ -68,7 +69,7 @@ import {
 } from '#utils/date.js';
 import { sha256 } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
-import { pick } from '#utils/object.js';
+import { compact, pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 
@@ -152,6 +153,12 @@ const MESSAGE_SQL = 'SELECT payload FROM notifications WHERE dedup_key = :dedupK
 const MESSAGES_SQL = 'SELECT channel, status, payload FROM notifications WHERE user_id = :userId AND type = :type ORDER BY channel';
 const DELIVERY_SQL = 'UPDATE notifications SET status = :status WHERE dedup_key = :dedupKey';
 const MARK_SQL = 'UPDATE users SET email_undeliverable_at = :markedAt WHERE id = :id';
+const LINK_CHAT_SQL = `
+  UPDATE users
+  SET telegram_chat_id = :chatId, telegram_linked_at = CURRENT_TIMESTAMP(3), telegram_undeliverable_at = :markedAt,
+    is_telegram_muted = :isMuted
+  WHERE id = :id
+`;
 const FREE_EMAIL_SQL = 'UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = :id';
 const AGE_CODES_SQL = 'UPDATE verification_codes SET created_at = created_at - INTERVAL :ageSeconds SECOND WHERE user_id = :userId';
 const PAST_CODE_SQL = `
@@ -196,11 +203,29 @@ function markUndeliverable(fastify, userId, markedAt = MARKED_AT) {
   return readAppRows(fastify, MARK_SQL, { id: userId, markedAt: toDate(markedAt) });
 }
 
-async function insertPerson(fastify, { email = toAddress('person'), verifiedAt = null, markedAt = null } = {}) {
+function linkChat(fastify, userId, { chatId, markedAt = null, isMuted = false }) {
+  return readAppRows(fastify, LINK_CHAT_SQL, {
+    id: userId,
+    chatId,
+    markedAt: toDate(markedAt),
+    isMuted,
+  });
+}
+
+async function insertPerson(fastify, {
+  email = toAddress('person'),
+  verifiedAt = null,
+  markedAt = null,
+  chat = null,
+} = {}) {
   const userId = await insertUser(fastify, { email, emailVerifiedAt: toDate(verifiedAt) });
 
   if (markedAt !== null) {
     await markUndeliverable(fastify, userId, markedAt);
+  }
+
+  if (chat !== null) {
+    await linkChat(fastify, userId, chat);
   }
 
   return { userId, email };
@@ -330,13 +355,22 @@ async function confirmAddress(fastify, device, address = toAddress('new')) {
   return readData(await send(fastify, device, putEmailRequest(address, code)));
 }
 
-function describeChangeMessages(user, previous, isToldByEmail) {
+// In the order of the channels, as readMessages() gives them.
+function describeChangeMessages(user, previous, isToldByEmail, isToldInChat = false) {
   const change = { email: user.email, ip: LOOPBACK, changedAt: user.emailVerifiedAt };
+  const email = { channel: NOTIFICATION_CHANNEL.EMAIL, status: OUTBOX_STATUS.PENDING, payload: { ...change, secret: { recipient: previous } } };
+  const chat = { channel: NOTIFICATION_CHANNEL.TELEGRAM, status: OUTBOX_STATUS.PENDING, payload: change };
   const web = { channel: NOTIFICATION_CHANNEL.WEB, status: OUTBOX_STATUS.SENT, payload: change };
 
-  return isToldByEmail
-    ? [{ channel: NOTIFICATION_CHANNEL.EMAIL, status: OUTBOX_STATUS.PENDING, payload: { ...change, secret: { recipient: previous } } }, web]
-    : [web];
+  return compact([
+    isToldByEmail
+      ? email
+      : null,
+    isToldInChat
+      ? chat
+      : null,
+    web,
+  ]);
 }
 
 async function changeUser(fastify, manager, id, fields) {
@@ -697,6 +731,20 @@ describe('PUT /api/v1/users/me/email', { skip: SKIP }, () => {
 
     assert.deepEqual(messages, PREVIOUS_ADDRESSES.map(([, isToldByEmail], index) => describeChangeMessages(users[index], devices[index].email, isToldByEmail)));
     assert.deepEqual(await mapSeries(devices, (device) => readRecords(fastify, device.userId)), devices.map((device) => [confirmationOf(device.userId, true)]));
+  });
+
+  test('tells of a changed address in the chat the user has linked too, beside the inbox and the email at the address it leaves: a muted chat as well, as no switch silences a security notice, and no chat the bot is blocked in', async (t) => {
+    const fastify = await openEmailApp(t, { env: TELEGRAM_BOT_ENV });
+    const cases = [
+      [{ verifiedAt: VERIFIED_AT, chat: { chatId: 7200000001 } }, true, true],
+      [{ chat: { chatId: 7200000002, isMuted: true } }, false, true],
+      [{ verifiedAt: VERIFIED_AT, chat: { chatId: 7200000003, markedAt: MARKED_AT } }, true, false],
+    ];
+    const devices = await mapSeries(cases, ([fields]) => signInPerson(fastify, fields));
+    const users = await mapSeries(devices, (device) => confirmAddress(fastify, device));
+    const messages = await mapSeries(devices, (device) => readMessages(fastify, device.userId, NOTIFICATION_TYPE.USER_EMAIL_CHANGED));
+
+    assert.deepEqual(messages, cases.map(([, isToldByEmail, isToldInChat], index) => describeChangeMessages(users[index], devices[index].email, isToldByEmail, isToldInChat)));
   });
 
   test('confirms one\'s own address anew, unconfirmed or carrying the undeliverable mark: 200 with the address kept, confirmed at the moment of the confirmation and without the mark, a record of user.contact_confirm that names no change, and no message of a change', async (t) => {

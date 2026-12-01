@@ -29,6 +29,7 @@ import {
   readDurationMs,
   nowUtc,
   parseStrictUtc,
+  readSecondsLeft,
   toDate,
   toTimestamp,
   toUnixSeconds,
@@ -1274,6 +1275,78 @@ describe('differenceInSeconds', () => {
   });
 });
 
+describe('readSecondsLeft', () => {
+  const WIDE = Object.freeze({ min: 0, max: MAX_SECONDS });
+  const VALIDITY = Object.freeze({ min: 1, max: 36000 });
+  const RANGE_MESSAGE = 'readSecondsLeft(value, { min, max }, now) requires whole seconds min and max, min not above max';
+
+  test('counts the whole seconds left until a moment, rounded down: never more than there are', () => {
+    ROUNDED_DOWN.filter(([ms]) => ms >= 0).forEach(([ms, seconds]) => {
+      assert.equal(readSecondsLeft(MOMENT_MS + ms, WIDE, MOMENT_MS), seconds, `${ms} ms`);
+    });
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * MINUTE_MS - 1, WIDE, MOMENT_MS), 599);
+  });
+
+  test('holds the seconds within min and max: a moment past or too near gives min, one too far gives max', () => {
+    assert.equal(readSecondsLeft(MOMENT_MS - MINUTE_MS, VALIDITY, MOMENT_MS), 1);
+    assert.equal(readSecondsLeft(MOMENT_MS, VALIDITY, MOMENT_MS), 1);
+    assert.equal(readSecondsLeft(MOMENT_MS + 999, VALIDITY, MOMENT_MS), 1);
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * MINUTE_MS, VALIDITY, MOMENT_MS), 600);
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * HOUR_MS, VALIDITY, MOMENT_MS), 36000);
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * HOUR_MS + 1000, VALIDITY, MOMENT_MS), 36000);
+    assert.equal(readSecondsLeft(MAX_MS, VALIDITY, -MAX_MS), 36000);
+    assert.equal(readSecondsLeft(MOMENT_MS - MINUTE_MS, WIDE, MOMENT_MS), 0);
+    [MOMENT_MS - MINUTE_MS, MOMENT_MS, MOMENT_MS + HOUR_MS].forEach((value) => {
+      assert.equal(readSecondsLeft(value, { min: 60, max: 60 }, MOMENT_MS), 60, String(value));
+    });
+  });
+
+  test('accepts a Date, a timestamp and an ISO string, for the moment and for now', () => {
+    assert.equal(readSecondsLeft('2026-01-31T10:30:30.456Z', VALIDITY, MOMENT), 600);
+    assert.equal(readSecondsLeft(new Date(MOMENT_MS + 10 * MINUTE_MS), VALIDITY, new Date(MOMENT_MS)), 600);
+    assert.equal(readSecondsLeft('2026-01-31T12:30:30.456+02:00', VALIDITY, MOMENT_MS), 600);
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * MINUTE_MS, VALIDITY, MOMENT), 600);
+  });
+
+  test('counts from the current moment by default', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: MOMENT_MS });
+
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * MINUTE_MS, VALIDITY), 600);
+    t.mock.timers.tick(MINUTE_MS);
+    assert.equal(readSecondsLeft(MOMENT_MS + 10 * MINUTE_MS, VALIDITY), 540);
+  });
+
+  test('returns null for no moment, or one it cannot read, and for a now it cannot read, whatever min and max', () => {
+    assertNull((value) => readSecondsLeft(value, VALIDITY, MOMENT), NOT_MOMENTS);
+    assertNull((now) => readSecondsLeft(MOMENT, VALIDITY, now), NOT_MOMENTS.filter((value) => value !== undefined));
+    assert.equal(readSecondsLeft(null, { min: 60, max: 60 }, MOMENT), null);
+  });
+
+  test('throws a RangeError for min and max that are not whole seconds, not below zero, or a min above max, whatever the moment', () => {
+    const ranges = [
+      { min: -1, max: 60 },
+      { min: 0.5, max: 60 },
+      { min: 0, max: 1.5 },
+      { min: 0, max: Infinity },
+      { min: 0, max: Number.MAX_SAFE_INTEGER + 1 },
+      { min: '1', max: 60 },
+      { min: 1, max: '60' },
+      { min: null, max: 60 },
+      { min: 1 },
+      { max: 60 },
+      {},
+      { min: 61, max: 60 },
+    ];
+
+    ranges.forEach((range) => {
+      [MOMENT, null].forEach((value) => {
+        assert.throws(() => readSecondsLeft(value, range, MOMENT), { name: 'RangeError', message: RANGE_MESSAGE }, `${inspect(range)} ${value}`);
+      });
+    });
+    assert.throws(() => readSecondsLeft(MOMENT), { name: 'RangeError', message: RANGE_MESSAGE });
+  });
+});
+
 describe('differenceInDays', () => {
   test('counts by the UTC day each moment falls in, not by 24-hour spans', () => {
     assert.equal(differenceInDays('2026-01-02T00:01:00Z', '2026-01-01T23:59:00Z'), 1);
@@ -1566,6 +1639,8 @@ describe('date.js', () => {
       getStartOfDay(value),
       getEndOfDay(value),
       differenceInSeconds(value, other),
+      readSecondsLeft(value, { min: 0, max: 60 }, other),
+      readSecondsLeft(other, { min: 0, max: 60 }, value),
       differenceInDays(value, other),
       differenceInDays(other, value),
       isPast(value, other),

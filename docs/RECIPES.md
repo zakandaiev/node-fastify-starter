@@ -177,16 +177,21 @@ the client side: [FRONTEND](FRONTEND.md#files).
 
 ## Add a notification type
 
-A notification is a row of `notifications` per channel: `web` is the inbox, `email` goes through the worker
+A notification is a row of `notifications` per channel: `web` is the inbox, `email`, `sms` and `telegram` go through the worker
 ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). Copy `user.welcome`.
 
 1. **The name**: `INVOICE_PAID: 'invoice.paid'` in `src/enums/notification-type.js`.
 2. **The template** `src/core/notification/templates/invoice-paid.js`, listed in `NOTIFICATION_TEMPLATES`, exports by
    default `{ example, web, email }`. `web(payload, locale, { timeZone })` gives `{ title, body, url }` (no `web`, no
    inbox entry); `email(payload, locale, { timeZone })` gives `composeEmail(title, blocks, { locale })`, or `null` to
-   cancel the row. Texts for each `LOCALE`, moments through `formatDateTime()`. Rows render at each send and read: a
-   field an older payload lacks gives a neutral text, never a throw. `isAddressable: true` lets it go to an address of
-   its own (`to: { userId, email }`), as a code does; `payload.expiresAt` cancels a row not sent by then.
+   cancel the row; `sms(payload, locale, { timeZone })` gives `{ text }` of at most 70 characters, one segment in any
+   language (`composeSms()` of `src/core/notification/sms.js` cuts the app name to fit); `telegram(payload, locale,
+   { timeZone })` gives `composeTelegram(title, paragraphs, { url })` of `src/core/notification/telegram.js`, at most
+   4,096 characters. Texts for each `LOCALE`,
+   moments through `formatDateTime()`. Rows render at each send and read: a field an older payload lacks gives a
+   neutral text, never a throw. `isAddressable: true` lets it go to an address of its own (`to: { userId, email }`,
+   `{ userId, phone }` or `{ userId, telegramChatId }`), as a code does; `isMutable: true` lets a user's switches silence it, never a security notice
+   or a code; `payload.expiresAt` cancels a row not sent by then.
 3. **The event** calls `notify()` inside its `withTransaction()`; `payload.secret` reaches the send alone:
 
    ```js
@@ -334,6 +339,31 @@ receiver and sends it. Copy `slack` for JSON to a secret address, `telegram` for
    `tests/helper/alert.js`, no secret in the log; the variable in `tests/unit/config/alert.test.js` and `env.test.js`.
    On a server, `npm run alert:test` sends a silent alert to every channel for real and exits `1` when one fails.
 
+## Add an SMS provider
+
+The `sms` channel tries its providers in the order of `failover` ([GUIDE](GUIDE.md#sms-providers-and-failover)).
+Copy `twilio` for a provider that posts delivery reports, `kyivstar` for one with an OAuth token.
+
+1. **The name**: `ACME: 'acme'` in `src/enums/notification-provider.js`.
+2. **The settings**: its variables in `ENV_SCHEMA` (formats, and `dependencies` so that all or none of the required
+   ones are set) and `.env.example`; `[NOTIFICATION_PROVIDER.ACME]: readAcme(env)` under `sms.providers` of
+   `src/config/notification.js`, `null` without them, and its id in `failover` where it should come.
+3. **The record** `src/core/notification/providers/acme.js` joins `NOTIFICATION_PROVIDERS`:
+   - `callingCodes`: the first digits of the numbers it reaches, or `null`; `maxCalls`: the most calls of one send
+     (the start checks the chain against the lease of the worker).
+   - `send(message, recipient, { settings, config, notificationId, expiresAt })` calls `fetchUpstream()` with
+     `timeout: config.notification.channelTimeout` and the credentials in `secrets`, resolves `{ providerMessageId }`,
+     and throws a `ProviderRefusal` with the status and the provider's code on a refusal, never its text.
+   - `classify(error)`: `permanent` only for the recipient itself, `refused` for what a person must fix, `temporary`
+     for its `429` and `5xx`; `classifyWayFailure()` for the rest.
+   - With reports: `webhook: { mediaType, query, body }`, where `query` names the row id the send puts on the address
+     of `readWebhookUrl()`; `verifyWebhook(request, { settings, config })` over that address and `request.rawBody`,
+     kept for a form only (another media type needs its own parser in `src/routes/v1/webhooks/index.js`);
+     `parseWebhook(request)` giving a list of `{ notificationId, providerMessageId, isDelivered, reason, isAppFailure }`,
+     empty for a status to ignore. The route `POST /api/v1/webhooks/acme` follows.
+4. **The tests**: `tests/unit/core/notification/` against `createSmsReceiver(t, respond)` of `tests/helper/sms.js`:
+   the request it sends, each refusal it classifies, the signature of a report.
+
 ## Remove a feature you do not need
 
 Turn a part off first: an optional part runs only with its settings. Remove its code only to be rid of it, and all of
@@ -345,23 +375,44 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
 - **A sign-in provider** is off while its `APP_OAUTH_<ID>_*` variables are empty: its routes are `404`. Gone: its
   record in `src/config/oauth.js`, its lines in `.env.example`, then the tests `npm test` names. Its `user_identities`
   rows stay and sign nobody in.
-- **Email notifications** are off while `APP_SMTP_*` is empty: web rows only. Gone: `channels/email.js` and `email.js`
-  of `src/core/notification/`, the `email` of each template, `EMAIL` of `NOTIFICATION_CHANNEL` and what names it
-  (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
-  `src/routes/v1/dev/`, `email` and `channelTimeout` of `src/config/notification.js` with the check in
-  `assertWorkerConfig()`, `nodemailer`, and the tests `grep -rliE "smtp|NOTIFICATION_CHANNEL\.EMAIL" tests` lists.
-  `channels/failure.js` stays: the drain reads it. The email confirmation goes first, and a migration drops
-  `users.email_undeliverable_at`, with the template `user.email_undeliverable` and the link `email` of the config.
-- **The email confirmation** is off with the email channel: its routes are `404`. Gone: `src/core/verification/`,
-  `src/config/verification.js`, `src/enums/{contact-type,delivery-state}.js`, the code routes of `src/routes/v1/users/`
-  with `sendEmailCode`, `readEmailCode` and `confirmEmail` of the users service, the templates `user.verify_email` and
-  `user.email_changed`, the job `verification_code.cleanup` with its settings and `assertCodesKept()`, the presets
-  `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration drops `verification_codes`.
-- **The worker** sends the email, runs the tasks (the copy of a provider's picture) and the jobs; the inbox needs none.
-  Without it: take `worker` out of `docker-compose.yml` and the stop step of `.github/workflows/ci.yml`; write no row
-  only a worker takes (email off, no `claims.picture`), or it stays `pending`; run `npm run job -- --name=<job>` from
-  the scheduler of the host, as `src/config/schedule.js` times them. A run records itself in `job_runs`, alerts when it
-  fails, and exits with `1` when it failed, was refused or was stopped.
+- **Email notifications** are off while `APP_SMTP_*` is empty: web, SMS and Telegram rows only. Gone: `channels/email.js` and
+  `email.js` of `src/core/notification/`, the `email` of each template, `EMAIL` of `NOTIFICATION_CHANNEL` and what
+  names it (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
+  `src/routes/v1/dev/`, `email` of `src/config/notification.js`, `nodemailer`, and the tests
+  `grep -rliE "smtp|NOTIFICATION_CHANNEL\.EMAIL" tests` lists; `channelTimeout` with its check in `assertWorkerConfig()`
+  only once SMS and Telegram are gone too. `channels/failure.js` stays: the drain reads it. The email confirmation goes
+  first, and a migration drops `users.email_undeliverable_at` and `is_email_muted`, with the template
+  `user.email_undeliverable`, the link `email` of the config and `isEmailMuted`.
+- **SMS** are off while no `APP_SMS_*` provider is set: the phone code routes are `404`, `DELETE /api/v1/users/me/phone`
+  stays. A provider goes with its record, its settings and its id in `failover`. All of SMS goes with
+  `src/core/notification/{sms,report}.js`, `channels/sms.js`, `providers/`, `src/routes/v1/webhooks/`, `SMS` of
+  `NOTIFICATION_CHANNEL` and what names it, `src/enums/notification-provider.js`, `src/core/http/access-token.js`, the
+  template `user.verify_phone`, `PHONE` of `CONTACT_TYPE`, the phone functions of the users service and their routes,
+  `sms`, `tokenRefreshMargin` and `defaultTokenLife` of the config, `typeDailyLimits`, `parseFormText()`,
+  `isSmsMuted`; a migration drops `users.phone`, `phone_verified_at` and `is_sms_muted`, and the four delivery
+  columns of `notifications` once Telegram is gone too. While Telegram is there, `providers/` without `twilio.js` and
+  `kyivstar.js`, `src/enums/notification-provider.js` and `src/routes/v1/webhooks/` stay, rid of the SMS providers:
+  the outbox records each Telegram send in `provider` and `provider_message_id`.
+- **Telegram** is off while `APP_TELEGRAM_BOT_*` is empty: the link route and the webhook are `404`,
+  `DELETE /api/v1/users/me/telegram` stays. Gone: `src/core/notification/telegram.js`, `channels/telegram.js` and
+  `providers/telegram.js`, the `telegram` of each template with `user.telegram_linked`, `user.telegram_unlinked` and
+  `user.telegram_undeliverable`, `TELEGRAM` of `NOTIFICATION_CHANNEL` and `NOTIFICATION_PROVIDER` and what names it,
+  `src/modules/users/telegram.service.js` with its routes and the webhook's, `scripts/telegram-webhook.js`, `telegram`
+  and the link `telegram` of `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*`
+  columns and `is_telegram_muted` of `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
+- **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
+  its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
+  and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone
+  confirmation is gone too: `src/core/verification/`, `src/config/verification.js`,
+  `src/enums/{contact-type,delivery-state}.js`, the job `verification_code.cleanup` with its settings and
+  `assertCodesKept()`, the presets `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration
+  drops `verification_codes`.
+- **The worker** sends the email, the SMS and the Telegram messages, runs the tasks (the copy of a provider's picture)
+  and the jobs; the inbox needs none. Without it: take `worker` out of `docker-compose.yml` and the stop step of
+  `.github/workflows/ci.yml`; write no row only a worker takes (email, SMS and Telegram off, no `claims.picture`), or
+  it stays `pending`; run
+  `npm run job -- --name=<job>` from the scheduler of the host, as `src/config/schedule.js` times them. A run records
+  itself in `job_runs`, alerts when it fails, and exits with `1` when it failed, was refused or was stopped.
 
 ### The avatar and the files under it
 

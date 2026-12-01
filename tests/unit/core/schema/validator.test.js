@@ -4,6 +4,7 @@ import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
+import { PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import assert from 'node:assert/strict';
@@ -134,9 +135,35 @@ const NOT_TIME_ZONES = Object.freeze([
 
 const TIME_ZONE_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.TIME_ZONE });
 
+const PHONES = Object.freeze([
+  '+380671234567',
+  '+380 67 123 45 67',
+  '+38 (067) 123-45-67',
+  '+1.415.555.2671',
+  ' +380671234567 ',
+  '+1234567',
+  '+123456789012345',
+]);
+
+const NOT_PHONES = Object.freeze([
+  '380671234567',
+  '067 123 45 67',
+  '00380671234567',
+  '+0671234567',
+  '+123456',
+  '+1234567890123456',
+  '+38067123456x',
+  '+',
+  '',
+  ` +380671234567${' '.repeat(PHONE_RAW_MAX_LENGTH)}`,
+]);
+
+const PHONE_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.PHONE });
+
 // Each format of the app that ajv-formats does not know, with values it takes and values it refuses.
 const OWN_FORMATS = Object.freeze([
   Object.freeze([PERSON_NAME_FIELD, PERSON_NAMES, NOT_PERSON_NAMES]),
+  Object.freeze([PHONE_FIELD, PHONES, NOT_PHONES]),
   Object.freeze([TIME_ZONE_FIELD, TIME_ZONES, NOT_TIME_ZONES]),
 ]);
 
@@ -359,6 +386,15 @@ describe('buildValidator', () => {
     });
   });
 
+  test('takes an international phone with its "+" as people type it, and refuses one without the "+", one whose country code opens with 0 and one of too few or too many digits, in a JSON body, a form and a query alike, leaving the value as it came', () => {
+    FORMAT_PARTS.forEach((input) => {
+      const label = JSON.stringify(input);
+
+      PHONES.forEach((value) => assert.deepEqual(validateField(input, PHONE_FIELD, value), { isValid: true, value, keywords: [] }, `${label}: ${value}`));
+      NOT_PHONES.forEach((value) => assert.deepEqual(validateField(input, PHONE_FIELD, value), { isValid: false, value, keywords: ['format'] }, `${label}: ${value}`));
+    });
+  });
+
   test('checks a person name as it is stored, trimmed and in plain letters, and leaves the value as it came', () => {
     FORMAT_PARTS.forEach((input) => {
       PERSON_NAMES_ONCE_NORMALIZED.forEach((value) => {
@@ -416,7 +452,7 @@ describe('buildValidator', () => {
 
   test('lets AJV refuse a schema it cannot compile', () => {
     assert.throws(() => compileValidator({ schema: { type: 'text' }, httpPart: 'body' }), /schema is invalid/);
-    assert.throws(() => compileValidator({ schema: { type: 'string', format: 'phone' }, httpPart: 'querystring' }), /unknown format "phone"/);
+    assert.throws(() => compileValidator({ schema: { type: 'string', format: 'postal-code' }, httpPart: 'querystring' }), /unknown format "postal-code"/);
   });
 
   test('requires the shared schemas of a scope as an object', () => {
@@ -452,7 +488,7 @@ describe('useSchemaKeywords', () => {
     assert.equal(useSchemaKeywords(addFormats(new Ajv())).validate(schema, 'олена@приклад.укр'), true);
   });
 
-  test('gives an instance of AJV the person-name and the time-zone formats, which ajv-formats does not know', () => {
+  test('gives an instance of AJV the person-name, the phone and the time-zone formats, which ajv-formats does not know', () => {
     const ajv = useSchemaKeywords(addFormats(new Ajv()));
 
     OWN_FORMATS.forEach(([field, taken, refused]) => {
@@ -762,6 +798,24 @@ describe('validator in the app', () => {
     [kyiv, kiev].forEach((responses, index) => {
       assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), responses.map(() => [200, { timezone: sent[index] }]));
     });
+    assert.deepEqual(refused.map((response) => [response.statusCode, response.json().validation]), refused.map(() => [422, [entry]]));
+  });
+
+  test('answers 422 with a format entry to a phone without its "+" in a JSON body, a form and a query, and passes an international one as it came, its separators kept for the service to drop', async (t) => {
+    const fastify = await createApp(t);
+    const typed = '+380 (67) 123-45-67';
+
+    useEchoRoutes(fastify, { type: 'object', properties: { phone: { ...PHONE_FIELD, maxLength: PHONE_RAW_MAX_LENGTH } } });
+
+    const [taken, refused] = await Promise.all([sendEveryWay(fastify, { phone: typed }), sendEveryWay(fastify, { phone: '067 123 45 67' })]);
+    const entry = {
+      column: 'phone',
+      columnValue: '067 123 45 67',
+      operator: 'format',
+      operatorValue: SCHEMA_FORMAT.PHONE,
+    };
+
+    assert.deepEqual(taken.map((response) => [response.statusCode, response.json()]), taken.map(() => [200, { phone: typed }]));
     assert.deepEqual(refused.map((response) => [response.statusCode, response.json().validation]), refused.map(() => [422, [entry]]));
   });
 });

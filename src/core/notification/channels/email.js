@@ -1,6 +1,6 @@
 import { getContext } from '#core/context/index.js';
 import { createQuery } from '#core/db/query.js';
-import { CHANNEL_FAILURE } from '#core/notification/channels/failure.js';
+import { CHANNEL_FAILURE, TLS_FAILURE_CODES } from '#core/notification/channels/failure.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { TABLE } from '#enums/table.js';
@@ -30,6 +30,8 @@ export const EMAIL_FAILURE_REASON = Object.freeze({
 // The key of notify({ to }) that names an address of its own.
 const CONTACT_FIELD = 'email';
 
+const MUTED_FIELD = 'isEmailMuted';
+
 const IMPLICIT_TLS_PORT = 465;
 const TLS_MIN_VERSION = 'TLSv1.2';
 const ADDRESS_SEPARATOR = '@';
@@ -50,32 +52,6 @@ const COMMAND = Object.freeze({
 });
 
 const HANDSHAKE_COMMANDS = Object.freeze(['CONN', 'EHLO', 'HELO']);
-
-// What node:tls calls a certificate it does not trust or that is not of the host, which nodemailer keeps as originalCode
-// of its ESOCKET or ETLS: the TLS setup of the app needs a person now, as a refused login does.
-const CERTIFICATE_FAILURE_CODES = Object.freeze([
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-  'UNABLE_TO_GET_ISSUER_CERT',
-  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-  'UNABLE_TO_DECRYPT_CERT_SIGNATURE',
-  'UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY',
-  'CERT_SIGNATURE_FAILURE',
-  'CERT_NOT_YET_VALID',
-  'CERT_HAS_EXPIRED',
-  'ERROR_IN_CERT_NOT_BEFORE_FIELD',
-  'ERROR_IN_CERT_NOT_AFTER_FIELD',
-  'CERT_CHAIN_TOO_LONG',
-  'CERT_REVOKED',
-  'CERT_UNTRUSTED',
-  'CERT_REJECTED',
-  'INVALID_CA',
-  'INVALID_PURPOSE',
-  'PATH_LENGTH_EXCEEDED',
-  'HOSTNAME_MISMATCH',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-]);
 
 // A refusal for good marks the confirmed address, and the next delivery clears the mark: the classifier takes a mailbox
 // that is full for a while for one refused for good too. The address in the condition keeps a code that went to a mistyped
@@ -181,7 +157,7 @@ function isRecipientRefusal(details) {
 }
 
 function isTlsRefusal({ code, originalCode }) {
-  return code === ERROR_CODE.TLS || [code, originalCode].some((value) => CERTIFICATE_FAILURE_CODES.includes(value));
+  return code === ERROR_CODE.TLS || [code, originalCode].some((value) => TLS_FAILURE_CODES.includes(value));
 }
 
 function readAppRefusal(details) {
@@ -284,6 +260,9 @@ export const emailChannel = Object.freeze({
   name: NOTIFICATION_CHANNEL.EMAIL,
   isImmediate: false,
   contact: CONTACT_FIELD,
+  // The notice of a refusal names the refused address: the user may have changed it since.
+  isAddressNamed: true,
+  mutedField: MUTED_FIELD,
   isEnabled(config) {
     return config.notification.email !== null;
   },

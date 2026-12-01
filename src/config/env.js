@@ -1,5 +1,6 @@
 import { resolvePath } from '#config/path.js';
-import { isBlankString } from '#utils/type.js';
+import { isBlankString, isString } from '#utils/type.js';
+import { normalizePhone } from '#utils/string.js';
 import { isEmail, isWebUrl } from '#utils/validate.js';
 import Ajv from 'ajv';
 import {
@@ -21,6 +22,10 @@ const LIST_SEPARATOR = ',';
 const ROOT_PATH = '/';
 
 const HOST_REGEXP = /^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
+
+// A sender name of an SMS: up to 11 Latin letters, digits and inner spaces, a letter among them, as networks take it.
+const SMS_ALPHA_SENDER_REGEXP = /^(?=.*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9 ]{0,9}[A-Za-z0-9])?$/;
+const TWILIO_SERVICE_SID_REGEXP = /^MG[0-9a-f]{32}$/;
 const INTEGER_REGEXP = /^[0-9]+$/;
 const SWALLOWED_LINE_REGEXP = new RegExp(`^(export\\s+)?${ENV_PREFIX}[A-Z0-9_]*=`);
 
@@ -61,6 +66,28 @@ function isOriginList(value) {
   return readEnvList(value).every((item) => isOrigin(item));
 }
 
+// An address other paths are joined to: a query, a fragment or a closing slash would end up inside the joined path.
+function isBaseUrl(value) {
+  if (!isWebUrl(value)) {
+    return false;
+  }
+
+  const url = new URL(value);
+
+  return url.search === '' && url.hash === '' && !value.endsWith(ROOT_PATH);
+}
+
+export function isTwilioServiceSid(value) {
+  return isString(value) && TWILIO_SERVICE_SID_REGEXP.test(value);
+}
+
+// A number of the account in E.164 exactly, a sender name, or a Messaging Service that picks the sender itself.
+function isTwilioSender(value) {
+  return normalizePhone(value, { isInternational: true }) === value
+    || SMS_ALPHA_SENDER_REGEXP.test(value)
+    || isTwilioServiceSid(value);
+}
+
 // A relative path is read from the working directory, as .env is, and so the database driver reads the file too.
 function isReadableFile(value) {
   try {
@@ -82,13 +109,21 @@ const FORMATS = Object.freeze({
   // A channel with an address fetch() refuses would only show itself as an alert that never came.
   url: isWebUrl,
   'telegram-bot-token': /^[0-9]+:[A-Za-z0-9_-]+$/,
+  // The username of a bot without its "@": Telegram gives a bot 5 to 32 characters, ending with "bot".
+  'telegram-bot-username': /^[A-Za-z][A-Za-z0-9_]{1,28}[Bb][Oo][Tt]$/,
   // The id of a group, negative, or the @name of a public channel.
   'telegram-chat-id': /^(?:-?[0-9]+|@[A-Za-z][A-Za-z0-9_]{4,31})$/,
+  'twilio-account-sid': /^AC[0-9a-f]{32}$/,
+  'twilio-auth-token': /^[0-9a-f]{32}$/,
+  'twilio-sender': isTwilioSender,
+  'sms-alpha-sender': SMS_ALPHA_SENDER_REGEXP,
+  'base-url': isBaseUrl,
   file: isReadableFile,
 });
 
 const FORMAT_MESSAGES = Object.freeze({
   file: 'must be the path of a file this process can read',
+  'base-url': 'must be an http or https URL without credentials, a query, a fragment or a closing slash',
 });
 
 const TEXT = { type: 'string' };
@@ -156,6 +191,17 @@ export const ENV_SCHEMA = Object.freeze({
     APP_SMTP_PASSWORD: TEXT,
     APP_SMTP_FROM: { type: 'string', format: 'email' },
 
+    APP_SMS_TWILIO_ACCOUNT_SID: { type: 'string', format: 'twilio-account-sid' },
+    APP_SMS_TWILIO_AUTH_TOKEN: { type: 'string', format: 'twilio-auth-token' },
+    APP_SMS_TWILIO_FROM: { type: 'string', format: 'twilio-sender' },
+    APP_SMS_KYIVSTAR_CLIENT_ID: TEXT,
+    APP_SMS_KYIVSTAR_CLIENT_SECRET: TEXT,
+    APP_SMS_KYIVSTAR_FROM: { type: 'string', format: 'sms-alpha-sender' },
+    APP_SMS_KYIVSTAR_API_URL: { type: 'string', format: 'base-url' },
+
+    APP_TELEGRAM_BOT_TOKEN: { type: 'string', format: 'telegram-bot-token' },
+    APP_TELEGRAM_BOT_USERNAME: { type: 'string', format: 'telegram-bot-username' },
+
     APP_ALERT_TELEGRAM_BOT_TOKEN: { type: 'string', format: 'telegram-bot-token' },
     APP_ALERT_TELEGRAM_CHAT_ID: { type: 'string', format: 'telegram-chat-id' },
     APP_ALERT_WEBHOOK_URL: WEB_URL,
@@ -176,6 +222,15 @@ export const ENV_SCHEMA = Object.freeze({
     APP_SMTP_FROM: ['APP_SMTP_HOST'],
     APP_SMTP_USER: ['APP_SMTP_HOST', 'APP_SMTP_PASSWORD'],
     APP_SMTP_PASSWORD: ['APP_SMTP_USER'],
+    APP_SMS_TWILIO_ACCOUNT_SID: ['APP_SMS_TWILIO_AUTH_TOKEN', 'APP_SMS_TWILIO_FROM'],
+    APP_SMS_TWILIO_AUTH_TOKEN: ['APP_SMS_TWILIO_ACCOUNT_SID'],
+    APP_SMS_TWILIO_FROM: ['APP_SMS_TWILIO_ACCOUNT_SID'],
+    APP_SMS_KYIVSTAR_CLIENT_ID: ['APP_SMS_KYIVSTAR_CLIENT_SECRET', 'APP_SMS_KYIVSTAR_FROM'],
+    APP_SMS_KYIVSTAR_CLIENT_SECRET: ['APP_SMS_KYIVSTAR_CLIENT_ID'],
+    APP_SMS_KYIVSTAR_FROM: ['APP_SMS_KYIVSTAR_CLIENT_ID'],
+    APP_SMS_KYIVSTAR_API_URL: ['APP_SMS_KYIVSTAR_CLIENT_ID'],
+    APP_TELEGRAM_BOT_TOKEN: ['APP_TELEGRAM_BOT_USERNAME'],
+    APP_TELEGRAM_BOT_USERNAME: ['APP_TELEGRAM_BOT_TOKEN'],
     APP_ALERT_TELEGRAM_BOT_TOKEN: ['APP_ALERT_TELEGRAM_CHAT_ID'],
     APP_ALERT_TELEGRAM_CHAT_ID: ['APP_ALERT_TELEGRAM_BOT_TOKEN'],
   },

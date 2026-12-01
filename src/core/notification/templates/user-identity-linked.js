@@ -1,6 +1,8 @@
 import { getContext } from '#core/context/index.js';
-import { composeEmail, EMAIL_BLOCK, toSiteUrl } from '#core/notification/email.js';
+import { composeEmail, EMAIL_BLOCK } from '#core/notification/email.js';
+import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
+import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
 import { isString } from '#utils/type.js';
 import { toIpAddress } from '#utils/validate.js';
@@ -86,5 +88,15 @@ export default Object.freeze({
       { type: EMAIL_BLOCK.PARAGRAPH, text: texts.advice },
       { type: EMAIL_BLOCK.BUTTON, label: texts.notMe, url: toSiteUrl(notification.links.sessions) },
     ], { locale });
+  },
+
+  telegram(payload, locale) {
+    const { app, notification } = getContext().config;
+    const texts = readTexts(locale);
+    const providerName = readProviderName(payload?.providerName);
+
+    return composeTelegram(texts.summaryTitle, [texts.linked(app.nameFormatted, providerName), texts.advice], {
+      url: notification.links.sessions,
+    });
   },
 });

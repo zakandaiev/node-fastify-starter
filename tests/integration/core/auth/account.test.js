@@ -49,6 +49,7 @@ import {
   TEST_REQUEST,
   verifiedProfileOf,
 } from '#root/tests/helper/session.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { unique } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import { nowUtc } from '#utils/date.js';
@@ -71,10 +72,11 @@ const TELEGRAM = 'telegram';
 const PROVIDER_NAMES = Object.freeze({ [GOOGLE]: 'Google', [TELEGRAM]: 'Telegram' });
 
 const { WEB, EMAIL } = NOTIFICATION_CHANNEL;
+const CHAT = NOTIFICATION_CHANNEL.TELEGRAM;
 const BOTH = Object.freeze([WEB, EMAIL]);
 const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
 const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
-const NOTIFICATION_STATUSES = Object.freeze({ [WEB]: OUTBOX_STATUS.SENT, [EMAIL]: OUTBOX_STATUS.PENDING });
+const NOTIFICATION_STATUSES = Object.freeze({ [WEB]: OUTBOX_STATUS.SENT, [EMAIL]: OUTBOX_STATUS.PENDING, [CHAT]: OUTBOX_STATUS.PENDING });
 
 // The flows only write the rows of their notifications: nothing listens on this port, and nothing has to.
 const SMTP_ENV = Object.freeze({
@@ -82,6 +84,13 @@ const SMTP_ENV = Object.freeze({
   APP_SMTP_PORT: '2525',
   APP_SMTP_FROM: 'noreply@app.test',
 });
+
+const LINK_CHAT_SQL = `
+  UPDATE users
+  SET telegram_chat_id = :chatId, telegram_linked_at = CURRENT_TIMESTAMP(3), telegram_undeliverable_at = :markedAt,
+    is_telegram_muted = :isMuted
+  WHERE id = :id
+`;
 
 // An address of its own for each test: the rows of the file stay for the tests after it.
 const ADMIN = Object.freeze({
@@ -1338,6 +1347,56 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual(countAdded(counted, await countRows()), NOTHING_ADDED);
       assert.deepEqual(await testDb.readRows(USERS_OF_EMAIL_SQL, { email }), []);
       assert.deepEqual(await takeWakes(), []);
+    });
+  });
+
+  describe('the notifications of an account with a bot of Telegram', () => {
+    let botApp = null;
+
+    async function insertChatUser({ chatId, markedAt = null, isMuted = false }) {
+      const userId = await insertUser(testDb);
+
+      await testDb.readRows(LINK_CHAT_SQL, {
+        id: userId,
+        chatId,
+        markedAt,
+        isMuted,
+      });
+
+      return userId;
+    }
+
+    async function readLinkedRows(profiles, channels) {
+      return mapSeries(profiles, async (profile) => linkedRowsOf(await readLinkedIdentity(GOOGLE, profile.subject), GOOGLE, channels));
+    }
+
+    before(async () => {
+      botApp = await testDb.buildApp({ env: { ...ADMIN_ENV, ...TELEGRAM_BOT_ENV }, db: SMALL_POOL });
+      await connectAppRedis(botApp);
+    });
+
+    after(() => botApp?.close());
+
+    test('writes the notice of a link to the inbox and, pending, to the chat the user has linked, a muted one too: no switch silences a security notice', async () => {
+      const userIds = await mapSeries([{ chatId: 7100000001 }, { chatId: 7100000002, isMuted: true }], (chat) => insertChatUser(chat));
+      const profiles = userIds.map(() => profileOf());
+
+      await mapSeries(userIds, (userId, index) => link(userId, GOOGLE, profiles[index], botApp));
+
+      assert.deepEqual(await mapSeries(userIds, (userId) => readNotifications(userId)), await readLinkedRows(profiles, [WEB, CHAT]));
+    });
+
+    test('writes the notice of a link to the inbox alone for a chat the bot is blocked in, for a user without a chat, and for a linked chat while the bot is off', async () => {
+      const cases = [
+        [await insertChatUser({ chatId: 7100000003, markedAt: nowUtc() }), botApp],
+        [await insertUser(testDb), botApp],
+        [await insertChatUser({ chatId: 7100000004 }), fastify],
+      ];
+      const profiles = cases.map(() => profileOf());
+
+      await mapSeries(cases, ([userId, app], index) => link(userId, GOOGLE, profiles[index], app));
+
+      assert.deepEqual(await mapSeries(cases, ([userId]) => readNotifications(userId)), await readLinkedRows(profiles, [WEB]));
     });
   });
 });

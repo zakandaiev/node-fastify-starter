@@ -325,6 +325,20 @@ export function differenceInSeconds(left, right) {
     : Math.floor(difference / MS_IN_SECOND);
 }
 
+// The seconds left until a moment, rounded down and held within [min, max], as an API takes the life of what it is sent:
+// null for no moment.
+export function readSecondsLeft(value, { min, max } = {}, now = nowUtc()) {
+  if (!isNonNegativeInteger(min) || !isNonNegativeInteger(max) || min > max) {
+    throw new RangeError('readSecondsLeft(value, { min, max }, now) requires whole seconds min and max, min not above max');
+  }
+
+  const seconds = differenceInSeconds(value, now);
+
+  return seconds === null
+    ? null
+    : Math.min(max, Math.max(min, seconds));
+}
+
 export function differenceInDays(left, right) {
   const difference = differenceInMs(getStartOfDay(left), getStartOfDay(right));
 

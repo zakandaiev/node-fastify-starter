@@ -82,11 +82,14 @@ const EMAIL_DOMAIN_SEPARATOR = '@';
 const MAILBOX_TAG_SEPARATOR = '+';
 const UNICODE_FORM = 'NFC';
 
-const PHONE_RAW_MAX_LENGTH = 32;
+export const PHONE_RAW_MAX_LENGTH = 32;
 const PHONE_MIN_DIGITS = 7;
 const PHONE_MAX_DIGITS = 15;
 const PHONE_SEPARATOR_REGEXP = /[\s+().-]/g;
 const DIGITS_REGEXP = /^\d+$/;
+const INTERNATIONAL_PREFIX = '+';
+const TRUNK_PREFIX = '0';
+export const PHONE_E164_MAX_LENGTH = INTERNATIONAL_PREFIX.length + PHONE_MAX_DIGITS;
 
 export function escapeHtml(value) {
   return toString(value).replace(HTML_ESCAPE_REGEXP, (char) => HTML_ESCAPES[char]);
@@ -399,17 +402,41 @@ export function toMailbox(value) {
     : email;
 }
 
-export function normalizePhone(value) {
+function readPhoneDigits(raw) {
+  const digits = raw.replace(PHONE_SEPARATOR_REGEXP, '');
+
+  return DIGITS_REGEXP.test(digits) && isNumberInRange(digits.length, PHONE_MIN_DIGITS, PHONE_MAX_DIGITS)
+    ? digits
+    : null;
+}
+
+// An international number, E.164, opens with its one "+" and a country code, which never begins with 0: it keeps its
+// "+", the form providers take and the one stored.
+function toInternationalPhone(raw, digits) {
+  const text = raw.trim();
+  const isInternational = text.startsWith(INTERNATIONAL_PREFIX)
+    && text.lastIndexOf(INTERNATIONAL_PREFIX) === 0
+    && !digits.startsWith(TRUNK_PREFIX);
+
+  return isInternational
+    ? `${INTERNATIONAL_PREFIX}${digits}`
+    : null;
+}
+
+export function normalizePhone(value, options = {}) {
+  if (!isObject(options)) {
+    throw new TypeError('normalizePhone(value, options) requires options to be a plain object');
+  }
+
   const raw = toString(value);
 
   if (raw.length > PHONE_RAW_MAX_LENGTH) {
     return null;
   }
 
-  const digits = raw.replace(PHONE_SEPARATOR_REGEXP, '');
-  const isPhone = DIGITS_REGEXP.test(digits) && isNumberInRange(digits.length, PHONE_MIN_DIGITS, PHONE_MAX_DIGITS);
+  const digits = readPhoneDigits(raw);
 
-  return isPhone
+  return digits === null || !options.isInternational
     ? digits
-    : null;
+    : toInternationalPhone(raw, digits);
 }

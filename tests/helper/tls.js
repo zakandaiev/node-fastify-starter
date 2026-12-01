@@ -1,7 +1,11 @@
 import { addToDate, getStartOfDay, nowUtc } from '#utils/date.js';
 import { generateKeyPairSync, sign, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import https from 'node:https';
 import { isIP } from 'node:net';
 import tls from 'node:tls';
+
+const LOOPBACK = '127.0.0.1';
 
 const TAG = Object.freeze({
   INTEGER: 0x02,
@@ -106,4 +110,20 @@ export function trustCertificate(t, cert) {
 
   tls.setDefaultCACertificates([...authorities, cert]);
   t.after(() => tls.setDefaultCACertificates(authorities));
+}
+
+// An https server of a certificate made for it alone, which no client trusts: the handshake fails before a request, and
+// "requests" stays empty unless one gets through.
+export async function createUntrustedServer(t) {
+  const requests = [];
+  const server = https.createServer(createCertificate(LOOPBACK), (request, response) => {
+    requests.push({ method: request.method, path: request.url });
+    response.end();
+  });
+
+  t.after(() => server.close());
+  server.listen(0, LOOPBACK);
+  await once(server, 'listening');
+
+  return { url: `https://${LOOPBACK}:${server.address().port}`, requests };
 }

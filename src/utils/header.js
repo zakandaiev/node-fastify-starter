@@ -1,9 +1,14 @@
-import { decodeUrlComponent } from '#utils/encoding.js';
+import { decodeUrlComponent, encodeFormValue } from '#utils/encoding.js';
 import { escapeRegExp } from '#utils/string.js';
-import { isString } from '#utils/type.js';
+import { isNonEmptyString, isString } from '#utils/type.js';
 
 const BEARER_SCHEME_REGEXP = /^Bearer(?:[ \t]|$)/i;
 const BEARER_REGEXP = /^Bearer[ \t]+(\S+)[ \t]*$/i;
+
+const BASIC_SCHEME = 'Basic';
+const BASIC_SEPARATOR = ':';
+const BASE64 = 'base64';
+const UTF8 = 'utf8';
 
 const ORIGIN_HEADER = 'origin';
 const REFERER_HEADER = 'referer';
@@ -14,6 +19,18 @@ const OPAQUE_ORIGIN = 'null';
 // Whatever follows the scheme: "Bearer" alone or with a text of several parts is a token nobody can use, not none.
 export function hasBearerScheme(authorization) {
   return isString(authorization) && BEARER_SCHEME_REGEXP.test(authorization);
+}
+
+// RFC 6749 §2.3.1: each part is form-encoded first, so a ":" of the id cannot end it. A part of letters, digits and
+// "*-._" is the same either way, as the ids and secrets of most APIs are.
+export function toBasicCredentials(id, secret) {
+  if (!isNonEmptyString(id) || !isNonEmptyString(secret)) {
+    throw new TypeError('toBasicCredentials(id, secret) requires an id and a secret, non-empty strings');
+  }
+
+  const pair = `${encodeFormValue(id)}${BASIC_SEPARATOR}${encodeFormValue(secret)}`;
+
+  return `${BASIC_SCHEME} ${Buffer.from(pair, UTF8).toString(BASE64)}`;
 }
 
 export function readBearerToken(authorization) {

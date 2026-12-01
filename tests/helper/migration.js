@@ -52,6 +52,10 @@ export const REPOSITORY_MIGRATIONS = Object.freeze([
   '0014_users_avatar_key_index',
   '0015_verification_codes',
   '0016_users_email_undeliverable',
+  '0017_users_phone',
+  '0018_notifications_delivery',
+  '0019_users_telegram',
+  '0020_users_notification_settings',
 ]);
 export const REPOSITORY_SEEDS = Object.freeze(['0001_groups']);
 

@@ -1,6 +1,8 @@
 import { getContext } from '#core/context/index.js';
-import { composeEmail, EMAIL_BLOCK, toSiteUrl } from '#core/notification/email.js';
+import { composeEmail, EMAIL_BLOCK } from '#core/notification/email.js';
+import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
+import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
 import { maskEmail } from '#utils/string.js';
 import { toIpAddress, toValidEmail } from '#utils/validate.js';
@@ -47,7 +49,7 @@ function readEmail(payload) {
 }
 
 // The email goes to the address the change left, as to.email: its holder may be the one who lost the account. The new
-// address is masked there, as that holder may be somebody else by now.
+// address is masked there, as that holder may be somebody else by now, and named whole in the inbox and the chat.
 export default Object.freeze({
   isAddressable: true,
 
@@ -89,5 +91,14 @@ export default Object.freeze({
       { type: EMAIL_BLOCK.PARAGRAPH, text: texts.advice },
       { type: EMAIL_BLOCK.BUTTON, label: texts.notMe, url: toSiteUrl(notification.links.sessions) },
     ], { locale });
+  },
+
+  telegram(payload, locale) {
+    const { app, notification } = getContext().config;
+    const texts = readTexts(locale);
+
+    return composeTelegram(texts.summaryTitle, [texts.changed(app.nameFormatted, readEmail(payload)), texts.advice], {
+      url: notification.links.sessions,
+    });
   },
 });

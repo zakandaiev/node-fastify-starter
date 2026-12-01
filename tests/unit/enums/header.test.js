@@ -28,6 +28,14 @@ describe('HEADER', () => {
       X_ROBOTS_TAG: 'x-robots-tag',
     });
   });
+
+  test('names the header of the signature Twilio puts on a request to a webhook', () => {
+    assert.equal(HEADER.X_TWILIO_SIGNATURE, 'x-twilio-signature');
+  });
+
+  test('names the header of the secret Telegram puts on an update it sends to the webhook of the bot', () => {
+    assert.equal(HEADER.X_TELEGRAM_BOT_API_SECRET_TOKEN, 'x-telegram-bot-api-secret-token');
+  });
 });
 
 describe('CONNECTION_CLOSE', () => {

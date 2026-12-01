@@ -1,5 +1,6 @@
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TASK_TYPE } from '#enums/task-type.js';
@@ -7,6 +8,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const PRIMARY_LANGUAGE_REGEXP = /^[a-z]{2,3}$/;
+
+const PROVIDER_COLUMN_LENGTH = 32;
 
 function toTypeName(type) {
   return type.replaceAll('.', '_').toUpperCase();
@@ -20,6 +23,10 @@ describe('NOTIFICATION_TYPE', () => {
       USER_VERIFY_EMAIL: 'user.verify_email',
       USER_EMAIL_CHANGED: 'user.email_changed',
       USER_EMAIL_UNDELIVERABLE: 'user.email_undeliverable',
+      USER_VERIFY_PHONE: 'user.verify_phone',
+      USER_TELEGRAM_LINKED: 'user.telegram_linked',
+      USER_TELEGRAM_UNLINKED: 'user.telegram_unlinked',
+      USER_TELEGRAM_UNDELIVERABLE: 'user.telegram_undeliverable',
     });
     assert.ok(Object.isFrozen(NOTIFICATION_TYPE));
     Object.entries(NOTIFICATION_TYPE).forEach(([name, type]) => assert.equal(name, toTypeName(type)));
@@ -27,10 +34,30 @@ describe('NOTIFICATION_TYPE', () => {
 });
 
 describe('NOTIFICATION_CHANNEL', () => {
-  test('names the channels a notification goes by, the inbox of the site and email, each name being its value in upper case', () => {
-    assert.deepEqual(NOTIFICATION_CHANNEL, { WEB: 'web', EMAIL: 'email' });
+  test('names the channels a notification goes by, the inbox of the site, email, SMS and Telegram, each name being its value in upper case', () => {
+    assert.deepEqual(NOTIFICATION_CHANNEL, {
+      WEB: 'web',
+      EMAIL: 'email',
+      SMS: 'sms',
+      TELEGRAM: 'telegram',
+    });
     assert.ok(Object.isFrozen(NOTIFICATION_CHANNEL));
     Object.entries(NOTIFICATION_CHANNEL).forEach(([name, channel]) => assert.equal(name, channel.toUpperCase()));
+  });
+});
+
+describe('NOTIFICATION_PROVIDER', () => {
+  test('names the services a channel sends its messages through, Twilio and Kyivstar for SMS and the Bot API of Telegram, each name being its value in upper case', () => {
+    assert.deepEqual(NOTIFICATION_PROVIDER, { TWILIO: 'twilio', KYIVSTAR: 'kyivstar', TELEGRAM: 'telegram' });
+    assert.ok(Object.isFrozen(NOTIFICATION_PROVIDER));
+    Object.entries(NOTIFICATION_PROVIDER).forEach(([name, provider]) => assert.equal(name, provider.toUpperCase()));
+  });
+
+  test('gives every provider a value that the address of its webhook takes as it is and notifications.provider holds: the column has no check, the enum is the set', () => {
+    Object.values(NOTIFICATION_PROVIDER).forEach((provider) => {
+      assert.equal(encodeURIComponent(provider), provider);
+      assert.ok(provider.length <= PROVIDER_COLUMN_LENGTH, provider);
+    });
   });
 });
 

@@ -27,6 +27,8 @@ export const HEADER = Object.freeze({
   X_FORWARDED_FOR: 'x-forwarded-for',
   X_REAL_IP: 'x-real-ip',
   X_ROBOTS_TAG: 'x-robots-tag',
+  X_TELEGRAM_BOT_API_SECRET_TOKEN: 'x-telegram-bot-api-secret-token',
+  X_TWILIO_SIGNATURE: 'x-twilio-signature',
 });
 
 export const CONNECTION_CLOSE = 'close';

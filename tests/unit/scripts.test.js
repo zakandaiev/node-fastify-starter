@@ -1,16 +1,28 @@
 import { parseEnv } from '#config/env.js';
 import { resolvePath } from '#config/path.js';
+import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { JOB } from '#enums/job.js';
 import { runAlertTest } from '#root/scripts/alert-test.js';
 import { renderApiIndex } from '#root/scripts/api-index.js';
 import { runJob } from '#root/scripts/job.js';
 import { runMigrate } from '#root/scripts/migrate.js';
+import { runTelegramWebhook } from '#root/scripts/telegram-webhook.js';
 import { accept, createAlertReceiver, readBlock } from '#root/tests/helper/alert.js';
 import { createTestConfig, TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { createMigrationDir, describeTarget } from '#root/tests/helper/migration.js';
-import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import { createWorkDir, getFreePort, runNode } from '#root/tests/helper/process.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
+import {
+  BOT_API_METHOD,
+  BOT_API_REFUSALS,
+  createBotApiReceiver,
+  readTelegramSection,
+  refuseBotApiCall,
+  TELEGRAM_BOT_ENV,
+  toBotApiPath,
+} from '#root/tests/helper/telegram.js';
+import { mapSeries } from '#utils/async.js';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -35,6 +47,13 @@ const ALERT_TEST_MESSAGE = 'A manual test (npm run alert:test): this process rea
 const ALERT_TEST_START_LINE = '⏳ Alert test sends to: webhook (APP_MODE=prod)';
 
 const JOB_NAMES = Object.values(JOB).join(', ');
+
+const TELEGRAM_WEBHOOK = 'scripts/telegram-webhook.js';
+const BOT_WEBHOOK_URL = `https://${TEST_ENV.APP_HOST}/api/v1/webhooks/telegram`;
+const BOT_UPDATE_KINDS = Object.freeze(['message', 'my_chat_member']);
+const NO_BOT_LINE = '❌ Telegram webhook failed: the bot has no settings, set APP_TELEGRAM_BOT_TOKEN and APP_TELEGRAM_BOT_USERNAME';
+const PLAIN_ADDRESS_LINE = '❌ Telegram webhook failed: Telegram posts updates to an address of https alone, set APP_PROTOCOL=https';
+const BAD_WEBHOOK_DESCRIPTION = 'Bad Request: bad webhook: Failed to resolve host: Name or service not known';
 
 describe('keygen', () => {
   test('prints a new secret that env accepts', async () => {
@@ -375,5 +394,85 @@ describe('alert-test', () => {
       '❌ Alert test: slack not delivered (failed)',
     ]);
     assert.deepEqual(receiver.requests.map((request) => request.path).toSorted(), [receiver.paths.slack, receiver.paths.webhook].toSorted());
+  });
+});
+
+// The Bot API of the tests is a receiver: no run here reaches Telegram.
+describe('telegram-webhook', () => {
+  async function setWebhook(readConfig) {
+    const lines = [];
+    const code = await runTelegramWebhook({ readConfig, print: (line) => lines.push(line) });
+
+    return { code, lines };
+  }
+
+  function readBotConfig(telegram, env = {}) {
+    return () => createTestConfig({ env: { ...TELEGRAM_BOT_ENV, ...env }, notification: { telegram } });
+  }
+
+  test('gives Telegram the address of the route of the bot, the secret its token derives and the two kinds of update the route reads, prints what Telegram answered and resolves 0: no line holds the token or the secret', async (t) => {
+    const receiver = await createBotApiReceiver(t);
+    const result = await setWebhook(readBotConfig(readTelegramSection(receiver)));
+    const secret = deriveWebhookSecret(TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN);
+
+    assert.deepEqual(result, {
+      code: 0,
+      lines: [`✅ Telegram webhook set: ${BOT_WEBHOOK_URL}, Telegram answered {"ok":true,"result":true,"description":"Webhook was set"}`],
+    });
+    assert.deepEqual(receiver.requests.map((request) => [request.method, request.path, request.body]), [[
+      'POST',
+      toBotApiPath(BOT_API_METHOD.SET_WEBHOOK),
+      { url: BOT_WEBHOOK_URL, secret_token: secret, allowed_updates: BOT_UPDATE_KINDS },
+    ]]);
+    assert.deepEqual([TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN, secret].filter((text) => result.lines.join('\n').includes(text)), []);
+  });
+
+  test('resolves 1 with the status and the answer of Telegram when it refuses the webhook, whatever the refusal: no line holds the token', async (t) => {
+    const refusals = [BOT_API_REFUSALS.UNAUTHORIZED, refuseBotApiCall(400, BAD_WEBHOOK_DESCRIPTION)];
+    const results = await mapSeries(refusals, async (refusal) => {
+      const receiver = await createBotApiReceiver(t, () => refusal);
+
+      return setWebhook(readBotConfig(readTelegramSection(receiver)));
+    });
+
+    assert.deepEqual(results, [
+      { code: 1, lines: ['❌ Telegram webhook not set: Telegram answered 401 {"ok":false,"error_code":401,"description":"Unauthorized"}'] },
+      { code: 1, lines: [`❌ Telegram webhook not set: Telegram answered 400 {"ok":false,"error_code":400,"description":"${BAD_WEBHOOK_DESCRIPTION}"}`] },
+    ]);
+    assert.equal(JSON.stringify(results).includes(TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN), false);
+  });
+
+  test('refuses in one line and with the code 1, before Telegram is asked, without the settings of the bot and with an address of the app over http, which Telegram never posts to', async (t) => {
+    const receiver = await createBotApiReceiver(t);
+    const results = await mapSeries([
+      () => createTestConfig(),
+      readBotConfig(readTelegramSection(receiver), { APP_PROTOCOL: 'http' }),
+    ], (readConfig) => setWebhook(readConfig));
+
+    assert.deepEqual(results, [{ code: 1, lines: [NO_BOT_LINE] }, { code: 1, lines: [PLAIN_ADDRESS_LINE] }]);
+    assert.deepEqual(receiver.requests, []);
+  });
+
+  test('fails with one line and the code 1 when the config cannot be read, and when nothing takes the connection to the Bot API', async () => {
+    const { telegram } = createTestConfig({ env: TELEGRAM_BOT_ENV }).notification;
+    const settings = { ...telegram.providers.telegram, apiUrl: `http://127.0.0.1:${await getFreePort()}` };
+    const results = await mapSeries([
+      () => {
+        throw new Error('Invalid environment variables');
+      },
+      readBotConfig({ ...telegram, providers: { telegram: settings } }),
+    ], (readConfig) => setWebhook(readConfig));
+
+    assert.deepEqual(results, [
+      { code: 1, lines: ['❌ Telegram webhook failed: Invalid environment variables'] },
+      { code: 1, lines: ['❌ Telegram webhook failed: The upstream could not be reached'] },
+    ]);
+  });
+
+  test('as a process: reads the .env of its directory and exits with 1 and the line of the refusal when it names no bot', async (t) => {
+    const cwd = await createWorkDir(t, TEST_ENV);
+    const { code, stdout, stderr } = await runNode(TELEGRAM_WEBHOOK, { cwd });
+
+    assert.deepEqual([code, stdout.split('\n').filter(Boolean), stderr], [1, [NO_BOT_LINE], '']);
   });
 });

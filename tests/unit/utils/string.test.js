@@ -1,4 +1,6 @@
 import {
+  PHONE_E164_MAX_LENGTH,
+  PHONE_RAW_MAX_LENGTH,
   convertStringToBytes,
   cutAddressTail,
   cutAddressTails,
@@ -21,6 +23,11 @@ import { inspect } from 'node:util';
 const HOSTILE_REPEATS = 100000;
 const TIME_LIMIT_MS = 1000;
 const MICROSECONDS_IN_MS = 1000;
+
+const INTERNATIONAL = Object.freeze({ isInternational: true });
+const E164_PHONE = '+380671234567';
+const PHONE_COLUMN_LENGTH = 16;
+const OPTIONS_MESSAGE = 'normalizePhone(value, options) requires options to be a plain object';
 
 const GRIN = '\u{1F600}';
 const FAMILY = '\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}';
@@ -1084,5 +1091,88 @@ describe('normalizePhone', () => {
     assert.equal(normalizePhone(phone.padEnd(32)), '380671234567');
     assert.equal(normalizePhone(phone.padEnd(33)), null);
     assert.equal(normalizePhone(`${'-'.repeat(HOSTILE_REPEATS)}1234567`), null);
+  });
+
+  test('with isInternational gives the number in E.164, "+" and its digits: the form a provider takes and the one stored', () => {
+    assert.equal(normalizePhone(E164_PHONE, INTERNATIONAL), E164_PHONE);
+    assert.equal(normalizePhone('+1 (415) 555-2671', INTERNATIONAL), '+14155552671');
+    assert.equal(normalizePhone('+44 20 7946 0958', INTERNATIONAL), '+442079460958');
+  });
+
+  test('with isInternational takes the spaces, dots, hyphens and brackets people type, and whitespace around the "+"', () => {
+    [
+      '+380 67 123 45 67',
+      '+380 (67) 123-45-67',
+      '+38 (067) 123 45 67',
+      '+380.67.123.45.67',
+      '+ 380 67 123 45 67',
+      '  +380671234567\n',
+      '\u{A0}+380\u{A0}67\u{202F}123\t45 67\u{A0}',
+    ].forEach((phone) => {
+      assert.equal(normalizePhone(phone, INTERNATIONAL), E164_PHONE, `normalizePhone(${JSON.stringify(phone)})`);
+    });
+  });
+
+  test('with isInternational refuses a number whose text does not open with "+": a national one, one with the 00 prefix, bare digits and one with "+" inside a bracket', () => {
+    ['067 123 45 67', '0671234567', '00380671234567', '380671234567', '(+44) 20 7946 0958', 380671234567].forEach((phone) => {
+      assert.equal(normalizePhone(phone, INTERNATIONAL), null, `normalizePhone(${JSON.stringify(phone)})`);
+    });
+  });
+
+  test('with isInternational refuses digits that open with 0 after the "+": no country code does', () => {
+    ['+0671234567', '+00380671234567', '+ 0 67 123 45 67', '+(0) 67 123 45 67'].forEach((phone) => {
+      assert.equal(normalizePhone(phone, INTERNATIONAL), null, `normalizePhone(${JSON.stringify(phone)})`);
+    });
+  });
+
+  test('with isInternational accepts 7 to 15 digits after the "+", and refuses what the plain form refuses', () => {
+    assert.equal(normalizePhone('+123456', INTERNATIONAL), null);
+    assert.equal(normalizePhone('+1234567', INTERNATIONAL), '+1234567');
+    assert.equal(normalizePhone('+123456789012345', INTERNATIONAL), '+123456789012345');
+    assert.equal(normalizePhone('+1234567890123456', INTERNATIONAL), null);
+    ['+380 67 123 45 67 ext 5', '+380671234567n', '+380\u{2013}67\u{2013}1234567', '', '   ', '+', '+ (  ) - .', null, undefined].forEach((phone) => {
+      assert.equal(normalizePhone(phone, INTERNATIONAL), null, `normalizePhone(${JSON.stringify(phone)})`);
+    });
+  });
+
+  test('with isInternational gives a stored number back as it is: E.164 normalizes to itself', () => {
+    const stored = normalizePhone(' +380 (67) 123-45-67 ', INTERNATIONAL);
+
+    assert.equal(normalizePhone(stored, INTERNATIONAL), stored);
+  });
+
+  test('without isInternational, or with it false, gives the digits alone as before, a national number among them', () => {
+    [undefined, {}, { isInternational: false }].forEach((options) => {
+      assert.equal(normalizePhone('+380 67 123 45 67', options), '380671234567', inspect(options));
+      assert.equal(normalizePhone('067 123 45 67', options), '0671234567', inspect(options));
+    });
+  });
+
+  test('requires the options to be a plain object', () => {
+    [null, true, 1, 'international', [], [INTERNATIONAL], new Map([['isInternational', true]])].forEach((options) => {
+      assert.throws(() => normalizePhone(E164_PHONE, options), { name: 'TypeError', message: OPTIONS_MESSAGE }, inspect(options));
+    });
+  });
+});
+
+describe('PHONE_RAW_MAX_LENGTH', () => {
+  test('is the length of the longest text normalizePhone() reads, its separators counted, with isInternational too: one character more is refused unread', () => {
+    const padded = ` ${E164_PHONE}`.padEnd(PHONE_RAW_MAX_LENGTH);
+
+    assert.equal(normalizePhone(padded, INTERNATIONAL), E164_PHONE);
+    assert.equal(normalizePhone(padded), E164_PHONE.slice(1));
+    assert.equal(normalizePhone(`${padded} `, INTERNATIONAL), null);
+    assert.equal(normalizePhone(`${padded} `), null);
+  });
+});
+
+describe('PHONE_E164_MAX_LENGTH', () => {
+  test('is the length of the longest number normalizePhone() gives with isInternational, "+" and 15 digits, which users.phone holds', () => {
+    const longest = normalizePhone('+1 234 567 890 123 45', INTERNATIONAL);
+
+    assert.equal(longest, '+123456789012345');
+    assert.equal(longest.length, PHONE_E164_MAX_LENGTH);
+    assert.equal(normalizePhone(`${longest}6`, INTERNATIONAL), null);
+    assert.ok(PHONE_E164_MAX_LENGTH <= PHONE_COLUMN_LENGTH);
   });
 });

@@ -6,17 +6,33 @@ import {
   EMAIL_FAILURE_REASON,
   emailChannel,
 } from '#core/notification/channels/email.js';
-import { CHANNEL_FAILURE } from '#core/notification/channels/failure.js';
+import { CHANNEL_FAILURE, TLS_FAILURE_CODES } from '#core/notification/channels/failure.js';
 import {
   findNotificationChannel,
+  isSendableRecipient,
   listEnabledChannels,
   listSendingChannels,
   NOTIFICATION_CHANNELS,
 } from '#core/notification/channels/index.js';
+import { smsChannel } from '#core/notification/channels/sms.js';
+import { telegramChannel } from '#core/notification/channels/telegram.js';
 import { webChannel } from '#core/notification/channels/web.js';
+import { classifyChainError } from '#core/notification/providers/index.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import {
+  createSmsReceiver,
+  KYIVSTAR_TEST_ENV,
+  readSmsSection,
+  SMS_PATH,
+  SMS_TEST_ENV,
+  TWILIO_TEST_ENV,
+} from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
+import { uuidv7 } from '#utils/id.js';
 import { compact } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -44,8 +60,16 @@ const SMTP_ENV = Object.freeze({
   APP_SMTP_FROM: FROM,
 });
 
+const PHONE = '+380671234567';
+const OTHER_PHONE = '+380501234567';
+const FOREIGN_PHONE = '+447700900123';
+const PHONE_ADDRESS_KEY = 'phone';
+const TELEGRAM_ADDRESS_KEY = 'telegramChatId';
+
 const CONFIG = createTestConfig();
 const SMTP_CONFIG = createTestConfig({ env: SMTP_ENV });
+const SMS_CONFIG = createTestConfig({ env: SMS_TEST_ENV });
+const SMTP_SMS_CONFIG = createTestConfig({ env: { ...SMTP_ENV, ...SMS_TEST_ENV } });
 
 const PERMANENT = Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: EMAIL_FAILURE_REASON.INVALID_RECIPIENT });
 const TEMPORARY = Object.freeze({ kind: CHANNEL_FAILURE.TEMPORARY, reason: null });
@@ -54,6 +78,14 @@ const RESPONSE_CODE_REGEXP = /^\d+/;
 
 function refusedBy(reason) {
   return { kind: CHANNEL_FAILURE.REFUSED, reason };
+}
+
+function runIn(config, fn) {
+  return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
+}
+
+function readPhoneRecipient(config, user, address) {
+  return runIn(config, () => smsChannel.readRecipient(user, address));
 }
 
 function readSmtpOptions(env, sections = {}) {
@@ -110,38 +142,102 @@ describe('NOTIFICATION_CHANNELS', () => {
       });
   });
 
-  test('names the key of notify({ to }) for an address of its own on email alone, and gives a channel with one the marks of a contact refused for good', () => {
+  test('names the key of notify({ to }) for an address of its own on email, sms and telegram, never on the immediate web', () => {
     assert.deepEqual(Object.values(NOTIFICATION_CHANNELS).map((channel) => [channel.name, channel.contact]), [
       [NOTIFICATION_CHANNEL.WEB, undefined],
       [NOTIFICATION_CHANNEL.EMAIL, EMAIL_ADDRESS_KEY],
+      [NOTIFICATION_CHANNEL.SMS, PHONE_ADDRESS_KEY],
+      [NOTIFICATION_CHANNEL.TELEGRAM, TELEGRAM_ADDRESS_KEY],
     ]);
     Object.values(NOTIFICATION_CHANNELS)
       .filter((channel) => channel.contact !== undefined)
-      .forEach((channel) => {
-        assert.equal(channel.isImmediate, false, channel.name);
-        assert.equal(typeof channel.markRefused, 'function', channel.name);
-        assert.equal(typeof channel.markDelivered, 'function', channel.name);
-      });
+      .forEach((channel) => assert.equal(channel.isImmediate, false, channel.name));
+  });
+
+  test('names the refused address in the notice of a mark on email alone, a channel with an address of its own: a chat of Telegram never leaves the server', () => {
+    const named = Object.values(NOTIFICATION_CHANNELS).filter((channel) => channel.isAddressNamed !== undefined);
+
+    assert.deepEqual(named.map((channel) => [channel.name, channel.isAddressNamed]), [[NOTIFICATION_CHANNEL.EMAIL, true]]);
+    named.forEach((channel) => assert.equal(typeof channel.contact, 'string', channel.name));
+  });
+
+  test('gives the marks of a contact refused for good to email and telegram, each with the type of its notice: no template of the core texts the stored phone, a code goes to the number it confirms', () => {
+    const marked = Object.values(NOTIFICATION_CHANNELS).filter((channel) => channel.markRefused !== undefined);
+
+    assert.deepEqual(marked.map((channel) => [channel.name, channel.undeliverableType]), [
+      [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE],
+      [NOTIFICATION_CHANNEL.TELEGRAM, NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE],
+    ]);
+    marked.forEach((channel) => assert.equal(typeof channel.markRefused, 'function', channel.name));
+  });
+
+  test('clears a mark by a delivery on email alone: a marked address still gets mail, a marked chat gets nothing to deliver', () => {
+    const cleared = Object.values(NOTIFICATION_CHANNELS).filter((channel) => channel.markDelivered !== undefined);
+
+    assert.deepEqual(cleared.map((channel) => channel.name), [NOTIFICATION_CHANNEL.EMAIL]);
+    assert.equal(typeof emailChannel.markDelivered, 'function');
   });
 
   test('findNotificationChannel() finds a channel by its name and nothing by any other key', () => {
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.WEB), webChannel);
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.EMAIL), emailChannel);
-    ['sms', 'constructor', '__proto__', 'toString', '', null, undefined, 42].forEach((name) => {
+    assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.SMS), smsChannel);
+    assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.TELEGRAM), telegramChannel);
+    ['whatsapp', 'twilio', 'Telegram', 'constructor', '__proto__', 'toString', '', null, undefined, 42].forEach((name) => {
       assert.equal(findNotificationChannel(name), null, String(name));
     });
   });
 });
 
 describe('listEnabledChannels() and listSendingChannels()', () => {
-  test('know web only, which nothing sends, without the settings of SMTP', () => {
+  test('know web only, which nothing sends, without the settings of SMTP, of any SMS provider and of the bot', () => {
     assert.deepEqual(listEnabledChannels(CONFIG), [NOTIFICATION_CHANNEL.WEB]);
     assert.deepEqual(listSendingChannels(CONFIG), []);
+  });
+
+  test('add telegram, which a worker sends, with the settings of the bot', () => {
+    const botConfig = createTestConfig({ env: TELEGRAM_BOT_ENV });
+    const allConfig = createTestConfig({ env: { ...SMTP_ENV, ...SMS_TEST_ENV, ...TELEGRAM_BOT_ENV } });
+
+    assert.deepEqual(listEnabledChannels(botConfig), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.TELEGRAM]);
+    assert.deepEqual(listSendingChannels(botConfig), [NOTIFICATION_CHANNEL.TELEGRAM]);
+    assert.deepEqual(listEnabledChannels(allConfig), Object.values(NOTIFICATION_CHANNEL));
+    assert.deepEqual(listSendingChannels(allConfig), [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS, NOTIFICATION_CHANNEL.TELEGRAM]);
   });
 
   test('add email, which a worker sends, with them', () => {
     assert.deepEqual(listEnabledChannels(SMTP_CONFIG), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL]);
     assert.deepEqual(listSendingChannels(SMTP_CONFIG), [NOTIFICATION_CHANNEL.EMAIL]);
+  });
+
+  test('add sms, which a worker sends, with the settings of any SMS provider', () => {
+    [TWILIO_TEST_ENV, KYIVSTAR_TEST_ENV, SMS_TEST_ENV].forEach((env) => {
+      const config = createTestConfig({ env });
+
+      assert.deepEqual(listEnabledChannels(config), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.SMS], Object.keys(env).join());
+      assert.deepEqual(listSendingChannels(config), [NOTIFICATION_CHANNEL.SMS], Object.keys(env).join());
+    });
+    assert.deepEqual(listEnabledChannels(SMTP_SMS_CONFIG), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS]);
+    assert.deepEqual(listSendingChannels(SMTP_SMS_CONFIG), [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS]);
+  });
+});
+
+describe('isSendableRecipient()', () => {
+  test('takes every recipient a channel without isSendable() reads, whatever its config: web and email', () => {
+    const user = { id: USER_ID, email: RECIPIENT, emailVerifiedAt: VERIFIED_AT };
+
+    assert.deepEqual([webChannel.isSendable, emailChannel.isSendable], [undefined, undefined]);
+    [CONFIG, SMTP_CONFIG, SMS_CONFIG].forEach((config, index) => {
+      assert.equal(isSendableRecipient(webChannel, user, config), true, String(index));
+      assert.equal(isSendableRecipient(emailChannel, RECIPIENT, config), true, String(index));
+    });
+  });
+
+  test('asks isSendable() of the sms channel: a number of a country config.notification.sms.callingCodes names that a provider which is on reaches', () => {
+    assert.equal(isSendableRecipient(smsChannel, PHONE, SMS_CONFIG), true);
+    assert.equal(isSendableRecipient(smsChannel, FOREIGN_PHONE, SMS_CONFIG), false);
+    assert.equal(isSendableRecipient(smsChannel, PHONE, CONFIG), false);
+    assert.equal(isSendableRecipient(smsChannel, PHONE, SMTP_CONFIG), false);
   });
 });
 
@@ -255,6 +351,124 @@ describe('emailChannel', () => {
 
   test('classifies with classifyEmailError()', () => {
     assert.equal(emailChannel.classify, classifyEmailError);
+  });
+});
+
+describe('smsChannel', () => {
+  const VERIFIED = Object.freeze({ phone: PHONE, phoneVerifiedAt: VERIFIED_AT });
+  const FOREIGN_CODES = Object.freeze(['380', '44']);
+
+  function withCallingCodes(env, callingCodes) {
+    const base = createTestConfig({ env });
+
+    return createTestConfig({ env, notification: { sms: { ...base.notification.sms, callingCodes } } });
+  }
+
+  test('is on with the settings of any SMS provider its failover names, and is not immediate', () => {
+    const unlisted = createTestConfig({ env: SMS_TEST_ENV, notification: { sms: { ...SMS_CONFIG.notification.sms, failover: [] } } });
+
+    assert.equal(smsChannel.isImmediate, false);
+    assert.equal(smsChannel.isEnabled(CONFIG), false);
+    assert.equal(smsChannel.isEnabled(SMTP_CONFIG), false);
+    assert.equal(smsChannel.isEnabled(createTestConfig({ env: TWILIO_TEST_ENV })), true);
+    assert.equal(smsChannel.isEnabled(createTestConfig({ env: KYIVSTAR_TEST_ENV })), true);
+    assert.equal(smsChannel.isEnabled(SMS_CONFIG), true);
+    assert.equal(smsChannel.isEnabled(unlisted), false);
+  });
+
+  test('names "phone" the key of notify({ to }) for a number of its own, and keeps no mark of a number refused for good', () => {
+    assert.equal(smsChannel.contact, PHONE_ADDRESS_KEY);
+    assert.equal(smsChannel.markRefused, undefined);
+    assert.equal(smsChannel.markDelivered, undefined);
+    assert.equal(smsChannel.undeliverableType, undefined);
+  });
+
+  test('has the confirmed number of the user for its recipient, in E.164, the form numbers are stored and providers take', () => {
+    assert.equal(readPhoneRecipient(SMS_CONFIG, VERIFIED), PHONE);
+    assert.equal(readPhoneRecipient(SMS_CONFIG, { ...VERIFIED, phone: '+380 (67) 123-45-67' }), PHONE);
+  });
+
+  test('has no recipient without a confirmed and valid international number', () => {
+    const users = [
+      { phone: PHONE, phoneVerifiedAt: null },
+      { phone: PHONE },
+      { phone: null, phoneVerifiedAt: VERIFIED_AT },
+      { phone: '0671234567', phoneVerifiedAt: VERIFIED_AT },
+      { phone: 'not a number', phoneVerifiedAt: VERIFIED_AT },
+      { email: RECIPIENT, emailVerifiedAt: VERIFIED_AT },
+      null,
+      undefined,
+    ];
+
+    users.forEach((user) => assert.equal(readPhoneRecipient(SMS_CONFIG, user), null, JSON.stringify(user)));
+  });
+
+  test('takes a number of its own, such as one a code confirms, over the confirmed one, normalized to E.164', () => {
+    [VERIFIED, { phone: PHONE, phoneVerifiedAt: null }, { phone: null, phoneVerifiedAt: null }, null].forEach((user) => {
+      assert.equal(readPhoneRecipient(SMS_CONFIG, user, OTHER_PHONE), OTHER_PHONE, JSON.stringify(user));
+      assert.equal(readPhoneRecipient(SMS_CONFIG, user, ' +380 (50) 123-45-67 '), OTHER_PHONE, JSON.stringify(user));
+    });
+  });
+
+  test('has no recipient for a number of its own that is no international number, and never falls back to the confirmed one', () => {
+    ['0501234567', '380501234567', '+0501234567', '+380', 'not a number', '', '   ', 42, {}, [OTHER_PHONE]].forEach((address) => {
+      assert.equal(readPhoneRecipient(SMS_CONFIG, VERIFIED, address), null, JSON.stringify(address));
+    });
+  });
+
+  test('takes null and an address left out for no number of its own: the confirmed number alone', () => {
+    assert.equal(readPhoneRecipient(SMS_CONFIG, VERIFIED, null), PHONE);
+    assert.equal(readPhoneRecipient(SMS_CONFIG, VERIFIED, undefined), PHONE);
+    assert.equal(readPhoneRecipient(SMS_CONFIG, { phone: PHONE, phoneVerifiedAt: null }, null), null);
+  });
+
+  test('reads a number whatever the countries and the providers: whether the app texts it is isSendable()', () => {
+    assert.equal(readPhoneRecipient(SMS_CONFIG, null, FOREIGN_PHONE), FOREIGN_PHONE);
+    assert.equal(readPhoneRecipient(SMS_CONFIG, { phone: FOREIGN_PHONE, phoneVerifiedAt: VERIFIED_AT }), FOREIGN_PHONE);
+    assert.equal(readPhoneRecipient(CONFIG, VERIFIED), PHONE);
+  });
+
+  test('sends to no number outside config.notification.sms.callingCodes, a confirmed number included: a list changed since the number was confirmed holds for it too', () => {
+    assert.deepEqual(SMS_CONFIG.notification.sms.callingCodes, ['380']);
+    assert.equal(smsChannel.isSendable(PHONE, SMS_CONFIG), true);
+    assert.equal(smsChannel.isSendable(FOREIGN_PHONE, SMS_CONFIG), false);
+    assert.equal(smsChannel.isSendable(FOREIGN_PHONE, withCallingCodes(SMS_TEST_ENV, FOREIGN_CODES)), true);
+  });
+
+  test('sends to no number that no provider which is on reaches: the gateway of Ukraine alone takes no number of another country', () => {
+    const kyivstarOnly = withCallingCodes(KYIVSTAR_TEST_ENV, FOREIGN_CODES);
+    const twilioOnly = withCallingCodes(TWILIO_TEST_ENV, FOREIGN_CODES);
+
+    assert.equal(smsChannel.isSendable(FOREIGN_PHONE, kyivstarOnly), false);
+    assert.equal(smsChannel.isSendable(PHONE, kyivstarOnly), true);
+    assert.equal(smsChannel.isSendable(FOREIGN_PHONE, twilioOnly), true);
+  });
+
+  test('sends to no number while no provider is on, and reads the config of the context without one given', () => {
+    assert.equal(smsChannel.isSendable(PHONE, CONFIG), false);
+    assert.equal(runIn(SMS_CONFIG, () => smsChannel.isSendable(PHONE)), true);
+    assert.equal(runIn(CONFIG, () => smsChannel.isSendable(PHONE)), false);
+  });
+
+  test('send() sends through the providers of its failover and resolves with the one that sent and its id of the message', async (t) => {
+    const receiver = await createSmsReceiver(t);
+    const config = createTestConfig({ notification: { sms: readSmsSection(receiver) } });
+    const row = {
+      id: uuidv7(),
+      type: NOTIFICATION_TYPE.USER_VERIFY_PHONE,
+      channel: NOTIFICATION_CHANNEL.SMS,
+      attempts: 1,
+      payload: {},
+    };
+    const sent = await runIn(config, () => smsChannel.send({ text: 'Text' }, PHONE, { row }));
+
+    assert.deepEqual(sent, { provider: NOTIFICATION_PROVIDER.KYIVSTAR, providerMessageId: '20200000-0000-0000-0000-000000000001' });
+    assert.equal(receiver.findRequests(SMS_PATH.KYIVSTAR_SMS).length, 1);
+    assert.equal(receiver.findRequests(SMS_PATH.TWILIO_MESSAGES).length, 0);
+  });
+
+  test('classifies with classifyChainError()', () => {
+    assert.equal(smsChannel.classify, classifyChainError);
   });
 });
 
@@ -505,6 +719,23 @@ describe('classifyEmailError(): refused, a refusal of the app', () => {
   APP_REFUSALS.forEach(({ what, error, reason }) => {
     test(`"${reason}" for ${what}`, () => {
       assert.deepEqual(classifyEmailError(error), refusedBy(reason));
+    });
+  });
+});
+
+describe('TLS_FAILURE_CODES', () => {
+  test('lists the codes node:tls gives a certificate it does not trust or that is not of the host, and TLS spoken to a plain port, frozen, each once', () => {
+    assert.equal(Object.isFrozen(TLS_FAILURE_CODES), true);
+    assert.equal(new Set(TLS_FAILURE_CODES).size, TLS_FAILURE_CODES.length);
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_SSL_WRONG_VERSION_NUMBER'].forEach((code) => {
+      assert.equal(TLS_FAILURE_CODES.includes(code), true, code);
+    });
+  });
+
+  test('is what classifyEmailError() reads as a refusal of the TLS of the app: each code as the originalCode of a socket error, and as the code itself, implicit TLS to a plain SMTP port among them', () => {
+    TLS_FAILURE_CODES.forEach((code) => {
+      assert.deepEqual(classifyEmailError(createSmtpError({ code: 'ESOCKET', command: 'CONN', originalCode: code })), refusedBy(EMAIL_FAILURE_REASON.TLS), code);
+      assert.deepEqual(classifyEmailError(createSmtpError({ code, command: 'CONN' })), refusedBy(EMAIL_FAILURE_REASON.TLS), code);
     });
   });
 });

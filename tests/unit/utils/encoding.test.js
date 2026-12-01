@@ -10,7 +10,9 @@ import {
   encodeUrlPath,
   isBase64Url,
   isHex,
+  parseFormText,
 } from '#utils/encoding.js';
+import createFastify from 'fastify';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -65,6 +67,27 @@ const NOT_HEX = [...MALFORMED_HEX.map(([text]) => text), LOW_BYTE_HEX, FULLWIDTH
 const NOT_BYTES = [null, undefined, 0, 255, true, {}, [1, 2], new ArrayBuffer(2), new Uint16Array(2), new DataView(new ArrayBuffer(2))];
 const NOT_STRINGS = [null, undefined, 0, 12, true, {}, ['YQ'], ['ab'], Buffer.from('YQ'), Buffer.from('ab')];
 const LONE_SURROGATE = String.fromCharCode(0xD800);
+
+const FORM_TEXTS = Object.freeze([
+  'To=%2B380671234567&Body=Hi+there',
+  'a=1&b=2&a=3&a=4',
+  '__proto__=x&constructor=y&hasOwnProperty=z&toString=w',
+  'first+name=Anna+Koval&city=%D0%9A%D0%B8%D1%97%D0%B2',
+  'a&b=&&c=1&',
+  '%61=1&a=2',
+  '',
+]);
+
+async function readAsQueries(t, texts) {
+  const fastify = createFastify();
+
+  t.after(() => fastify.close());
+  fastify.get('/query', async (request) => request.query);
+
+  const responses = await Promise.all(texts.map((text) => fastify.inject(`/query?${text}`)));
+
+  return responses.map((response) => response.json());
+}
 
 describe('encodeBase64Url', () => {
   test('encodes a string as UTF-8 without padding: the test vectors of RFC 4648, padding removed', () => {
@@ -376,6 +399,55 @@ describe('encodeFormValue and decodeFormValue', () => {
   test('encodeFormValue requires a string', () => {
     NOT_STRINGS.forEach((value) => {
       assert.throws(() => encodeFormValue(value), { name: 'TypeError', message: 'encodeFormValue(text) requires a string' });
+    });
+  });
+});
+
+describe('parseFormText', () => {
+  test('reads a form body into an object without a prototype, each name with its value as text', () => {
+    const params = parseFormText('MessageSid=SM123&MessageStatus=delivered&ErrorCode=30003');
+
+    assert.equal(Object.getPrototypeOf(params), null);
+    assert.deepEqual(Object.entries(params), [['MessageSid', 'SM123'], ['MessageStatus', 'delivered'], ['ErrorCode', '30003']]);
+  });
+
+  test('takes "__proto__", "constructor" and the other names of Object.prototype as ordinary names: the object holds them as its own and keeps no prototype', () => {
+    const params = parseFormText('__proto__=x&constructor=y&hasOwnProperty=z&toString=w');
+
+    assert.equal(Object.getPrototypeOf(params), null);
+    assert.deepEqual(Object.entries(params), [['__proto__', 'x'], ['constructor', 'y'], ['hasOwnProperty', 'z'], ['toString', 'w']]);
+  });
+
+  test('gives a name sent more than once the list of its values in the order sent, and a name sent once its value alone', () => {
+    assert.deepEqual(Object.entries(parseFormText('a=1&b=2&a=3&a=4')), [['a', ['1', '3', '4']], ['b', '2']]);
+  });
+
+  test('decodes "+" as a space and a percent escape as UTF-8, in a name and in a value alike: "%2B" is the "+" of a number', () => {
+    assert.deepEqual(Object.entries(parseFormText('first+name=Anna+Koval&city=%D0%9A%D0%B8%D1%97%D0%B2&To=%2B380671234567&%61=1')), [
+      ['first name', 'Anna Koval'],
+      ['city', 'Київ'],
+      ['To', '+380671234567'],
+      ['a', '1'],
+    ]);
+  });
+
+  test('gives an empty value to a name without one, skips an empty pair, and finds no name in an empty text', () => {
+    assert.deepEqual(Object.entries(parseFormText('a&b=&&c=1&')), [['a', ''], ['b', ''], ['c', '1']]);
+    assert.deepEqual(Object.entries(parseFormText('')), []);
+    assert.equal(Object.getPrototypeOf(parseFormText('')), null);
+  });
+
+  test('reads a text into the names and values Fastify gives the same text as a query', async (t) => {
+    const queries = await readAsQueries(t, FORM_TEXTS);
+
+    FORM_TEXTS.forEach((text, index) => {
+      assert.deepEqual(Object.entries(parseFormText(text)), Object.entries(queries[index]), JSON.stringify(text));
+    });
+  });
+
+  test('requires the text of a form body', () => {
+    NOT_STRINGS.forEach((value) => {
+      assert.throws(() => parseFormText(value), { name: 'TypeError', message: 'parseFormText(text) requires the text of a form body' });
     });
   });
 });

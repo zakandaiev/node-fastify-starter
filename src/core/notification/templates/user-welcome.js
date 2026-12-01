@@ -1,5 +1,6 @@
 import { getContext } from '#core/context/index.js';
-import { composeEmail, EMAIL_BLOCK, toSiteUrl } from '#core/notification/email.js';
+import { composeEmail, EMAIL_BLOCK } from '#core/notification/email.js';
+import { toSiteUrl } from '#core/notification/link.js';
 import { resolveLocale } from '#core/notification/locale.js';
 import { LOCALE } from '#enums/locale.js';
 import { toValidPersonName } from '#utils/person.js';
@@ -26,6 +27,8 @@ function readTexts(locale) {
 }
 
 export default Object.freeze({
+  isMutable: true,
+
   example: Object.freeze({ firstName: 'Anna' }),
 
   web(payload, locale) {

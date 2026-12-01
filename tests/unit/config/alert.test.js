@@ -1,4 +1,5 @@
 import { createConfig } from '#config/index.js';
+import { TELEGRAM_API_URL } from '#config/telegram.js';
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
@@ -43,6 +44,11 @@ describe('config.alert', () => {
 
   test('turns Telegram on with the token of the bot and the id of the chat, and no other channel with it', () => {
     assert.deepEqual(buildConfig(TELEGRAM_TEST_ENV).alert.channels, { ...NO_CHANNELS, telegram: TELEGRAM_CHANNEL });
+  });
+
+  test('calls the Bot API of Telegram at its https address, TELEGRAM_API_URL, which the bot of the notifications is called at too', () => {
+    assert.equal(TELEGRAM_API_URL, 'https://api.telegram.org');
+    assert.equal(buildConfig().alert.telegramApiUrl, TELEGRAM_API_URL);
   });
 
   test('turns a webhook, Slack and Discord on with their addresses, several channels at once', () => {

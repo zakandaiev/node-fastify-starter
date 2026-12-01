@@ -8,7 +8,7 @@ import { isTimeZone, isUtcDateTime } from '#utils/date.js';
 import { toMimeEssence } from '#utils/mime.js';
 import { isValidPersonName } from '#utils/person.js';
 import { isFunction, isObject } from '#utils/type.js';
-import { isEmail } from '#utils/validate.js';
+import { isEmail, isPhone } from '#utils/validate.js';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 
@@ -31,6 +31,10 @@ const TEXT_AJV_OPTIONS = Object.freeze({
 // and be compared to a text column as a number.
 const JSON_AJV_OPTIONS = Object.freeze({ ...TEXT_AJV_OPTIONS, coerceTypes: false });
 
+function isInternationalPhone(value) {
+  return isPhone(value, { isInternational: true });
+}
+
 // The keywords and the formats every schema of the app may use: a route that brings a validator compiler
 // of its own has to give them to its instance of AJV.
 export function useSchemaKeywords(ajv) {
@@ -45,6 +49,7 @@ export function useSchemaKeywords(ajv) {
   ajv.addFormat(SCHEMA_FORMAT.EMAIL, isEmail);
   ajv.addFormat(SCHEMA_FORMAT.DATE_TIME_UTC, isUtcDateTime);
   ajv.addFormat(SCHEMA_FORMAT.PERSON_NAME, isValidPersonName);
+  ajv.addFormat(SCHEMA_FORMAT.PHONE, isInternationalPhone);
   ajv.addFormat(SCHEMA_FORMAT.TIME_ZONE, isTimeZone);
 
   return ajv;

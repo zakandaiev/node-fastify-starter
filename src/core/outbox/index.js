@@ -31,6 +31,10 @@ export const WAKE_CHANNEL = 'outbox:wake';
 
 // The lengths of the columns, in characters.
 export const OUTBOX_DEDUP_KEY_MAX_LENGTH = 255;
+export const OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH = 128;
+
+// The field of the payload a cancel of a held row leaves for its next attempt.
+const CANCEL_REASON_FIELD = 'cancelReason';
 const LAST_ERROR_MAX_LENGTH = 500;
 
 const LIST_SEPARATOR = ', ';
@@ -100,15 +104,31 @@ function toReadySql(queue, columns) {
   `;
 }
 
+// A report is of the message recorded unless it names another provider, or another id where both name one: the rule of
+// applyDeliveryReport(). A success without a delivery keeps what a report wrote.
+const SAME_MESSAGE_SQL = `(:provider IS NULL OR ((provider IS NULL OR provider = :provider)
+  AND (provider_message_id IS NULL OR :providerMessageId IS NULL OR provider_message_id = :providerMessageId)))`;
+
+// A report of another message, an earlier attempt's, goes. SET assigns from the left, and each assignment reads the
+// columns assigned before it: the provider, which every comparison reads, comes last.
+const DELIVERY_SQL = `,
+      delivered_at = IF(${SAME_MESSAGE_SQL}, delivered_at, NULL),
+      undelivered_at = IF(${SAME_MESSAGE_SQL}, undelivered_at, NULL),
+      provider_message_id = IF(${SAME_MESSAGE_SQL}, COALESCE(:providerMessageId, provider_message_id), :providerMessageId),
+      provider = COALESCE(:provider, provider)`;
+
 function toCompleteSql(queue, isSuccess) {
   const successAt = isSuccess
     ? `, ${queue.successAtColumn} = CURRENT_TIMESTAMP(3)`
+    : '';
+  const delivery = isSuccess && queue.hasDelivery
+    ? DELIVERY_SQL
     : '';
 
   return `
     UPDATE ${queue.table}
     SET status = :status, claim_token = NULL, next_attempt_at = CURRENT_TIMESTAMP(3),
-      payload = JSON_REMOVE(payload, '$.secret'), last_error = :error${successAt}
+      payload = JSON_REMOVE(payload, '$.secret'), last_error = :error${successAt}${delivery}
     WHERE id = :id AND claim_token = :token AND status = :processing
   `;
 }
@@ -136,6 +156,14 @@ function buildStatements(queue) {
       SET status = :pending, claim_token = NULL,
         next_attempt_at = CURRENT_TIMESTAMP(3) + INTERVAL :delayMicroseconds MICROSECOND, last_error = :error
       WHERE id = :id AND claim_token = :token AND status = :processing
+    `,
+    cancel: `
+      UPDATE ${table} FORCE INDEX (PRIMARY)
+      SET payload = IF(status = :pending, JSON_REMOVE(payload, '$.secret'), JSON_SET(payload, '$.${CANCEL_REASON_FIELD}', :error)),
+        last_error = IF(status = :pending, :error, last_error),
+        next_attempt_at = IF(status = :pending, CURRENT_TIMESTAMP(3), next_attempt_at),
+        status = IF(status = :pending, :cancelled, status)
+      WHERE id = :id AND status IN (:pending, :processing)
     `,
     release: `
       UPDATE ${table} FORCE INDEX (PRIMARY)
@@ -458,9 +486,29 @@ export async function recoverRows(queue, { filter, limit } = {}) {
   return expired.length;
 }
 
+// The id a provider gave a message, as its column holds it, or null for none.
+export function isProviderMessageId(value) {
+  return value === null || (isNonEmptyString(value) && value.length <= OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH);
+}
+
+// The provider that took a message and the id it gave it: only a success of a queue that keeps them has one.
+function assertDelivery(queue, delivery, { isSuccess, signature }) {
+  if (delivery === null) {
+    return true;
+  }
+
+  const isValid = isObject(delivery) && isNonEmptyString(delivery.provider) && isProviderMessageId(delivery.providerMessageId);
+
+  if (!queue.hasDelivery || !isSuccess || !isValid) {
+    throw new TypeError(`${signature} takes delivery, { provider, providerMessageId }, only with the success of a queue that keeps them: an id of up to ${OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH} characters or null`);
+  }
+
+  return true;
+}
+
 // The secret of the payload goes with the final status: no attempt will need it again.
-export async function completeRow(queue, row, { status, error = null } = {}) {
-  const signature = 'completeRow(queue, row, { status, error })';
+export async function completeRow(queue, row, { status, error = null, delivery = null } = {}) {
+  const signature = 'completeRow(queue, row, { status, error, delivery })';
   const statements = readStatements(queue, signature);
 
   assertClaimedRow(row, signature);
@@ -471,12 +519,16 @@ export async function completeRow(queue, row, { status, error = null } = {}) {
     throw new TypeError(`${signature} requires status to be ${queue.successStatus}, ${OUTBOX_STATUS.CANCELLED} or ${OUTBOX_STATUS.FAILED}`);
   }
 
+  assertDelivery(queue, delivery, { isSuccess, signature });
+
   const { affectedRows } = await run(isSuccess ? statements.completeSuccess : statements.completeFinal, {
     status,
     error: toErrorText(error, LAST_ERROR_MAX_LENGTH),
     id: row.id,
     token: row.claimToken,
     processing: OUTBOX_STATUS.PROCESSING,
+    provider: delivery?.provider ?? null,
+    providerMessageId: delivery?.providerMessageId ?? null,
   });
 
   return isStillClaimed(queue, row, affectedRows);
@@ -503,6 +555,48 @@ export async function retryRow(queue, row, { error = null, delayMs } = {}) {
   });
 
   return isStillClaimed(queue, row, affectedRows);
+}
+
+// The reason a row a worker held was cancelled for, which its next attempt, if one comes, takes instead of the work.
+export function readCancelReason(row) {
+  const reason = row?.payload?.[CANCEL_REASON_FIELD];
+
+  return isNonEmptyString(reason)
+    ? reason
+    : null;
+}
+
+// The row of an event that has lost its point, such as the message of a code a newer code has ended: a pending row is
+// cancelled at once, the attempt a worker holds goes its way and the next one, after a failure, is cancelled. Found by its
+// key without a lock and written by its primary key, as a cleanup locks rows; the status is set last, as SET assigns from
+// the left.
+export async function cancelOutboxRow(queue, { dedupKey, reason } = {}) {
+  const signature = 'cancelOutboxRow(queue, { dedupKey, reason })';
+  const statements = readStatements(queue, signature);
+
+  if (!isNonEmptyString(dedupKey) || dedupKey.length > OUTBOX_DEDUP_KEY_MAX_LENGTH || !isNonEmptyString(reason)) {
+    throw new TypeError(`${signature} requires the dedup key of the row and the reason it is cancelled for`);
+  }
+
+  if (!isInTransaction()) {
+    throw new Error(`${signature} runs inside withTransaction(), with the event that ends the row`);
+  }
+
+  const { rows: [row = null] } = await run(statements.findDedupKey, { dedupKey });
+
+  if (row === null) {
+    return false;
+  }
+
+  const { affectedRows } = await run(statements.cancel, {
+    id: row.id,
+    cancelled: OUTBOX_STATUS.CANCELLED,
+    pending: OUTBOX_STATUS.PENDING,
+    processing: OUTBOX_STATUS.PROCESSING,
+    error: toErrorText(reason, LAST_ERROR_MAX_LENGTH),
+  });
+
+  return affectedRows > 0;
 }
 
 // An attempt never made is not counted: a stop must not bring a row nearer to its failure.

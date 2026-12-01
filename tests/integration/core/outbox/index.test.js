@@ -3,11 +3,16 @@ import { now } from '#core/db/index.js';
 import { readStructure } from '#core/db/structure.js';
 import { withTransaction } from '#core/db/transaction.js';
 import {
+  cancelOutboxRow,
   checkStuckOutbox,
   claimRows,
   completeRow,
   findStuckRow,
   insertOutboxRow,
+  isProviderMessageId,
+  OUTBOX_DEDUP_KEY_MAX_LENGTH,
+  OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH,
+  readCancelReason,
   recoverRows,
   releaseRows,
   retryRow,
@@ -27,13 +32,14 @@ import {
 import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createTestDb, waitForBlockedSessions } from '#root/tests/helper/db.js';
+import { typeErrorOf } from '#root/tests/helper/error.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
-import { bindMigrator } from '#root/tests/helper/migration.js';
+import { bindMigrator, readVarcharLength } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import { mapSeries } from '#utils/async.js';
 import { convertStringToMs, convertStringToSeconds } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
-import { pick } from '#utils/object.js';
+import { omit, pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import {
   before,
@@ -58,6 +64,24 @@ const FILTER = Object.freeze({ types: [TYPE], channels: [CHANNEL] });
 const TASK_FILTER = Object.freeze({ types: [TASK_TYPE] });
 const PAYLOAD = Object.freeze({ secret: '493201', name: 'Ada' });
 const PUBLIC_PAYLOAD = Object.freeze({ name: 'Ada' });
+
+// The provider that took a message and the id it gave it, written with the success of a queue that keeps them.
+const DELIVERY_COLUMNS = Object.freeze(['provider', 'provider_message_id']);
+const DELIVERY = Object.freeze({ provider: 'twilio', providerMessageId: `SM${'0123456789abcdef'.repeat(2)}` });
+const DELIVERY_REFUSAL = /takes delivery, \{ provider, providerMessageId \}, only with the success of a queue that keeps them/;
+
+// A report of the provider written before the drain records the send, at a moment of its own, of the message DELIVERY
+// names; and the messages of other attempts, of the same provider and of the next one of the failover.
+const REPORTED_AT = new Date('2026-11-30T10:00:00.000Z');
+const OTHER_MESSAGE = Object.freeze({ provider: DELIVERY.provider, providerMessageId: `SM${'fedcba9876543210'.repeat(2)}` });
+const OTHER_PROVIDER = Object.freeze({ provider: 'kyivstar', providerMessageId: '20200000-0000-0000-0000-000000000001' });
+
+const CANCEL_REASON = 'replaced';
+const OUTSIDE_MESSAGE = /runs inside withTransaction\(\)/;
+
+// The columns the mark of a row a worker holds writes, the moment of the write among them.
+const MARK_COLUMNS = Object.freeze(['payload', 'updated_at']);
+const TASK_SECRET_PAYLOAD = Object.freeze({ secret: 'x', pictureUrl: 'https://example.com/a.png' });
 
 const WORKER = Object.freeze({
   lease: '2m',
@@ -208,7 +232,17 @@ describe('OUTBOX_QUEUE and the migrations', { skip: testDb.skip }, () => {
       assert.ok(Object.hasOwn(columns, queue.successAtColumn), queue.table);
       assert.equal(Object.hasOwn(columns, 'channel'), queue.hasChannel, queue.table);
       assert.equal(Object.hasOwn(columns, 'user_id'), queue.hasUser, queue.table);
+      assert.deepEqual(DELIVERY_COLUMNS.map((column) => Object.hasOwn(columns, column)), DELIVERY_COLUMNS.map(() => queue.hasDelivery), queue.table);
     });
+  });
+
+  test('isProviderMessageId takes null or an id that fits the column provider_message_id, OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH characters as the migrations create it, and nothing else', async () => {
+    const { columns } = (await testDb.run(() => readStructure(testDb.name))).tables[NOTIFICATIONS.table];
+    const longest = 'k'.repeat(OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH);
+
+    assert.equal(readVarcharLength(columns.provider_message_id), OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH);
+    assert.deepEqual([null, DELIVERY.providerMessageId, longest].map((value) => isProviderMessageId(value)), [true, true, true]);
+    assert.deepEqual([undefined, '', `${longest}k`, 42, {}].map((value) => isProviderMessageId(value)), [false, false, false, false, false]);
   });
 });
 
@@ -544,6 +578,119 @@ describe('completeRow, retryRow and releaseRows', { skip: testDb.skip }, () => {
     assert.deepEqual(pick(await readRow(NOTIFICATIONS, row.id), ['status', 'last_error', 'sent_at']), { status: OUTBOX_STATUS.CANCELLED, last_error: 'first', sent_at: null });
   });
 
+  test('completeRow writes with the success of a notification the provider that took it and the id it gave the message, the longest its column holds among them, the id alone may be null, and neither without a delivery', async () => {
+    await insertNotifications(4);
+
+    const { rows } = await claim(4);
+    const longest = { provider: 'kyivstar', providerMessageId: 'k'.repeat(OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH) };
+    const results = await pool.run(() => Promise.all([
+      completeRow(NOTIFICATIONS, rows[0], { status: OUTBOX_STATUS.SENT, delivery: DELIVERY }),
+      completeRow(NOTIFICATIONS, rows[1], { status: OUTBOX_STATUS.SENT, delivery: longest }),
+      completeRow(NOTIFICATIONS, rows[2], { status: OUTBOX_STATUS.SENT, delivery: { provider: 'kyivstar', providerMessageId: null } }),
+      completeRow(NOTIFICATIONS, rows[3], { status: OUTBOX_STATUS.SENT }),
+    ]));
+    const stored = await readRows(NOTIFICATIONS, rows.map((row) => row.id));
+
+    assert.deepEqual(results, [true, true, true, true]);
+    assert.deepEqual(stored.map((row) => [row.status, row.provider, row.provider_message_id, row.payload]), [
+      [OUTBOX_STATUS.SENT, DELIVERY.provider, DELIVERY.providerMessageId, PUBLIC_PAYLOAD],
+      [OUTBOX_STATUS.SENT, longest.provider, longest.providerMessageId, PUBLIC_PAYLOAD],
+      [OUTBOX_STATUS.SENT, 'kyivstar', null, PUBLIC_PAYLOAD],
+      [OUTBOX_STATUS.SENT, null, null, PUBLIC_PAYLOAD],
+    ]);
+  });
+
+  test('completeRow refuses with a TypeError, before any statement, a delivery with a cancel or a failure, with the success of a queue that keeps none, and one that is not { provider, providerMessageId }: the rows stay claimed', async () => {
+    await insertNotifications(1);
+    await insertTasks(1);
+
+    const { rows: [row] } = await claim(1);
+    const { rows: [task] } = await pool.run(() => claimRows(TASKS, { filter: TASK_FILTER, limit: 1 }));
+    const refusals = [
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.CANCELLED, error: 'user-gone', delivery: DELIVERY }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.FAILED, error: 'smtp down', delivery: DELIVERY }],
+      [TASKS, task, { status: OUTBOX_STATUS.DONE, delivery: DELIVERY }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: DELIVERY.provider }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: { provider: '', providerMessageId: null } }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: { provider: DELIVERY.provider } }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: { provider: DELIVERY.provider, providerMessageId: '' } }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: { provider: DELIVERY.provider, providerMessageId: 42 } }],
+      [NOTIFICATIONS, row, { status: OUTBOX_STATUS.SENT, delivery: { provider: DELIVERY.provider, providerMessageId: 'k'.repeat(OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH + 1) } }],
+    ];
+
+    await mapSeries(refusals, ([queue, claimed, outcome]) => assert.rejects(pool.run(() => completeRow(queue, claimed, outcome)), typeErrorOf(DELIVERY_REFUSAL)));
+
+    const [storedRow, storedTask] = [await readRow(NOTIFICATIONS, row.id), await readRow(TASKS, task.id)];
+
+    assert.deepEqual(pick(storedRow, ['status', 'claim_token', 'payload', 'last_error', 'provider', 'provider_message_id']), {
+      status: OUTBOX_STATUS.PROCESSING,
+      claim_token: row.claimToken,
+      payload: PAYLOAD,
+      last_error: null,
+      provider: null,
+      provider_message_id: null,
+    });
+    assert.deepEqual([storedTask.status, storedTask.claim_token, storedTask.done_at], [OUTBOX_STATUS.PROCESSING, task.claimToken, null]);
+  });
+
+  test('completeRow of a notification sent keeps a report written before it of the message its delivery names, and of any message of its provider while the delivery names none or there is no delivery, and clears a report of another message, an earlier attempt\'s through either provider, delivered or not: the provider and the id of the delivery are written, a missing id leaves the one of the report', async () => {
+    const records = [
+      ['delivered_at', DELIVERY, [REPORTED_AT, null, DELIVERY]],
+      ['delivered_at', OTHER_MESSAGE, [null, null, OTHER_MESSAGE]],
+      ['undelivered_at', OTHER_PROVIDER, [null, null, OTHER_PROVIDER]],
+      ['delivered_at', { provider: DELIVERY.provider, providerMessageId: null }, [REPORTED_AT, null, DELIVERY]],
+      ['undelivered_at', null, [null, REPORTED_AT, DELIVERY]],
+    ];
+
+    await insertNotifications(records.length);
+
+    const { rows } = await claim(records.length);
+
+    await mapSeries(records, ([column], index) => setColumns(NOTIFICATIONS, [rows[index].id], {
+      [column]: REPORTED_AT,
+      provider: DELIVERY.provider,
+      provider_message_id: DELIVERY.providerMessageId,
+    }));
+
+    const results = await pool.run(() => mapSeries(records, ([, delivery], index) => completeRow(NOTIFICATIONS, rows[index], {
+      status: OUTBOX_STATUS.SENT,
+      delivery,
+    })));
+    const stored = await readRows(NOTIFICATIONS, rows.map((row) => row.id));
+
+    assert.deepEqual(results, records.map(() => true));
+    assert.deepEqual(
+      stored.map((row) => [row.status, row.delivered_at, row.undelivered_at, { provider: row.provider, providerMessageId: row.provider_message_id }]),
+      records.map(([, , [deliveredAt, undeliveredAt, kept]]) => [OUTBOX_STATUS.SENT, deliveredAt, undeliveredAt, kept]),
+    );
+  });
+
+  test('completeRow of a notification sent keeps a report that named no message when its delivery is of the same provider, and writes the id of the delivery; a delivery of another provider without an id clears a report, whose message is not the one sent', async () => {
+    const noIdDelivery = { provider: OTHER_PROVIDER.provider, providerMessageId: null };
+    const records = [
+      [{ provider: DELIVERY.provider, provider_message_id: null }, DELIVERY, [REPORTED_AT, DELIVERY]],
+      [{ provider: DELIVERY.provider, provider_message_id: DELIVERY.providerMessageId }, noIdDelivery, [null, noIdDelivery]],
+    ];
+
+    await insertNotifications(records.length);
+
+    const { rows } = await claim(records.length);
+
+    await mapSeries(records, ([reported], index) => setColumns(NOTIFICATIONS, [rows[index].id], { delivered_at: REPORTED_AT, ...reported }));
+
+    const results = await pool.run(() => mapSeries(records, ([, delivery], index) => completeRow(NOTIFICATIONS, rows[index], {
+      status: OUTBOX_STATUS.SENT,
+      delivery,
+    })));
+    const stored = await readRows(NOTIFICATIONS, rows.map((row) => row.id));
+
+    assert.deepEqual(results, records.map(() => true));
+    assert.deepEqual(
+      stored.map((row) => [row.delivered_at, { provider: row.provider, providerMessageId: row.provider_message_id }]),
+      records.map(([, , expected]) => expected),
+    );
+  });
+
   test('retryRow puts the row back for after the delay by the clock of the database, keeps its secret, and writes its error short and masked', async () => {
     await insertNotifications(1);
 
@@ -587,6 +734,144 @@ describe('completeRow, retryRow and releaseRows', { skip: testDb.skip }, () => {
       [OUTBOX_STATUS.PENDING, 0, null],
     ]);
     rows.slice(1).forEach((row) => assertWithin(row.next_attempt_at, [atStart, atEnd], [-SKEW_MS, -SKEW_MS], 'next_attempt_at'));
+  });
+});
+
+describe('cancelOutboxRow and readCancelReason', { skip: testDb.skip }, () => {
+  // One transaction, one [queue, dedupKey] after another, as the event that ends the rows runs them.
+  function cancelRows(keys) {
+    return pool.run(() => withTransaction(() => mapSeries(keys, ([queue, dedupKey]) => cancelOutboxRow(queue, { dedupKey, reason: CANCEL_REASON }))));
+  }
+
+  test('cancels the pending row of a dedup key, of either queue, in the transaction of its event: the reason is kept, the secret erased, its end dated by the clock of the database, and no claim takes it after', async () => {
+    const [dedupKey, taskKey] = [`code:${uuidv7()}:email`, `picture:${uuidv7()}`];
+    const [id] = await insertNotifications(1, { dedupKey });
+    const [taskId] = await insertTasks(1, { dedupKey: taskKey, payload: { secret: 'x', pictureUrl: 'https://example.com/a.png' } });
+    const atStart = await readDbNow();
+    const results = await cancelRows([[NOTIFICATIONS, dedupKey], [TASKS, taskKey]]);
+    const atEnd = await readDbNow();
+    const [stored, storedTask] = [await readRow(NOTIFICATIONS, id), await readRow(TASKS, taskId)];
+
+    assert.deepEqual(results, [true, true]);
+    assert.deepEqual(pick(stored, ['status', 'last_error', 'payload', 'attempts', 'claim_token', 'sent_at', 'dedup_key']), {
+      status: OUTBOX_STATUS.CANCELLED,
+      last_error: CANCEL_REASON,
+      payload: PUBLIC_PAYLOAD,
+      attempts: 0,
+      claim_token: null,
+      sent_at: null,
+      dedup_key: dedupKey,
+    });
+    assertBetween(stored.next_attempt_at, atStart, atEnd, 'next_attempt_at');
+    assert.deepEqual(pick(storedTask, ['status', 'last_error', 'payload', 'done_at']), {
+      status: OUTBOX_STATUS.CANCELLED,
+      last_error: CANCEL_REASON,
+      payload: { pictureUrl: 'https://example.com/a.png' },
+      done_at: null,
+    });
+    assert.deepEqual((await claim(5)).rows, []);
+  });
+
+  test('marks the row a worker holds, of either queue, with the reason in its payload and gives true: the rest of the row stays as the worker left it, its status, claim, lease, attempts, secret and last_error among it, so the attempt it holds goes its way', async () => {
+    const [dedupKey, taskKey] = [`code:${uuidv7()}:email`, `picture:${uuidv7()}`];
+    const [id] = await insertNotifications(1, { dedupKey });
+    const [taskId] = await insertTasks(1, { dedupKey: taskKey, payload: TASK_SECRET_PAYLOAD });
+
+    await claim(1);
+    await pool.run(() => claimRows(TASKS, { filter: TASK_FILTER, limit: 1 }));
+
+    const held = [await readRow(NOTIFICATIONS, id), await readRow(TASKS, taskId)];
+    const results = await cancelRows([[NOTIFICATIONS, dedupKey], [TASKS, taskKey]]);
+    const marked = [await readRow(NOTIFICATIONS, id), await readRow(TASKS, taskId)];
+
+    assert.deepEqual(results, [true, true]);
+    assert.deepEqual(held.map((row) => [row.status, row.attempts, row.last_error]), [[OUTBOX_STATUS.PROCESSING, 1, null], [OUTBOX_STATUS.PROCESSING, 1, null]]);
+    assert.deepEqual(marked.map((row) => omit(row, MARK_COLUMNS)), held.map((row) => omit(row, MARK_COLUMNS)));
+    assert.deepEqual(marked.map((row) => row.payload), [
+      { ...PAYLOAD, cancelReason: CANCEL_REASON },
+      { ...TASK_SECRET_PAYLOAD, cancelReason: CANCEL_REASON },
+    ]);
+  });
+
+  test('leaves a row that has ended and a key no row has: false for each, and every row as it was', async () => {
+    const [sentKey, cancelledKey] = ['sent', 'cancelled'].map((name) => `${name}:${uuidv7()}:email`);
+    const [sent] = await insertNotifications(1, { dedupKey: sentKey, channel: OTHER_CHANNEL, isDone: true });
+    const [cancelled] = await insertNotifications(1, { dedupKey: cancelledKey });
+
+    await pool.run(() => withTransaction(() => cancelOutboxRow(NOTIFICATIONS, { dedupKey: cancelledKey, reason: 'first' })));
+
+    const results = await cancelRows([sentKey, cancelledKey, `none:${uuidv7()}`].map((dedupKey) => [NOTIFICATIONS, dedupKey]));
+    const rows = await readRows(NOTIFICATIONS, [sent, cancelled]);
+
+    assert.deepEqual(results, [false, false, false]);
+    assert.deepEqual(rows.map((row) => [row.status, row.claim_token, row.last_error, row.payload]), [
+      [OUTBOX_STATUS.SENT, null, null, PAYLOAD],
+      [OUTBOX_STATUS.CANCELLED, null, 'first', PUBLIC_PAYLOAD],
+    ]);
+  });
+
+  test('commits with the event that ends the row: a rollback of its transaction leaves a pending row pending with its secret and a row a worker holds without the mark', async () => {
+    const [heldKey, pendingKey] = ['held', 'pending'].map((name) => `${name}:${uuidv7()}:email`);
+    const [held] = await insertNotifications(1, { dedupKey: heldKey });
+
+    await claim(1);
+
+    const [pending] = await insertNotifications(1, { dedupKey: pendingKey });
+
+    await assert.rejects(pool.run(() => withTransaction(async () => {
+      await mapSeries([heldKey, pendingKey], (dedupKey) => cancelOutboxRow(NOTIFICATIONS, { dedupKey, reason: CANCEL_REASON }));
+
+      throw new Error('the event fails');
+    })), /the event fails/);
+
+    assert.deepEqual((await readRows(NOTIFICATIONS, [held, pending])).map((row) => pick(row, ['status', 'payload', 'last_error'])), [
+      { status: OUTBOX_STATUS.PROCESSING, payload: PAYLOAD, last_error: null },
+      { status: OUTBOX_STATUS.PENDING, payload: PAYLOAD, last_error: null },
+    ]);
+  });
+
+  test('readCancelReason gives the reason a cancel left on a row a worker held, as the claim of its next attempt reads the row after the held one failed, and null for a row without one, for a reason that is no text or empty, and for no row', async () => {
+    const dedupKey = `code:${uuidv7()}:email`;
+
+    await insertNotifications(1, { dedupKey });
+
+    const { rows: [held] } = await claim(1);
+
+    await cancelRows([[NOTIFICATIONS, dedupKey]]);
+    await pool.run(() => retryRow(NOTIFICATIONS, held, { error: 'temporary', delayMs: 0 }));
+    await dateDue(NOTIFICATIONS, [held.id], [ENDED_SECONDS]);
+
+    const { rows: [next] } = await claim(1);
+    const reasonless = [{ payload: PAYLOAD }, { payload: { cancelReason: '' } }, { payload: { cancelReason: 42 } }, { payload: null }, {}, null, undefined];
+
+    assert.deepEqual([next.id, next.attempts, next.payload], [held.id, 2, { ...PAYLOAD, cancelReason: CANCEL_REASON }]);
+    assert.deepEqual([readCancelReason(held), readCancelReason(next)], [null, CANCEL_REASON]);
+    assert.deepEqual(reasonless.map((row) => readCancelReason(row)), reasonless.map(() => null));
+  });
+
+  test('refuses with a TypeError a dedup key that is empty, too long or no text, a reason that is empty or none, and a queue not of OUTBOX_QUEUE, and refuses to run outside a transaction with an error of its own: no row changes', async () => {
+    const dedupKey = `code:${uuidv7()}:email`;
+    const [id] = await insertNotifications(1, { dedupKey });
+    const refusals = [
+      [NOTIFICATIONS, { dedupKey: '', reason: CANCEL_REASON }],
+      [NOTIFICATIONS, { dedupKey: 'k'.repeat(OUTBOX_DEDUP_KEY_MAX_LENGTH + 1), reason: CANCEL_REASON }],
+      [NOTIFICATIONS, { dedupKey: 42, reason: CANCEL_REASON }],
+      [NOTIFICATIONS, { dedupKey, reason: '' }],
+      [NOTIFICATIONS, { dedupKey }],
+      [NOTIFICATIONS, undefined],
+      [{ ...NOTIFICATIONS }, { dedupKey, reason: CANCEL_REASON }],
+    ];
+
+    await mapSeries(refusals, ([queue, options]) => assert.rejects(
+      pool.run(() => withTransaction(() => cancelOutboxRow(queue, options))),
+      typeErrorOf(/^cancelOutboxRow\(queue, \{ dedupKey, reason \}\) requires/),
+    ));
+
+    const outside = await rejectionOf(pool.run(() => cancelOutboxRow(NOTIFICATIONS, { dedupKey, reason: CANCEL_REASON })));
+
+    assert.equal(outside instanceof TypeError, false);
+    assert.match(outside.message, OUTSIDE_MESSAGE);
+    assert.deepEqual(pick(await readRow(NOTIFICATIONS, id), ['status', 'payload', 'last_error']), { status: OUTBOX_STATUS.PENDING, payload: PAYLOAD, last_error: null });
   });
 });
 

@@ -27,19 +27,23 @@ const INDEX_COLUMN_REGEXP = /^\w+/;
 const SESSION_COMPUTED_FIELDS = Object.freeze(['isCurrent']);
 const SESSION_UNTOLD_COLUMNS = Object.freeze(['user_id', 'refresh_token_hash', 'revoked_at', 'created_at', 'updated_at']);
 
-// The API gives the URL the storage makes of the key in avatar_key, never the key itself.
+// The API gives the URL the storage makes of the key in avatar_key, never the key itself; the chat of Telegram and the deep
+// link that links one never leave the server.
 const USER_COMPUTED_FIELDS = Object.freeze(['avatarUrl']);
-const USER_UNTOLD_COLUMNS = Object.freeze(['avatar_key']);
+const USER_UNTOLD_COLUMNS = Object.freeze(['telegram_chat_id', 'telegram_link_hash', 'telegram_link_expires_at', 'avatar_key']);
 
 // The rows of group_scopes, gathered by the repository: no column of groups holds them.
 const GROUP_COMPUTED_FIELDS = Object.freeze(['scopes']);
 
 // The message is rendered from the payload at each read, and the flag tells read_at: no column holds them. The other
-// columns are the outbox and the delivery, which only the worker reads.
+// columns are the outbox and the delivery, which the worker and the reports of the providers write and the inbox never
+// tells.
 const NOTIFICATION_COMPUTED_FIELDS = Object.freeze(['title', 'body', 'url', 'isRead']);
 const NOTIFICATION_UNTOLD_COLUMNS = Object.freeze([
   'user_id',
   'channel',
+  'provider',
+  'provider_message_id',
   'payload',
   'dedup_key',
   'status',
@@ -47,6 +51,8 @@ const NOTIFICATION_UNTOLD_COLUMNS = Object.freeze([
   'next_attempt_at',
   'claim_token',
   'sent_at',
+  'delivered_at',
+  'undelivered_at',
   'last_error',
   'updated_at',
 ]);
@@ -133,7 +139,7 @@ describe('the entity schemas', { skip: testDb.skip }, () => {
     ({ tables } = await testDb.run(() => readStructure(testDb.name)));
   });
 
-  test('describe a user as the table users holds one: a property for every column, in its order, with its type, its NULL, its length and the values its check allows, the languages of the code each within the length of its column, but for the key of the avatar, told as the URL made of it', () => {
+  test('describe a user as the table users holds one: a property for every column, in its order, with its type, its NULL, its length and the values its check allows, the languages of the code each within the length of its column, but for the key of the avatar, told as the URL made of it, and the chat of Telegram and its deep link, told not at all', () => {
     const { users } = tables;
     const described = omit(userProperties, USER_COMPUTED_FIELDS);
     const columnOrder = users.columnOrder.filter((column) => !USER_UNTOLD_COLUMNS.includes(column));

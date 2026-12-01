@@ -1,11 +1,15 @@
 import { SESSION_TRANSACTION } from '#core/auth/session.js';
+import { lockAccount } from '#core/auth/user.js';
 import { invalidateCacheTables } from '#core/cache/index.js';
 import { findUniqueViolation } from '#core/error/classify.js';
+import { MUTED_FIELDS } from '#core/notification/recipient.js';
 import { toStorageKey } from '#core/storage/key.js';
 import { enqueueTask } from '#core/task/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
+import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { LOCALE } from '#enums/locale.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE, SCOPE_ALL } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
@@ -19,7 +23,9 @@ import {
   listUsers,
   readOwnProfile,
   readUser,
+  removeContactOf,
   removeOwnAccount,
+  removePhone,
   removeUser,
   unblockUser,
   updateOwnProfile,
@@ -60,7 +66,9 @@ import {
   verifiedProfileOf,
 } from '#root/tests/helper/session.js';
 import { mapSeries } from '#utils/async.js';
+import { toSnake } from '#utils/case.js';
 import { nowUtc, parseStrictUtc, TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
+import { sha256 } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import { normalizePersonName, PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
@@ -114,9 +122,14 @@ const SIGNATURE = Object.freeze({
   REMOVE_USER: 'removeUser({ id, actorId, request })',
   UPDATE_PROFILE: 'updateOwnProfile({ userId, input, avatar })',
   REMOVE_ACCOUNT: 'removeOwnAccount({ userId, request })',
+  REMOVE_PHONE: 'removePhone({ userId, request })',
+  REMOVE_CONTACT: 'removeContactOf(user, { contactType, fields, isHeld, actorId, request })',
 });
 const AVATAR_INPUT_REFUSAL = `${SIGNATURE.UPDATE_PROFILE} requires avatar of the input to be null: a new avatar is a file of request.uploadedFiles`;
 const AVATAR_FILE_REFUSAL = `${SIGNATURE.UPDATE_PROFILE} requires avatar to be a stored file of request.uploadedFiles, and no avatar in the input beside it`;
+const CONTACT_USER_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the locked row of a user`;
+const CONTACT_OPTIONS_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the type of the contact, the fields that clear it and isHeld(user), whether the user holds it`;
+const CONTACT_TRANSACTION_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} runs inside withTransaction(), under the lock of the user`;
 
 // What the route stores for an avatar: the service reads the key alone, never the bytes.
 const AVATAR_EXTENSION = 'webp';
@@ -175,6 +188,25 @@ const WRONG_LOCALES = Object.freeze(['de', 'EN', 'uk-UA', '', 42, ['uk']]);
 const WRONG_TIME_ZONES = Object.freeze(['Mars/Base', ' Europe/Kyiv', '', 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1), 42, ['UTC']]);
 const WRONG_INPUTS = Object.freeze([undefined, null, 'Anna', 42, ['Anna']]);
 
+// What the schema of PATCH /me refuses as a switch of a channel: a switch is never null.
+const WRONG_FLAGS = Object.freeze([null, 'true', 1, 0, [true], {}]);
+
+const PHONE = '+380671234567';
+
+// A private chat of Telegram and the end of a link not yet used, as a deep link leaves them on a row.
+const CHAT_ID = 7100000001;
+const LINK_EXPIRES_AT = parseStrictUtc('2026-11-01T10:10:00.000Z');
+
+// What the unlink of a chat of Telegram clears, as fields of the user and as columns of its row.
+const UNLINKED_CHAT = Object.freeze({
+  telegramChatId: null,
+  telegramLinkedAt: null,
+  telegramUndeliverableAt: null,
+  telegramLinkHash: null,
+  telegramLinkExpiresAt: null,
+});
+const UNLINKED_CHAT_ROW = Object.freeze(toSnake(UNLINKED_CHAT));
+
 // Inputs that hold no field the call changes: a field of another kind, alone, or one left undefined.
 const NO_MANAGED_FIELDS = Object.freeze([
   {},
@@ -184,6 +216,7 @@ const NO_MANAGED_FIELDS = Object.freeze([
   { id: uuidv7() },
   { locale: 'uk', timezone: 'Europe/Kyiv' },
   { locale: 'de', timezone: 'Mars/Base' },
+  { isEmailMuted: true, isTelegramMuted: 'yes' },
 ]);
 const NO_PROFILE_FIELDS = Object.freeze([
   {},
@@ -195,6 +228,20 @@ const NO_PROFILE_FIELDS = Object.freeze([
 ]);
 
 const USER_SQL = 'SELECT email, email_verified_at, first_name, last_name, locale, timezone, avatar_key, status, updated_at FROM users WHERE id = :id';
+const FLAGS_SQL = 'SELECT first_name, is_email_muted, is_sms_muted, is_telegram_muted, updated_at FROM users WHERE id = :id';
+const PHONE_SQL = 'UPDATE users SET phone = :phone, phone_verified_at = :verifiedAt, updated_at = :updatedAt WHERE id = :id';
+const TELEGRAM_SQL = `
+  UPDATE users
+  SET telegram_chat_id = :chatId, telegram_linked_at = :linkedAt, telegram_undeliverable_at = :markedAt,
+    telegram_link_hash = :linkHash, telegram_link_expires_at = :expiresAt, updated_at = :updatedAt
+  WHERE id = :id
+`;
+const CONTACTS_SQL = `
+  SELECT phone, phone_verified_at, telegram_chat_id, telegram_linked_at, telegram_undeliverable_at, telegram_link_hash,
+    telegram_link_expires_at, updated_at
+  FROM users
+  WHERE id = :id
+`;
 const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 const RENAME_SQL = 'UPDATE users SET first_name = :firstName WHERE id = :id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
@@ -279,6 +326,27 @@ function removeOwn(userId) {
   return runInApp(fastify, () => removeOwnAccount({ userId, request: TEST_REQUEST }));
 }
 
+function removePhoneOf(userId) {
+  return runInApp(fastify, () => removePhone({ userId, request: TEST_REQUEST }));
+}
+
+// The removal of a chat of Telegram as the unlink of a chat makes it, on the user the transaction around it locks.
+function removeChatOf(userId, actorId) {
+  return runInTransaction(fastify, async () => removeContactOf(await lockAccount(userId), {
+    contactType: NOTIFICATION_CHANNEL.TELEGRAM,
+    fields: UNLINKED_CHAT,
+    isHeld: (user) => user.telegramChatId !== null,
+    actorId,
+    request: TEST_REQUEST,
+  }));
+}
+
+async function readContactRow(id) {
+  const [row = null] = await testDb.readRows(CONTACTS_SQL, { id });
+
+  return row;
+}
+
 // A file in the storage, and the stored file of request.uploadedFiles that the route hands the service for it.
 async function storeAvatar() {
   const key = toStorageKey(AVATAR_EXTENSION);
@@ -335,6 +403,10 @@ function fieldRefusal(signature, field, expected) {
   return `${signature} requires ${field} to be ${expected} or null`;
 }
 
+function flagRefusal(field) {
+  return `${SIGNATURE.UPDATE_PROFILE} requires ${field} to be a boolean`;
+}
+
 // Each wrong in one id of a call that is valid otherwise, with the message of its refusal. A call with no argument
 // misses its first id.
 function listWrongIdCalls({ userId, actorId }) {
@@ -351,6 +423,7 @@ function listWrongIdCalls({ userId, actorId }) {
     [() => removeUser(), idRefusal(SIGNATURE.REMOVE_USER, A_USER)],
     [() => updateOwnProfile(), idRefusal(SIGNATURE.UPDATE_PROFILE, A_USER)],
     [() => removeOwnAccount(), idRefusal(SIGNATURE.REMOVE_ACCOUNT, A_USER)],
+    [() => removePhone(), idRefusal(SIGNATURE.REMOVE_PHONE, A_USER)],
     ...wrongIds.flatMap((wrong) => [
       [() => readUser(wrong), idRefusal(SIGNATURE.READ_USER, A_USER)],
       [() => readOwnProfile(wrong), idRefusal(SIGNATURE.READ_PROFILE, A_USER)],
@@ -364,6 +437,7 @@ function listWrongIdCalls({ userId, actorId }) {
       [() => removeUser({ id: userId, actorId: wrong }), idRefusal(SIGNATURE.REMOVE_USER, THE_ACTOR)],
       [() => updateOwnProfile({ userId: wrong, input }), idRefusal(SIGNATURE.UPDATE_PROFILE, A_USER)],
       [() => removeOwnAccount({ userId: wrong }), idRefusal(SIGNATURE.REMOVE_ACCOUNT, A_USER)],
+      [() => removePhone({ userId: wrong }), idRefusal(SIGNATURE.REMOVE_PHONE, A_USER)],
     ]),
   ];
 }
@@ -387,6 +461,8 @@ function listWrongInputCalls({ userId, actorId }) {
     ...WRONG_EMAILS.map((email) => managed({ email }, fieldRefusal(SIGNATURE.UPDATE_USER, 'email', AN_EMAIL))),
     ...WRONG_LOCALES.map((locale) => own({ locale }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'locale', A_LOCALE))),
     ...WRONG_TIME_ZONES.map((timezone) => own({ timezone }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'timezone', A_TIME_ZONE))),
+    ...WRONG_FLAGS.flatMap((value) => MUTED_FIELDS.map((field) => own({ [field]: value }, flagRefusal(field)))),
+    own({ firstName: 'Taras', isEmailMuted: true, isSmsMuted: null }, flagRefusal('isSmsMuted')),
     managed({ firstName: 'Taras', lastName: 'Shevchenko', email: 'not-an-email' }, fieldRefusal(SIGNATURE.UPDATE_USER, 'email', AN_EMAIL)),
     own({ firstName: 'Taras', lastName: 'Dr. X' }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'lastName', A_NAME)),
     own({ firstName: 'Taras', locale: LOCALE.UK, timezone: 'Mars/Base' }, fieldRefusal(SIGNATURE.UPDATE_PROFILE, 'timezone', A_TIME_ZONE)),
@@ -453,7 +529,7 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.deepEqual(await readState(testDb, STATE_TABLES), stateBefore);
     });
 
-    test('refuses with a TypeError an input that is no object and a name, an email, a language or a time zone the schema of the routes refuses, and with 409 NO_CHANGES an input with no field the call changes, before any statement: with the database down as with it up, where nothing is written', async (t) => {
+    test('refuses with a TypeError an input that is no object and a name, an email, a language, a time zone or a switch of a channel the schema of the routes refuses, and with 409 NO_CHANGES an input with no field the call changes, before any statement: with the database down as with it up, where nothing is written', async (t) => {
       const down = await createDownDb(t);
       const managerId = await createActor(testDb, [SCOPE.USERS_MANAGE]);
       const userId = await insertUser(testDb, { email: createEmail('kept'), firstName: 'Anna' });
@@ -619,6 +695,29 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.deepEqual(await readAudit(testDb, userId), []);
     });
 
+    test('updateOwnProfile stores the switches of the channels, one or several, beside a name or alone, and false turns one off again; the values the user has already write nothing and keep updatedAt, a manager never sets one, and no record is written', async () => {
+      const userId = await insertUser(testDb, { firstName: 'Anna', updatedAt: VERIFIED_AT });
+      const [rowBefore] = await testDb.readRows(FLAGS_SQL, { id: userId });
+      const same = await updateOwn(userId, { isEmailMuted: false, isSmsMuted: false, isTelegramMuted: false });
+      const [sameRow] = await testDb.readRows(FLAGS_SQL, { id: userId });
+      const muted = await updateOwn(userId, { firstName: 'Olena', isEmailMuted: true, isTelegramMuted: true });
+      const [mutedRow] = await testDb.readRows(FLAGS_SQL, { id: userId });
+      const unmuted = await updateOwn(userId, { isTelegramMuted: false });
+
+      assert.deepEqual(pick(same, MUTED_FIELDS), { isEmailMuted: false, isSmsMuted: false, isTelegramMuted: false });
+      assert.deepEqual(sameRow, rowBefore);
+      assert.deepEqual(pick(muted, ['firstName', ...MUTED_FIELDS]), {
+        firstName: 'Olena',
+        isEmailMuted: true,
+        isSmsMuted: false,
+        isTelegramMuted: true,
+      });
+      assert.deepEqual([mutedRow.first_name, mutedRow.is_email_muted, mutedRow.is_sms_muted, mutedRow.is_telegram_muted], ['Olena', true, false, true]);
+      assert.ok(mutedRow.updated_at > rowBefore.updated_at, inspect(mutedRow.updated_at));
+      assert.deepEqual(pick(unmuted, MUTED_FIELDS), { isEmailMuted: true, isSmsMuted: false, isTelegramMuted: false });
+      assert.deepEqual(await readAudit(testDb, userId), []);
+    });
+
     test('updateOwnProfile writes the key of the stored file it is given as the avatar, beside a name or alone, and removes the file of the avatar it replaces once it has committed; null in the input removes the avatar and its file, null again writes nothing, and no record is written', async () => {
       const userId = await insertUser(testDb, { firstName: 'Anna' });
       const [first, second] = await mapSeries(['first', 'second'], () => storeAvatar());
@@ -693,6 +792,103 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.equal(seen.result.avatarUrl, next.url);
       assert.deepEqual(await readUserRow(userId), rowBefore);
       assert.equal(await hasFile(file), true);
+    });
+  });
+
+  describe('the removal of a contact', () => {
+    test('removePhone clears the phone of a user who holds one and its confirmation, and records the removal once, by the user with the request: true; for that user again and for one who never had a phone it answers false and writes nothing, updatedAt neither', async () => {
+      const [userId, bareId] = await mapSeries(['Anna', 'Olena'], (firstName) => insertUser(testDb, { firstName, updatedAt: VERIFIED_AT }));
+
+      await testDb.readRows(PHONE_SQL, {
+        id: userId,
+        phone: PHONE,
+        verifiedAt: VERIFIED_AT,
+        updatedAt: VERIFIED_AT,
+      });
+
+      const bareRow = await readContactRow(bareId);
+      const removed = await removePhoneOf(userId);
+      const removedRow = await readContactRow(userId);
+      const again = await mapSeries([userId, bareId], (id) => removePhoneOf(id));
+
+      assert.equal(removed, true);
+      assert.deepEqual(pick(removedRow, ['phone', 'phone_verified_at']), { phone: null, phone_verified_at: null });
+      assert.ok(removedRow.updated_at > VERIFIED_AT, inspect(removedRow.updated_at));
+      assert.deepEqual(again, [false, false]);
+      assert.deepEqual(await mapSeries([userId, bareId], (id) => readContactRow(id)), [removedRow, bareRow]);
+      assert.deepEqual(await mapSeries([userId, bareId], (id) => readAudit(testDb, id)), [
+        [auditRecordOf(AUDIT_ACTION.USER_CONTACT_REMOVE, { entityId: userId, actorId: userId, meta: { contactType: CONTACT_TYPE.PHONE } })],
+        [],
+      ]);
+    });
+
+    test('removeContactOf writes its fields on the locked user whether or not the contact is held, and records the removal of a held contact alone, by the actor it names, none too, with the request: a linked chat goes with its mark and a link not yet used, true; such a link of a user without a chat goes too, false and no record; a user with nothing to clear keeps the row and updatedAt, false', async () => {
+      const [heldId, pendingId, bareId] = await mapSeries(['held', 'pending', 'bare'], () => insertUser(testDb, { updatedAt: VERIFIED_AT }));
+
+      await mapSeries([[heldId, CHAT_ID, VERIFIED_AT], [pendingId, null, null]], ([id, chatId, linkedAt]) => testDb.readRows(TELEGRAM_SQL, {
+        id,
+        chatId,
+        linkedAt,
+        markedAt: linkedAt,
+        linkHash: sha256(id),
+        expiresAt: LINK_EXPIRES_AT,
+        updatedAt: VERIFIED_AT,
+      }));
+
+      const bareRow = await readContactRow(bareId);
+      const results = await mapSeries([heldId, pendingId, bareId], (id) => removeChatOf(id, null));
+      const cleared = await mapSeries([heldId, pendingId], (id) => readContactRow(id));
+
+      assert.deepEqual(results, [true, false, false]);
+      cleared.forEach((row) => {
+        assert.deepEqual(pick(row, Object.keys(UNLINKED_CHAT_ROW)), UNLINKED_CHAT_ROW);
+        assert.ok(row.updated_at > VERIFIED_AT, inspect(row.updated_at));
+      });
+      assert.deepEqual(await readContactRow(bareId), bareRow);
+      assert.deepEqual(await mapSeries([heldId, pendingId, bareId], (id) => readAudit(testDb, id)), [
+        [auditRecordOf(AUDIT_ACTION.USER_CONTACT_REMOVE, { entityId: heldId, actorId: null, meta: { contactType: NOTIFICATION_CHANNEL.TELEGRAM } })],
+        [],
+        [],
+      ]);
+    });
+
+    test('removeContactOf refuses with a TypeError a call without the locked row of a user, the type of the contact, its fields or isHeld, and with an Error one outside a transaction, before any statement: nothing is written', async () => {
+      const userId = await insertUser(testDb, { updatedAt: VERIFIED_AT });
+
+      await testDb.readRows(PHONE_SQL, {
+        id: userId,
+        phone: PHONE,
+        verifiedAt: VERIFIED_AT,
+        updatedAt: VERIFIED_AT,
+      });
+
+      const user = { id: userId, phone: PHONE };
+      const options = {
+        contactType: CONTACT_TYPE.PHONE,
+        fields: { phone: null, phoneVerifiedAt: null },
+        isHeld: (held) => held.phone !== null,
+        actorId: userId,
+        request: TEST_REQUEST,
+      };
+      const calls = [
+        [() => removeContactOf(), CONTACT_USER_REFUSAL],
+        [() => removeContactOf(null, options), CONTACT_USER_REFUSAL],
+        [() => removeContactOf(userId, options), CONTACT_USER_REFUSAL],
+        [() => removeContactOf({ id: 'user-1' }, options), CONTACT_USER_REFUSAL],
+        [() => removeContactOf(user), CONTACT_OPTIONS_REFUSAL],
+        [() => removeContactOf(user, { ...options, contactType: '' }), CONTACT_OPTIONS_REFUSAL],
+        [() => removeContactOf(user, { ...options, fields: {} }), CONTACT_OPTIONS_REFUSAL],
+        [() => removeContactOf(user, { ...options, fields: null }), CONTACT_OPTIONS_REFUSAL],
+        [() => removeContactOf(user, { ...options, isHeld: true }), CONTACT_OPTIONS_REFUSAL],
+      ];
+      const stateBefore = await readState(testDb, STATE_TABLES);
+      const errors = await mapSeries(calls, ([call]) => rejectionOf(runInTransaction(fastify, call)));
+      const outside = await rejectionOf(runInApp(fastify, () => removeContactOf(user, options)));
+
+      errors.forEach((error, index) => assertTypeError(error, calls[index][1]));
+      assert.ok(outside instanceof Error && !(outside instanceof TypeError), inspect(outside));
+      assert.equal(outside.message, CONTACT_TRANSACTION_REFUSAL);
+      assert.deepEqual(await readState(testDb, STATE_TABLES), stateBefore);
     });
   });
 

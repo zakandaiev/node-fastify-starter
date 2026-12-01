@@ -1,4 +1,5 @@
 import { VERIFICATION_CODE_LENGTH } from '#config/verification.js';
+import { alert } from '#core/alert/index.js';
 import { SESSION_TRANSACTION } from '#core/auth/session.js';
 import { lockAccount } from '#core/auth/user.js';
 import { getContext } from '#core/context/index.js';
@@ -7,7 +8,10 @@ import { createQuery } from '#core/db/query.js';
 import { isInTransaction, withTransaction } from '#core/db/transaction.js';
 import { AppError } from '#core/error/index.js';
 import { findNotificationChannel } from '#core/notification/channels/index.js';
+import { NOTIFICATION_CANCEL_REASON } from '#core/notification/drain.js';
 import { notify, toChannelDedupKey } from '#core/notification/index.js';
+import { cancelOutboxRow } from '#core/outbox/index.js';
+import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { DELIVERY_STATE } from '#enums/delivery-state.js';
 import { ERROR_CODE } from '#enums/error-code.js';
@@ -16,6 +20,8 @@ import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TABLE } from '#enums/table.js';
+import { THROTTLE_CLASS } from '#enums/throttle-class.js';
+import { mapSeries } from '#utils/async.js';
 import {
   convertMicrosecondsToMs,
   convertMsToWholeSeconds,
@@ -28,7 +34,7 @@ import {
 import { sha256, timingSafeEqual } from '#utils/hash.js';
 import { assertUuid, uuidv7 } from '#utils/id.js';
 import { ALPHABET, randomString } from '#utils/random.js';
-import { toMailbox } from '#utils/string.js';
+import { normalizePhone, toMailbox } from '#utils/string.js';
 import {
   isFunction,
   isObject,
@@ -38,7 +44,11 @@ import {
 import { toValidEmail } from '#utils/validate.js';
 import { inspect } from 'node:util';
 
-// What each type of contact is checked, counted and sent by. Another type, such as a phone, is one more record here.
+function toPhone(value) {
+  return normalizePhone(value, { isInternational: true });
+}
+
+// What each type of contact is checked, counted and sent by. Another type is one more record here.
 const CONTACT_TYPES = Object.freeze({
   [CONTACT_TYPE.EMAIL]: Object.freeze({
     normalize: toValidEmail,
@@ -46,11 +56,21 @@ const CONTACT_TYPES = Object.freeze({
     channel: NOTIFICATION_CHANNEL.EMAIL,
     notificationType: NOTIFICATION_TYPE.USER_VERIFY_EMAIL,
   }),
+  [CONTACT_TYPE.PHONE]: Object.freeze({
+    normalize: toPhone,
+    toMailbox: toPhone,
+    channel: NOTIFICATION_CHANNEL.SMS,
+    notificationType: NOTIFICATION_TYPE.USER_VERIFY_PHONE,
+  }),
 });
 
 const DURATION_KEYS = Object.freeze(['ttl', 'cooldown', 'dailyWindow']);
 const COUNT_KEYS = Object.freeze(['maxAttempts', 'dailyLimit', 'addressDailyLimit']);
 
+const TYPE_CAP_KEY = 'verification-cap';
+const TYPE_CAP_MESSAGE = 'The codes of a contact type reached config.verification.typeDailyLimits: no code of it goes until the oldest leaves the window, and a flood of accounts may be behind it';
+
+const KEY_SEPARATOR = ':';
 const HASH_SEPARATOR = ':';
 const CODE_KEY_PREFIX = 'verification-code:';
 const CODE_REGEXP = new RegExp(`^[0-9]{${VERIFICATION_CODE_LENGTH}}$`);
@@ -89,6 +109,14 @@ const USER_COUNT_SQL = `
   WHERE user_id = :userId AND created_at > CURRENT_TIMESTAMP(3) - INTERVAL :windowMicroseconds MICROSECOND
 `;
 
+// Through the index of the moment, as the cleanup reads: the codes of every user within the window, of one type.
+const TYPE_COUNT_SQL = `
+  SELECT COUNT(*) AS count,
+    TIMESTAMPDIFF(MICROSECOND, CURRENT_TIMESTAMP(3), MIN(created_at) + INTERVAL :windowMicroseconds MICROSECOND) AS wait_microseconds
+  FROM verification_codes FORCE INDEX (idx_verification_codes_created)
+  WHERE created_at > CURRENT_TIMESTAMP(3) - INTERVAL :windowMicroseconds MICROSECOND AND contact_type = :contactType
+`;
+
 // A code of a deleted user still counts: an account deleted and made again would start the count of the mailbox anew.
 const ADDRESS_COUNT_SQL = `
   SELECT COUNT(*) AS count,
@@ -125,7 +153,7 @@ const TAKE_OLD_SQL = `
   FOR UPDATE SKIP LOCKED
 `;
 
-const DELIVERY_SQL = 'SELECT status FROM notifications WHERE dedup_key = :dedupKey AND user_id = :userId';
+const DELIVERY_SQL = 'SELECT status, delivered_at, undelivered_at FROM notifications WHERE dedup_key = :dedupKey AND user_id = :userId';
 
 // At the start: a setting nobody can read would only show itself on the first code.
 export function assertVerificationConfig(config) {
@@ -140,6 +168,14 @@ export function assertVerificationConfig(config) {
 
   if (!isValid) {
     throw new TypeError(`config.verification requires ${DURATION_KEYS.join(', ')} to be durations above zero and ${COUNT_KEYS.join(', ')} positive integers`);
+  }
+
+  const { typeDailyLimits } = verification;
+  const isTypeLimitValid = isObject(typeDailyLimits)
+    && Object.entries(typeDailyLimits).every(([type, limit]) => Object.hasOwn(CONTACT_TYPES, type) && isPositiveInteger(limit));
+
+  if (!isTypeLimitValid) {
+    throw new TypeError('config.verification requires typeDailyLimits to map values of CONTACT_TYPE to positive integers');
   }
 
   if (convertStringToMs(verification.ttl) > convertStringToMs(verification.dailyWindow)) {
@@ -185,9 +221,20 @@ function toCountdown(microseconds) {
   return convertMsToWholeSeconds(convertMicrosecondsToMs(microseconds), COUNTDOWN);
 }
 
-function refuse(waitMicroseconds) {
+// The cap of a contact type, carried by the refusal it caused to the caller, who tells it once its transaction is over.
+export class VerificationCapError extends Error {
+  constructor({ contactType, limit }) {
+    super(TYPE_CAP_MESSAGE);
+    this.name = 'VerificationCapError';
+    this.contactType = contactType;
+    this.limit = limit;
+  }
+}
+
+function refuse(waitMicroseconds, cause) {
   return new AppError(ERROR_CODE.RATE_LIMIT_ERROR, {
     headers: { [HEADER.RETRY_AFTER]: String(convertMsToWholeSeconds(convertMicrosecondsToMs(waitMicroseconds))) },
+    cause,
   });
 }
 
@@ -231,8 +278,48 @@ function readCapWait({ count, waitMicroseconds }, limit) {
     : 0;
 }
 
+async function readTypeWait(contactType, verification) {
+  const limit = verification.typeDailyLimits[contactType];
+
+  if (limit === undefined) {
+    return 0;
+  }
+
+  const [typeCount] = await readRows(TYPE_COUNT_SQL, {
+    contactType,
+    windowMicroseconds: convertStringToMicroseconds(verification.dailyWindow),
+  });
+
+  return readCapWait(typeCount, limit);
+}
+
+// For the caller of sendVerificationCode(), after its transaction: an alert never runs inside one, and a refusal commits
+// nothing whose afterCommit() would tell it. Told without waiting for the channels: the user waits for the answer.
+export async function alertVerificationCap(error) {
+  const cap = error?.cause;
+
+  if (!(cap instanceof VerificationCapError)) {
+    return false;
+  }
+
+  await alert({
+    title: 'Verification codes reached their daily cap',
+    dedupeKey: [TYPE_CAP_KEY, cap.contactType].join(KEY_SEPARATOR),
+    throttleClass: THROTTLE_CLASS.FAILURE,
+    isDetached: true,
+    error: { message: TYPE_CAP_MESSAGE, contactType: cap.contactType, limit: cap.limit },
+  });
+
+  return true;
+}
+
 // One refusal with the longest of the waits that apply: a client that waited out a shorter one would be refused again.
-async function assertMayIssue({ userId, live, addressHash }, config) {
+async function assertMayIssue({
+  userId,
+  contactType,
+  live,
+  addressHash,
+}, config) {
   const { verification } = config;
   const userCount = await readUserCount(userId, verification);
   const [addressCount] = await readRows(ADDRESS_COUNT_SQL, {
@@ -240,14 +327,19 @@ async function assertMayIssue({ userId, live, addressHash }, config) {
     addressHash,
     windowMicroseconds: convertStringToMicroseconds(verification.dailyWindow),
   });
+  const typeWait = await readTypeWait(contactType, verification);
   const wait = Math.max(
     readCooldownWait(live, config),
     readCapWait(userCount, verification.dailyLimit),
     readCapWait(addressCount, verification.addressDailyLimit),
+    typeWait,
   );
+  const cause = typeWait > 0
+    ? new VerificationCapError({ contactType, limit: verification.typeDailyLimits[contactType] })
+    : undefined;
 
   if (wait > 0) {
-    throw refuse(wait);
+    throw refuse(wait, cause);
   }
 
   return true;
@@ -263,13 +355,27 @@ async function readResendIn(userId, live, { verification }) {
   return toCountdown(Math.max(cooldown, readCapWait(userCount, verification.dailyLimit)));
 }
 
+function toMessageDedupKey(codeId, kind) {
+  return toChannelDedupKey(`${CODE_KEY_PREFIX}${codeId}`, kind.channel);
+}
+
+// A report of the provider outranks the status: a message it took may still fail to reach the phone.
+function readDeliveryState(row) {
+  if (row.undeliveredAt !== null) {
+    return DELIVERY_STATE.UNDELIVERABLE;
+  }
+
+  return row.deliveredAt === null
+    ? DELIVERY_STATES[row.status]
+    : DELIVERY_STATE.DELIVERED;
+}
+
 async function readDelivery(userId, live, kind) {
-  const dedupKey = toChannelDedupKey(`${CODE_KEY_PREFIX}${live.id}`, kind.channel);
-  const [row = null] = await readRows(DELIVERY_SQL, { dedupKey, userId });
+  const [row = null] = await readRows(DELIVERY_SQL, { dedupKey: toMessageDedupKey(live.id, kind), userId });
 
   return row === null
     ? DELIVERY_STATE.UNDELIVERABLE
-    : DELIVERY_STATES[row.status];
+    : readDeliveryState(row);
 }
 
 async function readState(userId, contactType, kind) {
@@ -311,6 +417,16 @@ async function insertCode({
   return { id, expiresAt: toUtcIso(expiresAt) };
 }
 
+// A message of a code nobody can type any more goes no more, but for the attempt a worker already holds: an SMS is paid for.
+async function retireCodes(live, kind) {
+  await writeRows(RETIRE_SQL, { ids: live.map((row) => row.id) });
+
+  return mapSeries(live, (row) => cancelOutboxRow(OUTBOX_QUEUE.NOTIFICATIONS, {
+    dedupKey: toMessageDedupKey(row.id, kind),
+    reason: NOTIFICATION_CANCEL_REASON.REPLACED,
+  }));
+}
+
 // The message commits with its code or neither does: a code nobody was sent would hold the cooldown.
 async function sendCode(inserted, {
   userId,
@@ -331,7 +447,7 @@ async function sendCode(inserted, {
   });
 
   if (!written.length) {
-    throw new Error(`sendVerificationCode() wrote no message: the ${kind.channel} channel is off, and a code is sent only while it is on`);
+    throw new Error(`sendVerificationCode() wrote no message: the ${kind.channel} channel is off or sends nothing to the address, and a code goes only where its message does`);
   }
 
   return written;
@@ -358,10 +474,15 @@ export async function sendVerificationCode({ userId, contactType, address } = {}
   const live = await readLiveCodes(userId, contactType);
   const addressHash = sha256(kind.toMailbox(normalized));
 
-  await assertMayIssue({ userId, live: live[0], addressHash }, config);
+  await assertMayIssue({
+    userId,
+    contactType,
+    live: live[0],
+    addressHash,
+  }, config);
 
   if (live.length) {
-    await writeRows(RETIRE_SQL, { ids: live.map((row) => row.id) });
+    await retireCodes(live, kind);
   }
 
   const code = randomString(VERIFICATION_CODE_LENGTH, ALPHABET.DIGITS);

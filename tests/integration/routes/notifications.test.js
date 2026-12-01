@@ -23,6 +23,7 @@ import {
   runInTransaction,
   signIn,
 } from '#root/tests/helper/session.js';
+import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
 import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
 import { toDate } from '#utils/date.js';
@@ -38,6 +39,19 @@ const { up } = bindMigrator(testDb);
 
 const NOTIFICATIONS_URL = '/api/v1/notifications';
 const READ_ALL_URL = `${NOTIFICATIONS_URL}/read`;
+const CHANNELS_URL = `${NOTIFICATIONS_URL}/channels`;
+
+// Nothing is sent: the settings of SMTP and of the SMS providers only turn their channels on.
+const CHANNELS_ENV = Object.freeze({
+  APP_SMTP_HOST: '127.0.0.1',
+  APP_SMTP_PORT: '2525',
+  APP_SMTP_FROM: 'noreply@app.test',
+  ...SMS_TEST_ENV,
+});
+
+// A phone a code has confirmed, of the country of config.notification.sms.callingCodes, with SMS muted.
+const PHONE_SQL = 'UPDATE users SET phone = :phone, phone_verified_at = CURRENT_TIMESTAMP(3), is_sms_muted = TRUE WHERE id = :id';
+const PHONE = '+380671234567';
 
 const FIELDS = Object.freeze(['body', 'createdAt', 'id', 'isRead', 'readAt', 'title', 'type', 'url']);
 
@@ -334,6 +348,49 @@ describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, (
     await insertAll(fastify, user.userId, [LISTED[0]]);
     await readAppRows(fastify, DELETE_USER_SQL, { id: user.userId });
     assertUnauthenticated(await send(fastify, user.device, listRequest()));
+  });
+});
+
+describe('GET /api/v1/notifications/channels', { skip: testRedis.skip || testDb.skip }, () => {
+  before(() => up());
+
+  test('answers the channels that are on, as the user has each: the inbox always, email and SMS by the contacts a code has confirmed and the flags the user has set', async (t) => {
+    const fastify = await openRouteApp(t, testDb, { env: CHANNELS_ENV });
+    const userId = await insertUser(fastify, { email: `${uuidv7()}@mail.test`, emailVerifiedAt: new Date() });
+
+    await readAppRows(fastify, PHONE_SQL, { id: userId, phone: PHONE });
+
+    const response = await send(fastify, await signIn(fastify, { userId }), { method: 'GET', url: CHANNELS_URL });
+
+    assert.deepEqual(readData(response), [
+      {
+        channel: NOTIFICATION_CHANNEL.WEB,
+        isMutable: false,
+        isMuted: false,
+        isReachable: true,
+      },
+      {
+        channel: NOTIFICATION_CHANNEL.EMAIL,
+        isMutable: true,
+        isMuted: false,
+        isReachable: true,
+      },
+      {
+        channel: NOTIFICATION_CHANNEL.SMS,
+        isMutable: true,
+        isMuted: true,
+        isReachable: true,
+      },
+    ]);
+    assert.equal(response.headers['cache-control'], 'no-store');
+  });
+
+  test('answers 401 AUTHENTICATION_ERROR once the row of the user is gone while their session is still taken for alive', async (t) => {
+    const fastify = await openRouteApp(t, testDb, { env: CHANNELS_ENV });
+    const user = await signInUser(fastify);
+
+    await readAppRows(fastify, DELETE_USER_SQL, { id: user.userId });
+    assertUnauthenticated(await send(fastify, user.device, { method: 'GET', url: CHANNELS_URL }));
   });
 });
 

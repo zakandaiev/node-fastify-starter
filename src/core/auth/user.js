@@ -8,17 +8,26 @@ import { camelToSnakeKey } from '#utils/case.js';
 import { assertUuid, isUuid } from '#utils/id.js';
 import { isNonEmptyArray } from '#utils/type.js';
 
-// The language and the time zone too, which a change of the profile compares with the locked row, and the key of the
-// avatar: a change of it removes the file the locked row names.
+// The language and the time zone too, which a change of the profile compares with the locked row, the key of the avatar:
+// a change of it removes the file the locked row names, and the contacts and the muted flags the channels of notify()
+// read under the lock.
 export const ACCOUNT_FIELDS = Object.freeze([
   'id',
   'email',
   'emailVerifiedAt',
   'emailUndeliverableAt',
+  'phone',
+  'phoneVerifiedAt',
+  'telegramChatId',
+  'telegramLinkedAt',
+  'telegramUndeliverableAt',
   'firstName',
   'lastName',
   'locale',
   'timezone',
+  'isEmailMuted',
+  'isSmsMuted',
+  'isTelegramMuted',
   'avatarKey',
   'status',
 ]);

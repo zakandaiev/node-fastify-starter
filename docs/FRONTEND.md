@@ -124,7 +124,7 @@ live sessions (`isCurrent` marks this one). `DELETE /api/v1/sessions/:id` ends o
 
 - `PATCH /api/v1/users/me` takes `firstName`, `lastName`, `locale` (`en`, `uk`), `timezone` (as
   `Intl.DateTimeFormat().resolvedOptions().timeZone` gives it) and `avatar` ([Files](#files)); the email changes only by
-  a code ([Confirming an email](#confirming-an-email)). A name
+  a code, and the phone too ([Confirming a contact](#confirming-a-contact)). A name
   is one word of letters, a hyphen or an apostrophe inside, up to 40 characters. `locale` and `timezone` shape the
   notifications (English and UTC without them).
 - `DELETE /api/v1/users/me` deletes the account and ends every session; its `204` clears the cookies.
@@ -132,9 +132,10 @@ live sessions (`isCurrent` marks this one). `DELETE /api/v1/sessions/:id` ends o
   deletes those who hold no scope one lacks, never oneself (`403`). An email set here counts as confirmed. A block ends
   every session and keeps the person out; a deletion is no ban.
 
-## Confirming an email
+## Confirming a contact
 
-While the server sends email, a user sets or confirms their email by a code; without it these routes answer `404`.
+While the server sends email, a user sets or confirms their email by a code; without it these routes answer `404`. A
+phone works the same way under `/api/v1/users/me/phone` with `{ "phone" }` while the server sends SMS, below the steps.
 
 1. `POST /api/v1/users/me/email/code` with `{ "email": "anna@example.com" }` sends 6 digits there and answers
    `{ expiresIn, resendIn }` in seconds. The profile does not change yet.
@@ -151,11 +152,35 @@ While the server sends email, a user sets or confirms their email by a code; wit
   `409 CODE_INVALID` with `data.attemptsLeft` (`0`: used up); `409 CODE_EXPIRED` (send a new code); `422` on `email`
   (another account holds it); `409 CONTACT_TAKEN` (an admin address no sign-in identity of the user confirms).
 - A new code ends the one before it; the code is one string of digits, without spaces.
-- A changed email is told in the inbox, and to the old address while it was confirmed and took mail; a provider sign-in
-  with the new address then signs into
-  this account.
+- A changed email is told in the inbox and the linked Telegram chat, and to the old address while it was confirmed and
+  took mail; a provider sign-in with the new address then signs into this account.
 - `emailUndeliverableAt` of the user is set when the mail server refused the email for good, with a notice in the inbox:
   mail still goes there and a delivery clears it. Show a banner that asks to confirm the address again or to change it.
+
+**A phone** goes in E.164 with its `+` (`+380671234567`; spaces, dots, hyphens and brackets are taken) and comes back
+as `phone`, with `phoneVerifiedAt`; `DELETE /api/v1/users/me/phone` removes it at any time (`204`).
+
+- `delivery` adds `delivered`: the provider reported the SMS reached the phone. `sent` may stay for good, as some
+  networks report nothing; `undeliverable` asks to check the number.
+- `422` on `phone` with `operator: "callingCode"` and the codes in `operatorValue`: the server does not text that
+  country, or no provider reaches the number. All users together take a daily cap of SMS: past it, `429` for everyone.
+- Another account may hold the same number; a phone signs nobody in.
+
+## Linking Telegram
+
+While the server has a bot, a user links a Telegram chat; without it, the link route answers `404`.
+
+1. `POST /api/v1/users/me/telegram/link` answers `{ url, expiresIn }`: open `url` (`https://t.me/<bot>?start=…`) at
+   once, as a link or a QR code, and show it to nobody else: whoever presses Start in it first gets the notices of the
+   account. It lasts `expiresIn` seconds and links one chat; a new link ends the one before it; 3 a minute (`429`).
+2. The user presses Start in Telegram. Poll `GET /api/v1/users/me` until `telegramLinkedAt` is set or changes, up to
+   `expiresIn`; the chat hears it too.
+
+- Another chat replaces the linked one. A chat linked to another account stays there, and the bot says so in the chat;
+  `/stop` sent in a chat unlinks it.
+- `telegramUndeliverableAt` is set while the user blocks the bot: ask them to unblock it (Restart in the chat).
+- `DELETE /api/v1/users/me/telegram` unlinks (`204`), with or without a bot; the inbox, a confirmed email and the chat,
+  unless it blocked the bot, are told.
 
 ## Files
 
@@ -185,9 +210,15 @@ provider's picture fills an empty avatar a moment after a sign-up, a merge or a 
 - `GET /api/v1/notifications` (newest first, filter `isRead`) gives `title`, `body` and `url` (a path or `null`) in the
   language and the time zone of the profile at each read. A badge is `pagination.total` of `?isRead=false&limit=1`.
 - `PUT /api/v1/notifications/:id/read` marks one read, `PUT /api/v1/notifications/read` all.
-- The notices of a new sign-in method and of a changed email link to `/settings/sessions` (`config.notification.links`):
-  build that page to end a stranger's session. The notice of an email that bounces links to `/settings/email`.
-- Nothing is pushed: read the count again. An email goes a moment later, to a confirmed address only.
+- The notices of a new sign-in method, a changed email and a linked or unlinked Telegram chat link to
+  `/settings/sessions` (`config.notification.links`): build that page to end a stranger's session. The notice of an
+  email that bounces links to `/settings/email`, that of a blocked bot to `/settings/notifications`.
+- Nothing is pushed: read the count again. An email or a Telegram message goes a moment later.
+- `GET /api/v1/notifications/channels` lists the channels the server sends by, for a settings page: `channel` (`web`,
+  `email`, `sms`, `telegram`), `isMutable`, `isMuted` and `isReachable` (a notice reaches the user there now: a
+  confirmed contact, a linked chat with the bot unblocked). A mutable channel has a switch:
+  `PATCH /api/v1/users/me` with `isEmailMuted`, `isSmsMuted` or `isTelegramMuted`, `true` or `false`. A switch silences
+  what may be silenced, such as the welcome; security notices and codes still go.
 
 ## Reporting errors
 

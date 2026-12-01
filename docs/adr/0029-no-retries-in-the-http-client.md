@@ -21,4 +21,6 @@ A request of a user waits for every upstream it calls, and a call may have taken
 - A slow upstream costs a request one deadline, never several.
 - Work that must succeed in the end goes into a task (`enqueueTask()`) or a scheduled job, which try again, not into a
   loop around `fetch`.
+- Two calls again are not retries of the client: `withAccessToken()` calls once more with a fresh OAuth token after a
+  `401`, and an SMS goes to the next provider within one attempt only when the one before surely did not send it.
 - `fetchExternal()` also checks that every address DNS gives is public, at every redirect too.

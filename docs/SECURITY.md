@@ -35,6 +35,15 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
   or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20;
   past 30 over, a ban with an alert. One-time codes count their attempts and caps in the database.
+- **[Webhooks](GUIDE.md#sms-providers-and-failover):** a provider's report is taken only with its signature (Twilio:
+  HMAC-SHA1 with the auth token over `APP_PROTOCOL://APP_HOST`, the path, the query and every parameter of the form,
+  compared in constant time, the account checked); a body other than the form is `415`, a form without that signature
+  `401` with a deduped alert. A replayed report
+  changes nothing: the first final one wins. The form parser exists on these routes alone. Telegram's updates need
+  `X-Telegram-Bot-Api-Secret-Token`, an HMAC of the bot token, compared in constant time before the body is read.
+- **[Telegram](GUIDE.md#telegram):** a chat is linked by a deep link of 43 random characters, for 10 minutes and one
+  chat, whose SHA-256 alone is stored; a chat another account holds never moves, and the chat a change or an unlink
+  leaves is told; the chat id is never answered or logged. A user's switches never silence a security notice or a code.
 - **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
   typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
   `pattern` and `format` need `maxLength`; the response schema filters what leaves; a `5xx` in production hides its
@@ -78,8 +87,8 @@ only providers that check PKCE, or add a nonce in `src/core/auth/oauth/`.
 
 `DELETE /api/v1/users/me` and `PUT /api/v1/users/me/email` need a live access token only: an XSS or a leaked Bearer
 token deletes the account, or confirms the attacker's address on it, and a confirmed email lets a provider sign-in with
-it into the account for good. The inbox is told of a change, and the old address too while it was confirmed and took
-mail. **Do:** if needed, compare
+it into the account for good. The inbox and a linked Telegram chat are told of a change, and the old address too
+while it was confirmed and took mail. **Do:** if needed, compare
 `sessions.started_at` with a new limit in `src/config/auth.js`.
 
 ### A code of six digits can be guessed
@@ -89,15 +98,41 @@ ones too; sends that run at the same moment may each pass the last place), all c
 many accounts against one address still has dozens of guesses a day, each sent to that mailbox. **Do:** watch the
 alerts of the rate limits and the mail volume to one address.
 
+### SMS cost money
+
+Any signed-in user may have a code texted to a number, and accounts are free: a flood of accounts spends the caps of
+each (10 codes a user and 20 a number a day) many times over, and numbers of a premium range bill the app. What holds
+it: `callingCodes` of `src/config/notification.js` (the countries texted, `380` by default; a bare `1` takes the
+Caribbean too, `7` Kazakhstan with Russia) and `typeDailyLimits` of `src/config/verification.js` (1,000 SMS codes a
+day for all users, then `429` for everyone and an alert; sends that run at the same moment may pass it by their number,
+at most the pool connections of the API processes). **Do:** list only the countries you serve, keep Twilio's Geo
+Permissions to them and its SMS Pumping Protection on, set the providers' usage alerts.
+
+### A phone is an address, never a proof
+
+A confirmed phone receives notices; it signs nobody in and recovers nothing (SIM swaps, recycled numbers), and two
+accounts may hold one number. An XSS or a leaked Bearer token can confirm the attacker's number on an account, as it can
+an email. The delivery state of a code (`delivered`, `undeliverable`) tells whoever sent it whether a stranger's
+handset is on, within the caps above. Providers keep the text of each SMS, the code too. **Do:** never make a phone a
+factor of sign-in without a step of its own.
+
+### The link of a Telegram chat goes to whoever opens it
+
+Whoever presses Start in the link of `POST /api/v1/users/me/telegram/link` first, within its 10 minutes, links their
+chat and gets the account's notices there, security notices too; one who opens a stranger's link gives their chat to
+that account until it is unlinked there or the chat sends `/stop`. The inbox and a confirmed email tell of each link,
+and the chat a new one replaces is told unless it blocked the bot. **Do:** show the link to its user alone and open it
+at once; never log or share it.
+
 ### A revoked token still spends its user's quota
 
 The limiter checks the signature, not the session: a thief spends the user's quota until the token ends, 10 minutes
 at most. **Do:** if abused, put the session id into the key.
 
-### Unknown paths, preflights, foreign writes and files are not limited
+### Unknown paths, preflights, foreign writes, files and webhooks are not limited
 
-A `404`, an `OPTIONS` and a write from a foreign `Origin` are answered before the limiter; `GET /upload/<key>` skips
-it. **Do:** limit them at the [proxy](#what-it-must-do).
+A `404`, an `OPTIONS` and a write from a foreign `Origin` are answered before the limiter; `GET /upload/<key>` and
+`POST /api/v1/webhooks/*` skip it. **Do:** limit them at the [proxy](#what-it-must-do).
 
 ### The image decoder runs in the process
 
@@ -161,8 +196,8 @@ The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx ex
   to 4000 bytes, and a `502` after its rotation ends the session.
 - [ ] **Pass 12 MB bodies** to routes with files; buffer requests and cut slow clients: the app gives a request 2
   minutes.
-- [ ] **Limit requests and connections by address:** unknown paths, `OPTIONS`, foreign writes and `/upload/` are
-  limited nowhere else.
+- [ ] **Limit requests and connections by address:** unknown paths, `OPTIONS`, foreign writes, `/upload/` and
+  `/api/v1/webhooks/` are limited nowhere else.
 - [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` ends the session as a theft (nginx: no
   `proxy_next_upstream non_idempotent`).
 - [ ] **Leave the app's security and CORS headers alone:** a second `Access-Control-Allow-Origin` fails in the browser.
@@ -174,8 +209,11 @@ Only `APP_*` variables, read by `initEnv()` of `src/config/env.js` from the proc
 `*.key` and `*.cert` stay out of git and of the image. A wrong variable stops the start, named without its value.
 
 Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_REDIS_PASSWORD`,
-`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_ALERT_TELEGRAM_BOT_TOKEN`,
-`APP_ALERT_*_URL` (posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
+`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
+SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and
+the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot and derives the
+secret of its webhook: a new token needs `npm run telegram:webhook`), `APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL`
+(posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
 
 ### JWT keys
 
@@ -195,7 +233,9 @@ Logs and alerts never carry:
 - the value of a key that `src/utils/sensitive.js` takes for a secret (`token`, `secret`, `key`, `pass`…), in errors
   and audit `meta` too;
 - SQL values at `info`;
-- the credentials, query values and named `secrets` of an upstream address.
+- the credentials, query values and named `secrets` of an upstream address;
+- a phone number, a chat id of Telegram or the text of a message: a provider's error names its HTTP status and code
+  alone, a report its row.
 
 Alerts carry a request's method, path, address, user agent and ids.
 

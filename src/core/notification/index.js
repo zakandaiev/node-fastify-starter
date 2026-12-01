@@ -3,6 +3,7 @@ import { getContext } from '#core/context/index.js';
 import { afterCommit, isInTransaction } from '#core/db/transaction.js';
 import { readRowAddress, SECRET_FIELD, withRowAddress } from '#core/notification/address.js';
 import { findNotificationChannel } from '#core/notification/channels/index.js';
+import { isMutedFor, readSendableRecipient } from '#core/notification/recipient.js';
 import { renderNotification } from '#core/notification/render.js';
 import { findNotificationTemplate } from '#core/notification/templates/index.js';
 import { insertOutboxRow, OUTBOX_DEDUP_KEY_MAX_LENGTH, wakeWorkers } from '#core/outbox/index.js';
@@ -19,7 +20,7 @@ import {
 } from '#utils/type.js';
 import { inspect } from 'node:util';
 
-const SIGNATURE = 'notify({ to: { userId, email }, type, payload, channels, dedupKey })';
+const SIGNATURE = 'notify({ to: { userId, <contact> }, type, payload, channels, dedupKey })';
 
 const USER_FIELD = 'userId';
 const DEDUP_KEY_SEPARATOR = ':';
@@ -157,7 +158,11 @@ async function lockRecipient(userId) {
 
 // The right to a channel is a confirmed contact, read under the lock of the user, or the address given for the channel.
 function isEligible({ channel, address }, { template, user, config }) {
-  return isFunction(template[channel.name]) && channel.isEnabled(config) && channel.readRecipient(user, address) !== null;
+  if (!isFunction(template[channel.name]) || !channel.isEnabled(config) || isMutedFor(template, channel, user)) {
+    return false;
+  }
+
+  return readSendableRecipient(channel, user, { address, config }) !== null;
 }
 
 async function insertRow({ channel, address }, {

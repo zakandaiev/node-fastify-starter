@@ -11,6 +11,8 @@ import { createTestDb } from '#root/tests/helper/db.js';
 import { assertTypeError } from '#root/tests/helper/error.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
+import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
 import { omit, pick } from '#utils/object.js';
@@ -28,13 +30,20 @@ const { up } = bindMigrator(testDb);
 
 const SKIP = testDb.skip || testRedis.skip;
 
-const { WEB, EMAIL } = NOTIFICATION_CHANNEL;
+const {
+  WEB,
+  EMAIL,
+  SMS,
+  TELEGRAM,
+} = NOTIFICATION_CHANNEL;
 const BOTH = Object.freeze([WEB, EMAIL]);
 const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
 const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
 const VERIFY = NOTIFICATION_TYPE.USER_VERIFY_EMAIL;
+const VERIFY_PHONE = NOTIFICATION_TYPE.USER_VERIFY_PHONE;
 const EMAIL_CHANGED = NOTIFICATION_TYPE.USER_EMAIL_CHANGED;
 const UNKNOWN_TYPE = 'user.unknown';
+const UNKNOWN_CHANNEL = 'fax';
 const NOTIFICATIONS_TABLE = 'notifications';
 
 // notify() only writes rows: nothing listens on this port, and nothing has to.
@@ -44,13 +53,28 @@ const SMTP_ENV = Object.freeze({
   APP_SMTP_FROM: 'noreply@app.test',
 });
 
+// The same for SMS: no provider is asked for anything, their settings only turn the channel on.
+const PHONE_ENV = Object.freeze({ ...SMTP_ENV, ...SMS_TEST_ENV });
+
+// The same for Telegram: no bot is asked for anything.
+const EVERY_CHANNEL_ENV = Object.freeze({ ...PHONE_ENV, ...TELEGRAM_BOT_ENV });
+
+// The id of a private chat is the id of its Telegram user, above 32 bits.
+const CHAT_ID = 7123456789;
+
 const WELCOME_PAYLOAD = Object.freeze({ firstName: 'Ada' });
 const LINKED_AT = '2026-11-28T10:15:00.000Z';
 const SECRET = '493201';
 
 const TYPED_ADDRESS = ' Ada.Lovelace@Mail.Test ';
 const ADDRESS = 'ada.lovelace@mail.test';
+
+// A number of Ukraine as typed and in E.164; a national form without its country; one of the US, which the calling codes
+// of the app leave out.
+const TYPED_PHONE = ' +380 (50) 123-45-67 ';
 const PHONE = '+380501234567';
+const NATIONAL_PHONE = '050 123 45 67';
+const FOREIGN_PHONE = '+12025550123';
 const CODE = '012345';
 const CODE_PAYLOAD = Object.freeze({ secret: Object.freeze({ code: CODE }), ttlMinutes: 10 });
 const EMAIL_CHANGED_PAYLOAD = Object.freeze({
@@ -64,6 +88,17 @@ const ROLLBACK_MESSAGE = 'The event failed after notify()';
 const OUTSIDE_MESSAGE = /runs inside withTransaction\(\)/;
 
 const ROW_FIELDS = Object.freeze(['user_id', 'channel', 'type', 'payload', 'dedup_key', 'status', 'attempts', 'claim_token', 'read_at', 'last_error']);
+
+const USER_SQL = `
+  INSERT INTO users (
+    id, email, email_verified_at, phone, phone_verified_at, telegram_chat_id, telegram_linked_at, is_email_muted,
+    is_sms_muted, is_telegram_muted
+  )
+  VALUES (
+    :id, :email, :verifiedAt, :phone, :phoneVerifiedAt, :chatId, IF(:chatId IS NULL, NULL, CURRENT_TIMESTAMP(3)), :isEmailMuted,
+    :isSmsMuted, :isTelegramMuted
+  )
+`;
 
 const wakes = [];
 
@@ -85,6 +120,12 @@ const app = SKIP
 const offline = SKIP
   ? null
   : openApp({});
+const phoneApp = SKIP
+  ? null
+  : openApp(PHONE_ENV);
+const everyChannelApp = SKIP
+  ? null
+  : openApp(EVERY_CHANNEL_ENV);
 
 if (!SKIP) {
   before(async () => {
@@ -111,15 +152,32 @@ async function takeWakes() {
   return wakes.splice(0, wakes.indexOf(mark) + 1).slice(0, -1);
 }
 
-async function insertUser({ email = `${uuidv7()}@mail.test`, isConfirmed = true } = {}) {
+async function insertUser({
+  email = `${uuidv7()}@mail.test`,
+  isConfirmed = true,
+  phone = null,
+  isPhoneConfirmed = phone !== null,
+  chatId = null,
+  isEmailMuted = false,
+  isSmsMuted = false,
+  isTelegramMuted = false,
+} = {}) {
   const id = uuidv7();
 
-  await testDb.readRows('INSERT INTO users (id, email, email_verified_at) VALUES (:id, :email, :verifiedAt)', {
+  await testDb.readRows(USER_SQL, {
     id,
     email,
     verifiedAt: isConfirmed
       ? new Date()
       : null,
+    phone,
+    phoneVerifiedAt: isPhoneConfirmed
+      ? new Date()
+      : null,
+    chatId,
+    isEmailMuted,
+    isSmsMuted,
+    isTelegramMuted,
   });
 
   return id;
@@ -147,6 +205,17 @@ function codeOf(userId, email, overrides = {}) {
     type: VERIFY,
     payload: CODE_PAYLOAD,
     channels: [EMAIL],
+    ...overrides,
+  };
+}
+
+// The same for a phone; "phone: null" for the confirmed phone of the user.
+function phoneCodeOf(userId, phone, overrides = {}) {
+  return {
+    to: { userId, phone },
+    type: VERIFY_PHONE,
+    payload: CODE_PAYLOAD,
+    channels: [SMS],
     ...overrides,
   };
 }
@@ -358,6 +427,114 @@ describe('notify: an address of its own', { skip: SKIP }, () => {
   });
 });
 
+describe('notify: an sms', { skip: SKIP }, () => {
+  test('writes the sms row of user.verify_phone pending to the number it is given, in E.164 in the secret of the row, for a user with no confirmed phone, and wakes the workers', async () => {
+    const userId = await insertUser();
+    const written = await notifyIn(phoneApp, phoneCodeOf(userId, TYPED_PHONE));
+    const rows = await readRows(userId);
+
+    assert.deepEqual(readChannels(written), [SMS]);
+    assert.deepEqual(rows.map((row) => pick(row, ['type', 'channel', 'status', 'payload', 'provider', 'provider_message_id'])), [{
+      type: VERIFY_PHONE,
+      channel: SMS,
+      status: OUTBOX_STATUS.PENDING,
+      payload: { ...CODE_PAYLOAD, secret: { code: CODE, recipient: PHONE } },
+      provider: null,
+      provider_message_id: null,
+    }]);
+    assert.deepEqual(await takeWakes(), [NOTIFICATIONS_TABLE]);
+  });
+
+  test('writes the sms row of the confirmed phone of a user for "phone: null", without a number of its own, and none for a phone that is not confirmed or that the calling codes of the app leave out', async () => {
+    const confirmed = await insertUser({ phone: PHONE });
+    const unconfirmed = await insertUser({ phone: PHONE, isPhoneConfirmed: false });
+    const foreign = await insertUser({ phone: FOREIGN_PHONE });
+    const users = [confirmed, unconfirmed, foreign];
+    const written = await mapSeries(users, (userId) => notifyIn(phoneApp, phoneCodeOf(userId, null)));
+    const rows = await mapSeries(users, (userId) => readRows(userId));
+
+    assert.deepEqual(written.map((list) => readChannels(list)), [[SMS], [], []]);
+    assert.deepEqual(rows.map((list) => list.map((row) => [row.channel, row.payload])), [[[SMS, CODE_PAYLOAD]], [], []]);
+    assert.deepEqual(await takeWakes(), [NOTIFICATIONS_TABLE]);
+  });
+
+  test('writes no sms row for a type without an sms template, nor while no provider is on, and the other channels asked for get theirs', async () => {
+    const [welcomed, offlineUser] = await Promise.all([insertUser({ phone: PHONE }), insertUser({ phone: PHONE })]);
+    const welcome = await notifyIn(phoneApp, welcomeOf(welcomed, { channels: [WEB, EMAIL, SMS] }));
+    const offlineWelcome = await notifyIn(app, welcomeOf(offlineUser, { channels: [WEB, SMS] }));
+    const offlineCode = await notifyIn(app, phoneCodeOf(offlineUser, null));
+
+    assert.deepEqual(Object.values(app.config.notification.sms.providers), [null, null]);
+    assert.deepEqual([readChannels(welcome), readChannels(offlineWelcome), offlineCode], [BOTH, [WEB], []]);
+    assert.deepEqual(readChannels(await readRows(welcomed)), [EMAIL, WEB]);
+    assert.deepEqual(readChannels(await readRows(offlineUser)), [WEB]);
+  });
+
+  test('writes no row for a number of its own that the calling codes of the app leave out, nor for one while no provider is on, as for an email while SMTP is off: the number is one, the app does not text it', async () => {
+    const userId = await insertUser({ phone: PHONE });
+
+    assert.deepEqual(await notifyIn(phoneApp, phoneCodeOf(userId, FOREIGN_PHONE)), []);
+    assert.deepEqual(await notifyIn(app, phoneCodeOf(userId, PHONE)), []);
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('refuses with a TypeError a number of its own that is no international number, and one for a type that is not isAddressable, and writes nothing', async () => {
+    const userId = await insertUser({ phone: PHONE });
+    const refusals = [
+      [phoneCodeOf(userId, NATIONAL_PHONE), /requires to\.phone to be an address of the sms channel/],
+      [phoneCodeOf(userId, ''), /requires to\.phone to be an address of the sms channel/],
+      [welcomeOf(userId, { to: { userId, phone: PHONE }, channels: [WEB, SMS] }), /takes an address of its own only for a type whose template is isAddressable/],
+      [phoneCodeOf(userId, PHONE, { channels: [EMAIL] }), /names to\.phone, which no listed channel takes/],
+    ];
+
+    await mapSeries(refusals, ([options, message]) => assert.rejects(notifyIn(phoneApp, options), (error) => assertTypeError(error, message)));
+
+    assert.deepEqual(await readRows(userId), []);
+    assert.deepEqual(await takeWakes(), []);
+  });
+});
+
+describe('notify: a muted channel', { skip: SKIP }, () => {
+  test('writes no row of a type the user may silence for a channel they have muted, the inbox gets its row, and the workers are not woken for none', async () => {
+    const userId = await insertUser({ isEmailMuted: true });
+    const written = await notifyIn(app, welcomeOf(userId));
+
+    assert.deepEqual(readChannels(written), [WEB]);
+    assert.deepEqual(readChannels(await readRows(userId)), [WEB]);
+    assert.deepEqual(await takeWakes(), []);
+  });
+
+  test('writes the rows of a type the user may not silence to the channels they have muted: a security notice to email and Telegram, and the codes of an address and of a phone, and wakes the workers', async () => {
+    const userId = await insertUser({
+      phone: PHONE,
+      chatId: CHAT_ID,
+      isEmailMuted: true,
+      isSmsMuted: true,
+      isTelegramMuted: true,
+    });
+    const notice = await notifyIn(everyChannelApp, {
+      to: { userId },
+      type: LINKED,
+      payload: { providerName: 'Google', ip: '203.0.113.7', linkedAt: LINKED_AT },
+      channels: [WEB, EMAIL, TELEGRAM],
+    });
+    const code = await notifyIn(everyChannelApp, codeOf(userId, null));
+    const phoneCode = await notifyIn(everyChannelApp, phoneCodeOf(userId, null));
+
+    assert.deepEqual([readChannels(notice), readChannels(code), readChannels(phoneCode)], [[WEB, EMAIL, TELEGRAM], [EMAIL], [SMS]]);
+    assert.deepEqual(readChannels(await readRows(userId)), [EMAIL, EMAIL, SMS, TELEGRAM, WEB]);
+    assert.deepEqual(await takeWakes(), [NOTIFICATIONS_TABLE, NOTIFICATIONS_TABLE, NOTIFICATIONS_TABLE]);
+  });
+
+  test('takes the flag of each channel alone: a user who muted SMS still gets the email of a type they may silence', async () => {
+    const userId = await insertUser({ phone: PHONE, isSmsMuted: true });
+
+    assert.deepEqual(readChannels(await notifyIn(phoneApp, welcomeOf(userId))), BOTH);
+    assert.deepEqual(readChannels(await readRows(userId)), [EMAIL, WEB]);
+  });
+});
+
 describe('notify: refusals', { skip: SKIP }, () => {
   test('refuses an unknown type, a channel unknown or repeated, and a wrong recipient, payload or dedupKey with a TypeError, and writes nothing', async () => {
     const userId = await insertUser();
@@ -365,7 +542,7 @@ describe('notify: refusals', { skip: SKIP }, () => {
       [welcomeOf(userId, { type: UNKNOWN_TYPE }), /requires type to be a value of NOTIFICATION_TYPE that has a template/],
       [welcomeOf(userId, { type: 'constructor' }), /requires type/],
       [welcomeOf(userId, { type: undefined }), /requires type/],
-      [welcomeOf(userId, { channels: ['sms'] }), /requires channels/],
+      [welcomeOf(userId, { channels: [UNKNOWN_CHANNEL] }), /requires channels/],
       [welcomeOf(userId, { channels: [WEB, WEB] }), /requires channels/],
       [welcomeOf(userId, { channels: [] }), /requires channels/],
       [welcomeOf(userId, { channels: undefined }), /requires channels/],

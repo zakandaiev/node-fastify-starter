@@ -1,8 +1,13 @@
 import { createConfig } from '#config/index.js';
+import { TELEGRAM_API_URL } from '#config/telegram.js';
 import { LOCALE } from '#enums/locale.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
+import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { convertStringToMs } from '#utils/date.js';
+import { isWebUrl } from '#utils/validate.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -24,8 +29,50 @@ const RELAY_EMAIL = Object.freeze({
 
 const PATH_START = '/';
 
+const NO_SMS_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.KYIVSTAR]: null, [NOTIFICATION_PROVIDER.TWILIO]: null });
+
+const TWILIO_SETTINGS = Object.freeze({
+  apiUrl: 'https://api.twilio.com/2010-04-01',
+  accountSid: TWILIO_TEST_ENV.APP_SMS_TWILIO_ACCOUNT_SID,
+  authToken: TWILIO_TEST_ENV.APP_SMS_TWILIO_AUTH_TOKEN,
+  from: TWILIO_TEST_ENV.APP_SMS_TWILIO_FROM,
+  messagingServiceSid: null,
+});
+
+const TWILIO_SERVICE_SID = `MG${'0123456789abcdef'.repeat(2)}`;
+
+const KYIVSTAR_SETTINGS = Object.freeze({
+  tokenUrl: 'https://api-gateway.kyivstar.ua/idp/oauth2/token',
+  apiUrl: 'https://api-gateway.kyivstar.ua/rest/v1',
+  clientId: KYIVSTAR_TEST_ENV.APP_SMS_KYIVSTAR_CLIENT_ID,
+  clientSecret: KYIVSTAR_TEST_ENV.APP_SMS_KYIVSTAR_CLIENT_SECRET,
+  from: KYIVSTAR_TEST_ENV.APP_SMS_KYIVSTAR_FROM,
+});
+
+const KYIVSTAR_SANDBOX_URL = 'https://api-gateway.kyivstar.ua/sandbox/rest/v1';
+const HTTPS_PROTOCOL = 'https:';
+const CALLING_CODE_REGEXP = /^[1-9][0-9]{0,5}$/;
+
+const TELEGRAM_SETTINGS = Object.freeze({
+  apiUrl: 'https://api.telegram.org',
+  botToken: TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN,
+  botUsername: TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_USERNAME,
+});
+
+const NO_TELEGRAM_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.TELEGRAM]: null });
+
+const WEBHOOK_BODY_LIMIT = 256 * 1024;
+
 function buildConfig(env) {
   return createConfig(createTestEnv(env));
+}
+
+function readTwilioOf(sender) {
+  return buildConfig({ ...TWILIO_TEST_ENV, APP_SMS_TWILIO_FROM: sender }).notification.sms.providers.twilio;
+}
+
+function readProviderUrls(providers) {
+  return Object.values(providers).flatMap((settings) => [settings.apiUrl, settings.tokenUrl]).filter(Boolean);
 }
 
 describe('config.notification', () => {
@@ -54,10 +101,15 @@ describe('config.notification', () => {
     assert.equal(buildConfig().notification.defaultLocale, LOCALE.EN);
   });
 
-  test('points to the home page, the sessions and the page of the email of the site by paths, which the address of the app makes whole', () => {
+  test('points to the home page, the sessions, the page of the email and the settings of the notifications, where a chat of Telegram is linked, by paths of the site, which the address of the app makes whole', () => {
     const { notification, app } = buildConfig({ APP_HOST: 'example.com' });
 
-    assert.deepEqual(notification.links, { home: '/', sessions: '/settings/sessions', email: '/settings/email' });
+    assert.deepEqual(notification.links, {
+      home: '/',
+      sessions: '/settings/sessions',
+      email: '/settings/email',
+      telegram: '/settings/notifications',
+    });
     Object.values(notification.links).forEach((path) => {
       assert.ok(path.startsWith(PATH_START) && !path.startsWith(`${PATH_START}${PATH_START}`), path);
       assert.equal(new URL(path, app.url).origin, app.url, path);
@@ -76,5 +128,124 @@ describe('config.notification', () => {
     assert.equal(overridden.notification.channelTimeout, '1s');
     assert.equal(overridden.notification.defaultLocale, notification.defaultLocale);
     assert.deepEqual(overridden.notification.links, notification.links);
+  });
+
+  test('has every SMS provider off without its settings', () => {
+    assert.deepEqual(buildConfig().notification.sms.providers, NO_SMS_PROVIDERS);
+    assert.deepEqual(createTestConfig().notification.sms.providers, NO_SMS_PROVIDERS);
+  });
+
+  test('turns Twilio on with its account SID, its auth token and its sender, at version 2010-04-01 of its API', () => {
+    assert.deepEqual(buildConfig(TWILIO_TEST_ENV).notification.sms.providers, { ...NO_SMS_PROVIDERS, [NOTIFICATION_PROVIDER.TWILIO]: TWILIO_SETTINGS });
+  });
+
+  test('turns Kyivstar on with its client id, its client secret and its sender, and calls the production server for its token and its API', () => {
+    assert.deepEqual(buildConfig(KYIVSTAR_TEST_ENV).notification.sms.providers, { ...NO_SMS_PROVIDERS, [NOTIFICATION_PROVIDER.KYIVSTAR]: KYIVSTAR_SETTINGS });
+  });
+
+  test('turns both providers on with the settings of both', () => {
+    assert.deepEqual(buildConfig(SMS_TEST_ENV).notification.sms.providers, {
+      [NOTIFICATION_PROVIDER.KYIVSTAR]: KYIVSTAR_SETTINGS,
+      [NOTIFICATION_PROVIDER.TWILIO]: TWILIO_SETTINGS,
+    });
+  });
+
+  test('calls the API of Kyivstar at the server APP_SMS_KYIVSTAR_API_URL names, such as its sandbox, and still takes the token from the production one', () => {
+    const { kyivstar } = buildConfig({ ...KYIVSTAR_TEST_ENV, APP_SMS_KYIVSTAR_API_URL: KYIVSTAR_SANDBOX_URL }).notification.sms.providers;
+
+    assert.deepEqual(kyivstar, { ...KYIVSTAR_SETTINGS, apiUrl: KYIVSTAR_SANDBOX_URL });
+  });
+
+  test('keeps the sender of each provider as it is written: a network tells "Alpha" from "alpha"', () => {
+    const { providers } = buildConfig({ ...SMS_TEST_ENV, APP_SMS_KYIVSTAR_FROM: 'MyShop', APP_SMS_TWILIO_FROM: 'My Shop' }).notification.sms;
+
+    assert.deepEqual([providers.kyivstar.from, providers.twilio.from], ['MyShop', 'My Shop']);
+  });
+
+  test('sends through Twilio from the Messaging Service a sender of "MG" names, with no From number, and from any other sender as typed, with no Messaging Service', () => {
+    assert.deepEqual(readTwilioOf(TWILIO_SERVICE_SID), { ...TWILIO_SETTINGS, from: null, messagingServiceSid: TWILIO_SERVICE_SID });
+    ['+380671234567', 'My Shop', '2FA'].forEach((sender) => {
+      assert.deepEqual(readTwilioOf(sender), { ...TWILIO_SETTINGS, from: sender, messagingServiceSid: null }, sender);
+    });
+  });
+
+  test('calls every provider at an https address', () => {
+    const { sms, telegram } = buildConfig({ ...SMS_TEST_ENV, ...TELEGRAM_BOT_ENV }).notification;
+
+    readProviderUrls({ ...sms.providers, ...telegram.providers }).forEach((address) => {
+      assert.equal(isWebUrl(address), true, address);
+      assert.equal(new URL(address).protocol, HTTPS_PROTOCOL, address);
+    });
+  });
+
+  test('tries Kyivstar first and Twilio after it, and names each provider of the section once', () => {
+    const { failover, providers } = buildConfig(SMS_TEST_ENV).notification.sms;
+
+    assert.deepEqual(failover, [NOTIFICATION_PROVIDER.KYIVSTAR, NOTIFICATION_PROVIDER.TWILIO]);
+    assert.deepEqual(failover.toSorted(), Object.keys(providers).toSorted());
+  });
+
+  test('sends an SMS to the numbers of Ukraine alone, by the calling code 380 without its "+", which no country code opens with 0', () => {
+    const { callingCodes } = buildConfig().notification.sms;
+
+    assert.deepEqual(callingCodes, ['380']);
+    callingCodes.forEach((code) => assert.match(code, CALLING_CODE_REGEXP));
+  });
+
+  test('fetches the access token of a provider again a duration with a unit before it ends, longer than a call of a provider may take', () => {
+    const { tokenRefreshMargin, channelTimeout } = buildConfig().notification;
+
+    assert.ok(convertStringToMs(tokenRefreshMargin) > convertStringToMs(channelTimeout));
+  });
+
+  test('keeps an access token whose answer names no life as if it lived a duration with a unit, half of which, all a token under twice the margin is kept for, outlives a call of a provider', () => {
+    const { defaultTokenLife, channelTimeout } = buildConfig().notification;
+
+    assert.ok(convertStringToMs(defaultTokenLife) / 2 > convertStringToMs(channelTimeout));
+  });
+
+  test('is frozen with the SMS section, its providers and its lists', () => {
+    const { notification } = buildConfig(SMS_TEST_ENV);
+
+    assert.ok(isDeepFrozen(notification.sms));
+    assert.ok(isDeepFrozen(buildConfig().notification.sms));
+  });
+
+  test('has the bot of the Telegram channel off without its settings', () => {
+    assert.deepEqual(buildConfig().notification.telegram.providers, NO_TELEGRAM_PROVIDERS);
+    assert.deepEqual(createTestConfig().notification.telegram.providers, NO_TELEGRAM_PROVIDERS);
+  });
+
+  test('turns the bot on with its token and its username, and calls the Bot API at the address the bot of the alerts is called at', () => {
+    const { notification, alert } = buildConfig(TELEGRAM_BOT_ENV);
+
+    assert.deepEqual(notification.telegram.providers, { [NOTIFICATION_PROVIDER.TELEGRAM]: TELEGRAM_SETTINGS });
+    assert.deepEqual([notification.telegram.providers.telegram.apiUrl, alert.telegramApiUrl], [TELEGRAM_API_URL, TELEGRAM_API_URL]);
+  });
+
+  test('sends a message of Telegram through its one provider, named once', () => {
+    const { failover, providers } = buildConfig(TELEGRAM_BOT_ENV).notification.telegram;
+
+    assert.deepEqual(failover, [NOTIFICATION_PROVIDER.TELEGRAM]);
+    assert.deepEqual(failover.toSorted(), Object.keys(providers).toSorted());
+  });
+
+  test('lets a deep link link a chat for a duration with a unit above zero', () => {
+    assert.ok(convertStringToMs(buildConfig().notification.telegram.linkTtl) > 0);
+  });
+
+  test('reads an update of up to 256 KiB at the webhook of the bot', () => {
+    const { webhookBodyLimit } = buildConfig().notification.telegram;
+
+    assert.equal(webhookBodyLimit, WEBHOOK_BODY_LIMIT);
+    assert.ok(Number.isSafeInteger(webhookBodyLimit));
+  });
+
+  test('is frozen with the Telegram section, its provider and its list, and a test replaces one value of it', () => {
+    const overridden = createTestConfig({ notification: { telegram: { ...buildConfig().notification.telegram, linkTtl: '1s' } } });
+
+    assert.ok(isDeepFrozen(buildConfig(TELEGRAM_BOT_ENV).notification.telegram));
+    assert.ok(isDeepFrozen(buildConfig().notification.telegram));
+    assert.equal(overridden.notification.telegram.linkTtl, '1s');
   });
 });

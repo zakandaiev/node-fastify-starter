@@ -112,3 +112,21 @@ export function decodeFormValue(text) {
     ? decodeUrlComponent(text.replace(PLUS_REGEXP, SPACE))
     : null;
 }
+
+// A body of application/x-www-form-urlencoded as Fastify gives a query: an object without a prototype, so "__proto__" is
+// one more name, and a name given twice holds the list of its values.
+export function parseFormText(text) {
+  if (!isString(text)) {
+    throw new TypeError('parseFormText(text) requires the text of a form body');
+  }
+
+  const params = Object.create(null);
+
+  new URLSearchParams(text).forEach((value, name) => {
+    params[name] = Object.hasOwn(params, name)
+      ? [params[name], value].flat()
+      : value;
+  });
+
+  return params;
+}

@@ -1,5 +1,7 @@
 import { resolveLocale, resolveTimeZone } from '#core/notification/locale.js';
+import { SMS_MAX_LENGTH } from '#core/notification/sms.js';
 import { findNotificationTemplate } from '#core/notification/templates/index.js';
+import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { isFunction, isNonEmptyString, isObject } from '#utils/type.js';
 import { isSafeRedirectPath } from '#utils/validate.js';
@@ -11,7 +13,27 @@ const SIGNATURE = 'renderNotification({ type, channel, payload, locale, timeZone
 const MESSAGE_FIELDS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: Object.freeze(['title', 'body']),
   [NOTIFICATION_CHANNEL.EMAIL]: Object.freeze(['subject', 'text', 'html']),
+  [NOTIFICATION_CHANNEL.SMS]: Object.freeze(['text']),
+  [NOTIFICATION_CHANNEL.TELEGRAM]: Object.freeze(['text']),
 });
+
+// The longest text a channel takes: an SMS of one segment, a message of the Bot API.
+const TEXT_MAX_LENGTHS = Object.freeze({
+  [NOTIFICATION_CHANNEL.SMS]: SMS_MAX_LENGTH,
+  [NOTIFICATION_CHANNEL.TELEGRAM]: TELEGRAM_MAX_LENGTH,
+});
+
+function findChannelFault(channel, message) {
+  if (channel === NOTIFICATION_CHANNEL.WEB && !(message.url === null || isSafeRedirectPath(message.url))) {
+    return 'a "url" that is a path of the site or null';
+  }
+
+  const maxLength = TEXT_MAX_LENGTHS[channel];
+
+  return maxLength !== undefined && message.text.length > maxLength
+    ? `a "text" of at most ${maxLength} characters`
+    : null;
+}
 
 function findMessageFault(channel, message) {
   if (!isObject(message)) {
@@ -20,15 +42,9 @@ function findMessageFault(channel, message) {
 
   const field = MESSAGE_FIELDS[channel].find((key) => !isNonEmptyString(message[key]));
 
-  if (field) {
-    return `a non-empty string "${field}"`;
-  }
-
-  const isSitePath = message.url === null || isSafeRedirectPath(message.url);
-
-  return channel === NOTIFICATION_CHANNEL.WEB && !isSitePath
-    ? 'a "url" that is a path of the site or null'
-    : null;
+  return field
+    ? `a non-empty string "${field}"`
+    : findChannelFault(channel, message);
 }
 
 // The locale and the zone of the user may be anything stored: the template gets one of its own languages and a zone

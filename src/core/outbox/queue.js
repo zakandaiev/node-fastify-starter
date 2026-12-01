@@ -14,6 +14,7 @@ export const OUTBOX_QUEUE = Object.freeze({
     successAtColumn: 'sent_at',
     hasChannel: true,
     hasUser: true,
+    hasDelivery: true,
   }),
   TASKS: Object.freeze({
     label: 'Task',
@@ -24,6 +25,7 @@ export const OUTBOX_QUEUE = Object.freeze({
     successAtColumn: 'done_at',
     hasChannel: false,
     hasUser: true,
+    hasDelivery: false,
   }),
 });
 

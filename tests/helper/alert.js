@@ -107,7 +107,8 @@ function recordRequests(requests, respond) {
     const chunks = [];
 
     request.on('data', (chunk) => chunks.push(chunk));
-    request.on('end', () => {
+    // respond may give a promise of its answer: a test does what has to happen while the sender waits for the alert.
+    request.on('end', async () => {
       const received = {
         method: request.method,
         path: request.url,
@@ -116,7 +117,7 @@ function recordRequests(requests, respond) {
       };
 
       requests.push(received);
-      writeAnswer(response, respond(received) ?? answerByDefault(received));
+      writeAnswer(response, (await respond(received)) ?? answerByDefault(received));
     });
   }
 

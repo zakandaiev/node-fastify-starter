@@ -5,6 +5,7 @@ import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import {
+  listNotificationChannels,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -27,6 +28,8 @@ import {
   runInApp,
   runInTransaction,
 } from '#root/tests/helper/session.js';
+import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
 import { uuidv7 } from '#utils/id.js';
@@ -48,6 +51,7 @@ const SIGNATURE = Object.freeze({
   LIST: 'listNotifications(userId, payload)',
   MARK: 'markNotificationRead({ userId, id })',
   MARK_ALL: 'markAllNotificationsRead(userId)',
+  CHANNELS: 'listNotificationChannels(userId)',
 });
 
 const A_USER = 'a user';
@@ -69,6 +73,45 @@ const QUERY_VALUES_MESSAGE = 'Database query with its values';
 const ROW_SQL = 'SELECT * FROM notifications WHERE id = :id';
 const USER_ROWS_SQL = 'SELECT id, read_at, updated_at FROM notifications WHERE user_id = :userId ORDER BY id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
+const CHANNELS_SQL = `
+  UPDATE users
+  SET
+    phone = :phone,
+    phone_verified_at = :phoneVerifiedAt,
+    telegram_chat_id = :chatId,
+    telegram_linked_at = :linkedAt,
+    telegram_undeliverable_at = :blockedAt,
+    is_email_muted = :isEmailMuted,
+    is_sms_muted = :isSmsMuted,
+    is_telegram_muted = :isTelegramMuted
+  WHERE id = :id
+`;
+
+// Nothing is sent: the settings of SMTP, of the SMS providers and of the bot only turn their channels on.
+const CHANNELS_ENV = Object.freeze({
+  APP_SMTP_HOST: '127.0.0.1',
+  APP_SMTP_PORT: '2525',
+  APP_SMTP_FROM: 'noreply@app.test',
+  ...SMS_TEST_ENV,
+  ...TELEGRAM_BOT_ENV,
+});
+
+const VERIFIED_AT = new Date('2026-11-19T10:00:00.000Z');
+const BLOCKED_AT = new Date('2026-11-20T08:00:00.000Z');
+
+// A number of the country of config.notification.sms.callingCodes, and one of a country the list leaves out.
+const PHONE = '+380671234567';
+const FOREIGN_PHONE = '+12025550123';
+
+// The ids of private chats, which are the ids of their Telegram users: one chat belongs to one account.
+const CHAT_IDS = Object.freeze([7123456789, 7123456790, 7123456791]);
+
+const INBOX = freezeDeep({
+  channel: NOTIFICATION_CHANNEL.WEB,
+  isMutable: false,
+  isMuted: false,
+  isReachable: true,
+});
 
 let fastify = null;
 
@@ -107,6 +150,56 @@ function markAll(userId) {
   return runInApp(fastify, () => markAllNotificationsRead(userId));
 }
 
+function listChannels(app, userId) {
+  return runInApp(app, () => listNotificationChannels(userId));
+}
+
+// A user with the contacts a code has confirmed, the chat a deep link has linked, a bot they may have blocked there, and the
+// flags of the channels they have set.
+async function insertChannelUser(app, {
+  isEmailConfirmed = false,
+  phone = null,
+  chatId = null,
+  isBotBlocked = false,
+  isEmailMuted = false,
+  isSmsMuted = false,
+  isTelegramMuted = false,
+} = {}) {
+  const confirmedEmail = isEmailConfirmed
+    ? { email: `${uuidv7()}@mail.test`, emailVerifiedAt: VERIFIED_AT }
+    : {};
+  const userId = await insertUser(app, confirmedEmail);
+
+  await readAppRows(app, CHANNELS_SQL, {
+    id: userId,
+    phone,
+    phoneVerifiedAt: phone === null
+      ? null
+      : VERIFIED_AT,
+    chatId,
+    linkedAt: chatId === null
+      ? null
+      : VERIFIED_AT,
+    blockedAt: isBotBlocked
+      ? BLOCKED_AT
+      : null,
+    isEmailMuted,
+    isSmsMuted,
+    isTelegramMuted,
+  });
+
+  return userId;
+}
+
+function settingOf(channel, { isMuted = false, isReachable = true } = {}) {
+  return {
+    channel,
+    isMutable: true,
+    isMuted,
+    isReachable,
+  };
+}
+
 // What the service gives for a row: its moments as the driver reads them, its web message rendered for the user.
 function describeNotification(row, { locale = null, timezone = null } = {}) {
   const message = runInApp(fastify, () => renderNotification({
@@ -142,11 +235,13 @@ function listWrongCalls(userId) {
     [() => listNotifications(), idRefusal(SIGNATURE.LIST, A_USER)],
     [() => markNotificationRead(), idRefusal(SIGNATURE.MARK, A_USER)],
     [() => markAllNotificationsRead(), idRefusal(SIGNATURE.MARK_ALL, A_USER)],
+    [() => listNotificationChannels(), idRefusal(SIGNATURE.CHANNELS, A_USER)],
     ...wrongIds.flatMap((wrong) => [
       [() => listNotifications(wrong, {}), idRefusal(SIGNATURE.LIST, A_USER)],
       [() => markNotificationRead({ userId: wrong, id }), idRefusal(SIGNATURE.MARK, A_USER)],
       [() => markNotificationRead({ userId, id: wrong }), idRefusal(SIGNATURE.MARK, A_NOTIFICATION)],
       [() => markAllNotificationsRead(wrong), idRefusal(SIGNATURE.MARK_ALL, A_USER)],
+      [() => listNotificationChannels(wrong), idRefusal(SIGNATURE.CHANNELS, A_USER)],
     ]),
   ];
 }
@@ -274,6 +369,72 @@ describe('the service of notifications', { skip: testRedis.skip || testDb.skip }
 
     await keeper.release();
     assert.deepEqual([listed.data.length, isMarked, count], [ids.length, true, 1]);
+  });
+
+  test('lists the channels that are on, in the order of their registry, as the user has each: the inbox always reaches them and has no flag, the others by the flags the user has set and the contacts they have, a chat of Telegram whose bot they have not blocked among them', async (t) => {
+    const app = await testDb.buildApp({ db: SMALL_POOL, env: CHANNELS_ENV });
+
+    t.after(() => app.close());
+
+    const users = await mapSeries([
+      {
+        isEmailConfirmed: true,
+        phone: PHONE,
+        chatId: CHAT_IDS[0],
+        isSmsMuted: true,
+        isTelegramMuted: true,
+      },
+      { isEmailMuted: true, isSmsMuted: true },
+      {
+        isEmailConfirmed: true,
+        phone: FOREIGN_PHONE,
+        chatId: CHAT_IDS[1],
+        isBotBlocked: true,
+        isEmailMuted: true,
+      },
+    ], (user) => insertChannelUser(app, user));
+    const lists = await mapSeries(users, (userId) => listChannels(app, userId));
+
+    assert.deepEqual(lists, [
+      [
+        INBOX,
+        settingOf(NOTIFICATION_CHANNEL.EMAIL),
+        settingOf(NOTIFICATION_CHANNEL.SMS, { isMuted: true }),
+        settingOf(NOTIFICATION_CHANNEL.TELEGRAM, { isMuted: true }),
+      ],
+      [
+        INBOX,
+        settingOf(NOTIFICATION_CHANNEL.EMAIL, { isMuted: true, isReachable: false }),
+        settingOf(NOTIFICATION_CHANNEL.SMS, { isMuted: true, isReachable: false }),
+        settingOf(NOTIFICATION_CHANNEL.TELEGRAM, { isReachable: false }),
+      ],
+      [
+        INBOX,
+        settingOf(NOTIFICATION_CHANNEL.EMAIL, { isMuted: true }),
+        settingOf(NOTIFICATION_CHANNEL.SMS, { isReachable: false }),
+        settingOf(NOTIFICATION_CHANNEL.TELEGRAM, { isReachable: false }),
+      ],
+    ]);
+  });
+
+  test('lists the inbox alone while no other channel is on, whatever contacts and flags the user has', async () => {
+    const userId = await insertChannelUser(fastify, {
+      isEmailConfirmed: true,
+      phone: PHONE,
+      chatId: CHAT_IDS[2],
+      isEmailMuted: true,
+      isSmsMuted: true,
+      isTelegramMuted: true,
+    });
+
+    assert.deepEqual(await listChannels(fastify, userId), [INBOX]);
+  });
+
+  test('refuses with 401 AUTHENTICATION_ERROR the channels of a user who is there no more', async () => {
+    const userId = await insertUser(fastify);
+
+    await readAppRows(fastify, DELETE_USER_SQL, { id: userId });
+    assertAppError(await rejectionOf(listChannels(fastify, userId)), REFUSAL.UNAUTHENTICATED);
   });
 
   // A table of one row is enough for the server to pick another index by itself: that of the ready rows, which spans the

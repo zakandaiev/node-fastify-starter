@@ -3,6 +3,7 @@ import { createConfig } from '#config/index.js';
 import { createRateLimitConfig } from '#config/rate-limit.js';
 import { createVerificationConfig, VERIFICATION_CODE_LENGTH } from '#config/verification.js';
 import { assertVerificationConfig } from '#core/verification/index.js';
+import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { omit } from '#utils/object.js';
@@ -16,6 +17,7 @@ const VERIFICATION = Object.freeze({
   maxAttempts: 3,
   dailyLimit: 10,
   addressDailyLimit: 20,
+  typeDailyLimits: Object.freeze({ [CONTACT_TYPE.PHONE]: 1000 }),
   dailyWindow: '1d',
 });
 
@@ -28,8 +30,12 @@ const COUNT_KEYS = Object.freeze(['maxAttempts', 'dailyLimit', 'addressDailyLimi
 const NOT_DURATIONS = Object.freeze(['0s', '-1m', '10 minutes', '100ms', '', 600, null, undefined]);
 const NOT_COUNTS = Object.freeze([0, -1, 1.5, '3', Number.NaN, Infinity, 2 ** 53, null, undefined]);
 
+const NOT_TYPE_LIMITS = Object.freeze([null, undefined, [], 'phone', 1000, [[CONTACT_TYPE.PHONE, 1000]], new Map([[CONTACT_TYPE.PHONE, 1000]])]);
+const NOT_CONTACT_TYPES = Object.freeze(['PHONE', 'sms', 'telegram', '']);
+
 const SECTIONS_MESSAGE = 'assertVerificationConfig(config) requires the result of createConfig()';
 const SETTINGS_MESSAGE = 'config.verification requires ttl, cooldown, dailyWindow to be durations above zero and maxAttempts, dailyLimit, addressDailyLimit positive integers';
+const TYPE_LIMITS_MESSAGE = 'config.verification requires typeDailyLimits to map values of CONTACT_TYPE to positive integers';
 const TTL_MESSAGE = 'config.verification requires ttl not to be longer than dailyWindow: the rows the caps count must hold the live code';
 const CHECK_LIMIT_MESSAGE = 'config.rateLimit.routes.contactCheck requires max to be a whole number not below config.verification.maxAttempts: the limiter would refuse a code the database still takes';
 const COOLDOWN_MESSAGE = 'config.verification requires cooldown to be longer than config.worker.clockSkew: the check takes the skew off the cooldown, which would then hold nothing';
@@ -56,7 +62,7 @@ describe('config.verification', () => {
     Object.values(MODE).forEach((mode) => assert.deepEqual(buildConfig({ APP_MODE: mode }).verification, createVerificationConfig(), mode));
   });
 
-  test('lets a code be typed for 10 minutes and a new one go a minute after it, uses a code up with three wrong ones, and sends a user ten codes a day and a mailbox twenty from all the other users', () => {
+  test('lets a code be typed for 10 minutes and a new one go a minute after it, uses a code up with three wrong ones, and sends a user ten codes a day, a mailbox twenty from all the other users and all the users together a thousand codes of a phone', () => {
     assert.deepEqual(createVerificationConfig(), VERIFICATION);
   });
 
@@ -64,6 +70,16 @@ describe('config.verification', () => {
     const { dailyLimit, addressDailyLimit } = createVerificationConfig();
 
     assert.ok(addressDailyLimit > dailyLimit);
+  });
+
+  test('caps the codes of a phone all the users together are sent a day, and of no other type: an SMS is paid for', () => {
+    assert.deepEqual(Object.keys(createVerificationConfig().typeDailyLimits), [CONTACT_TYPE.PHONE]);
+  });
+
+  test('lets all the users together be sent more codes of a type a day than one user or one address may be: one account never meets the cap of a type alone', () => {
+    const { dailyLimit, addressDailyLimit, typeDailyLimits } = createVerificationConfig();
+
+    Object.entries(typeDailyLimits).forEach(([type, limit]) => assert.ok(limit > Math.max(dailyLimit, addressDailyLimit), type));
   });
 
   test('is frozen, and a test replaces one value of it', () => {
@@ -125,6 +141,20 @@ describe('assertVerificationConfig', () => {
 
   test('refuses a maxAttempts, a dailyLimit or an addressDailyLimit that is no positive integer', () => {
     COUNT_KEYS.forEach((key) => NOT_COUNTS.forEach((value) => assertRefused({ verification: { [key]: value } }, SETTINGS_MESSAGE)));
+  });
+
+  test('refuses a typeDailyLimits that is no plain object, one that names a type CONTACT_TYPE does not, and one that gives a type a cap that is no positive integer', () => {
+    NOT_TYPE_LIMITS.forEach((typeDailyLimits) => assertRefused({ verification: { typeDailyLimits } }, TYPE_LIMITS_MESSAGE));
+    NOT_CONTACT_TYPES.forEach((type) => assertRefused({ verification: { typeDailyLimits: { [CONTACT_TYPE.PHONE]: 1000, [type]: 1000 } } }, TYPE_LIMITS_MESSAGE));
+    NOT_COUNTS.forEach((limit) => assertRefused({ verification: { typeDailyLimits: { [CONTACT_TYPE.PHONE]: limit } } }, TYPE_LIMITS_MESSAGE));
+  });
+
+  test('takes a typeDailyLimits that caps no type, and one that caps every type', () => {
+    const everyType = Object.fromEntries(Object.values(CONTACT_TYPE).map((type) => [type, 1]));
+
+    [{}, everyType].forEach((typeDailyLimits) => {
+      assert.equal(assertVerificationConfig(configWith({ verification: { typeDailyLimits } })), true, inspect(typeDailyLimits));
+    });
   });
 
   test('refuses a ttl longer than dailyWindow: the rows the daily caps count must hold the live code', () => {

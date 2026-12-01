@@ -24,27 +24,47 @@ const USER = Object.freeze({
   id: '019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2b',
   email: 'anna@example.com',
   emailVerifiedAt: MOMENT,
+  emailUndeliverableAt: MOMENT,
+  phone: '+380671234567',
+  phoneVerifiedAt: MOMENT,
+  telegramLinkedAt: MOMENT,
+  telegramUndeliverableAt: MOMENT,
   firstName: 'Anna',
   lastName: 'Kovalenko',
   locale: 'uk',
   timezone: 'Europe/Kyiv',
+  isEmailMuted: true,
+  isSmsMuted: false,
+  isTelegramMuted: true,
   avatarUrl: 'https://app.test/upload/019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2d.webp',
   status: USER_STATUS.ACTIVE,
   createdAt: MOMENT,
   updatedAt: MOMENT,
 });
 
-// A user as sign-in leaves one: every column that takes NULL holds it.
+// A user as sign-in leaves one: every column that takes NULL holds it, and no channel is muted.
 const BARE_USER = Object.freeze({
   ...USER,
   email: null,
   emailVerifiedAt: null,
+  emailUndeliverableAt: null,
+  phone: null,
+  phoneVerifiedAt: null,
+  telegramLinkedAt: null,
+  telegramUndeliverableAt: null,
   firstName: null,
   lastName: null,
   locale: null,
   timezone: null,
+  isEmailMuted: false,
+  isTelegramMuted: false,
   avatarUrl: null,
 });
+
+const MUTED_FIELDS = Object.freeze(['isEmailMuted', 'isSmsMuted', 'isTelegramMuted']);
+
+// The chat of Telegram and the deep link that links one never leave the server: no field of the API tells them.
+const SERVER_TELEGRAM_FIELDS = Object.freeze(['telegramChatId', 'telegramLinkHash', 'telegramLinkExpiresAt']);
 
 const GROUP = Object.freeze({
   id: '019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2c',
@@ -220,6 +240,23 @@ describe('entity schemas', () => {
     const responses = await validate(t, userSchema.properties, WRONG_PREFERENCES.map(([fields]) => ({ ...USER, ...fields })));
 
     assert.deepEqual(responses.map((response) => readFailures(response)), WRONG_PREFERENCES.map(([, failures]) => failures));
+  });
+
+  test('describe the moments of the chat of Telegram of a user as nullable moments in UTC, its muted channels as booleans, and tell neither the id of the chat nor the deep link', () => {
+    const { telegramLinkedAt, telegramUndeliverableAt } = userSchema.properties;
+
+    [telegramLinkedAt, telegramUndeliverableAt].forEach((field) => {
+      assert.deepEqual([field.type, field.format], [['string', 'null'], SCHEMA_FORMAT.DATE_TIME_UTC]);
+    });
+    MUTED_FIELDS.forEach((key) => assert.equal(userSchema.properties[key].type, 'boolean', key));
+    SERVER_TELEGRAM_FIELDS.forEach((key) => assert.equal(Object.hasOwn(userSchema.properties, key), false, key));
+  });
+
+  test('refuse a muted channel that is no boolean: a text, a number and null', async (t) => {
+    const refused = ['true', 1, null];
+    const responses = await validate(t, userSchema.properties, refused.map((value) => ({ ...USER, isSmsMuted: value })));
+
+    assert.deepEqual(responses.map((response) => readFailures(response)), refused.map(() => [['isSmsMuted', 'type']]));
   });
 
   test('describe the avatar of a user as an absolute URL of its file, as long as a URL may be, or null: a path or a key alone is none', async (t) => {

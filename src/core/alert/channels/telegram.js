@@ -10,15 +10,18 @@ import {
   SUPPRESSED_ICON,
   SUPPRESSED_LABEL,
 } from '#core/alert/channels/markup.js';
-import { fetchUpstream } from '#core/http/index.js';
+import {
+  BOT_API_REFUSAL,
+  callBotApi,
+  isBotApiSuccess,
+  readBotApiRefusal,
+  TELEGRAM_MAX_LENGTH,
+} from '#core/telegram/bot-api.js';
 import { ALERT_CHANNEL } from '#enums/alert-channel.js';
-import { HTTP_METHOD } from '#enums/http-method.js';
-import { HTTP_STATUS } from '#enums/http-status.js';
-import { isString, parseJsonObject } from '#utils/type.js';
+import { isString } from '#utils/type.js';
 
-// sendMessage of the Bot API takes 4096 characters after the markup is parsed: the raw text is counted, which is longer.
-const MAX_LENGTH = 4096;
 const PARSE_MODE = 'MarkdownV2';
+const SEND_METHOD = 'sendMessage';
 
 const SERVICE = 'alert-telegram';
 
@@ -27,25 +30,17 @@ const TEXT_SPECIAL_REGEXP = /[_*[\]()~`>#+\-=|{}.!\\]/g;
 const CODE_SPECIAL_REGEXP = /[`\\]/g;
 const ESCAPE = '\\$&';
 
-const TOKEN_REJECTED_STATUSES = Object.freeze([HTTP_STATUS.UNAUTHORIZED, HTTP_STATUS.NOT_FOUND]);
-
-// Matched as fragments of the description in lower case: only a refusal of the text itself is final.
-const MIGRATED_DESCRIPTIONS = Object.freeze(['upgraded to a supergroup']);
-const INVALID_CHAT_DESCRIPTIONS = Object.freeze([
-  'chat not found',
-  'user not found',
-  'peer_id_invalid',
-  'chat_id is empty',
-  'not enough rights',
-  'have no rights',
-]);
-const REJECTED_TEXT_DESCRIPTIONS = Object.freeze([
-  "can't parse entities",
-  'message is too long',
-  'message text is empty',
-  'text must be non-empty',
-  'must be encoded in utf-8',
-]);
+// The chat of the alerts is a group: a user who blocked the bot is one more chat it may not write to. Only a refusal of
+// the text itself is final.
+const REFUSAL_FAILURES = Object.freeze({
+  [BOT_API_REFUSAL.TOKEN]: DELIVERY_FAILURE.REJECTED_TOKEN,
+  [BOT_API_REFUSAL.RATE_LIMITED]: DELIVERY_FAILURE.RATE_LIMITED,
+  [BOT_API_REFUSAL.MIGRATED]: DELIVERY_FAILURE.CHAT_MIGRATED,
+  [BOT_API_REFUSAL.BLOCKED]: DELIVERY_FAILURE.REJECTED_CHAT,
+  [BOT_API_REFUSAL.CHAT]: DELIVERY_FAILURE.REJECTED_CHAT,
+  [BOT_API_REFUSAL.TEXT]: DELIVERY_FAILURE.REJECTED_TEXT,
+  [BOT_API_REFUSAL.FAILED]: DELIVERY_FAILURE.FAILED,
+});
 
 const HINTS = Object.freeze({
   [DELIVERY_FAILURE.UNREACHABLE]: 'the Bot API cannot be reached from here: network, DNS or the deadline',
@@ -78,7 +73,7 @@ function frameBlock(block) {
 function render(message) {
   return {
     text: renderBlocks(message, {
-      maxLength: MAX_LENGTH,
+      maxLength: TELEGRAM_MAX_LENGTH,
       header: `${message.icon} *${escapeText(message.title)}*`,
       footer: readFooter(message, (count) => `${SUPPRESSED_ICON} *${escapeText(SUPPRESSED_LABEL)}* ${count}`),
       frame: frameBlock,
@@ -91,39 +86,9 @@ function render(message) {
   };
 }
 
-function hasDescription(description, fragments) {
-  const text = String(description ?? '').toLowerCase();
-
-  return fragments.some((fragment) => text.includes(fragment));
-}
-
-function classifyRefusal(status, answer) {
-  const { description, parameters } = answer ?? {};
-
-  if (TOKEN_REJECTED_STATUSES.includes(status)) {
-    return DELIVERY_FAILURE.REJECTED_TOKEN;
-  }
-
-  if (status === HTTP_STATUS.TOO_MANY_REQUESTS) {
-    return DELIVERY_FAILURE.RATE_LIMITED;
-  }
-
-  if (status === HTTP_STATUS.BAD_REQUEST && (parameters?.migrate_to_chat_id || hasDescription(description, MIGRATED_DESCRIPTIONS))) {
-    return DELIVERY_FAILURE.CHAT_MIGRATED;
-  }
-
-  if (status === HTTP_STATUS.FORBIDDEN || (status === HTTP_STATUS.BAD_REQUEST && hasDescription(description, INVALID_CHAT_DESCRIPTIONS))) {
-    return DELIVERY_FAILURE.REJECTED_CHAT;
-  }
-
-  return status === HTTP_STATUS.BAD_REQUEST && hasDescription(description, REJECTED_TEXT_DESCRIPTIONS)
-    ? DELIVERY_FAILURE.REJECTED_TEXT
-    : DELIVERY_FAILURE.FAILED;
-}
-
 // The new id of a migrated group is never passed on: the id of the group lives in the environment only.
 function describeRefusal(status, answer) {
-  const reason = classifyRefusal(status, answer);
+  const reason = REFUSAL_FAILURES[readBotApiRefusal(status, answer)];
 
   return notDelivered(reason, {
     status,
@@ -137,19 +102,17 @@ function describeRefusal(status, answer) {
   });
 }
 
-// A delivery is a 200 with "ok": true. The token rides in the path, so the log names it as "***".
 async function send(rendered, { settings, config }) {
   try {
-    const { status, text } = await fetchUpstream(`${config.alert.telegramApiUrl}/bot${settings.botToken}/sendMessage`, {
+    const { status, answer } = await callBotApi(SEND_METHOD, {
+      apiUrl: config.alert.telegramApiUrl,
+      botToken: settings.botToken,
+      body: { chat_id: settings.chatId, ...rendered },
       service: SERVICE,
-      method: HTTP_METHOD.POST,
-      json: { chat_id: settings.chatId, ...rendered },
       timeout: config.alert.sendTimeout,
-      secrets: [settings.botToken],
     });
-    const answer = parseJsonObject(text);
 
-    return status === HTTP_STATUS.OK && answer?.ok === true
+    return isBotApiSuccess(status, answer)
       ? delivered()
       : describeRefusal(status, answer);
   } catch (error) {

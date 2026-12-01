@@ -1,4 +1,12 @@
+import { getContext } from '#core/context/index.js';
 import { AppError } from '#core/error/index.js';
+import { findNotificationChannel, listEnabledChannels } from '#core/notification/channels/index.js';
+import {
+  findNotifiedUser,
+  isChannelMuted,
+  isMutableChannel,
+  readSendableRecipient,
+} from '#core/notification/recipient.js';
 import { renderNotification } from '#core/notification/render.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
@@ -68,4 +76,29 @@ export async function markAllNotificationsRead(userId) {
   assertUuid(userId, 'markAllNotificationsRead(userId)', 'a user');
 
   return markAllRead(userId);
+}
+
+function toChannelSetting(channel, user, config) {
+  return {
+    channel: channel.name,
+    isMutable: isMutableChannel(channel),
+    isMuted: isChannelMuted(channel, user),
+    isReachable: readSendableRecipient(channel, user, { config }) !== null,
+  };
+}
+
+// The user as a send reads them: their contacts, their marks and their flags, with the chat of Telegram, which no read of
+// the profile gives.
+export async function listNotificationChannels(userId) {
+  assertUuid(userId, 'listNotificationChannels(userId)', 'a user');
+
+  const user = await findNotifiedUser(userId);
+
+  if (user === null) {
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
+  }
+
+  const { config } = getContext();
+
+  return listEnabledChannels(config).map((name) => toChannelSetting(findNotificationChannel(name), user, config));
 }

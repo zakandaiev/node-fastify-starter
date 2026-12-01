@@ -1,4 +1,5 @@
 import { SCHEMA_LIMITS } from '#config/schema.js';
+import { TELEGRAM_API_URL } from '#config/telegram.js';
 
 function readTelegram(env) {
   if (!env.APP_ALERT_TELEGRAM_BOT_TOKEN) {
@@ -27,7 +28,7 @@ export function createAlertConfig(env) {
       discord: readWebhook(env.APP_ALERT_DISCORD_URL),
     }),
 
-    telegramApiUrl: 'https://api.telegram.org',
+    telegramApiUrl: TELEGRAM_API_URL,
 
     // The same alert again within this long is not sent: one stopped service gives one message, not hundreds.
     dedupeTtl: '1h',

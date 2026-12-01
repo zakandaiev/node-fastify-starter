@@ -1,7 +1,10 @@
+import { VERIFICATION_CODE_LENGTH } from '#config/verification.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { renderNotification } from '#core/notification/render.js';
+import { SMS_MAX_LENGTH } from '#core/notification/sms.js';
 import { findNotificationTemplate, NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
+import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
@@ -13,10 +16,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const CONFIG = createTestConfig();
-const SITE_URL = 'https://app.test';
+const HOST = 'app.test';
+const SITE_URL = `https://${HOST}`;
 const HOME_PATH = '/';
 const SESSIONS_PATH = '/settings/sessions';
 const EMAIL_PATH = '/settings/email';
+const TELEGRAM_PATH = '/settings/notifications';
 
 const TYPES = Object.freeze(Object.values(NOTIFICATION_TYPE));
 const CHANNELS = Object.freeze(Object.values(NOTIFICATION_CHANNEL));
@@ -26,15 +31,24 @@ const KYIV = 'Europe/Kyiv';
 // The channels each type is written for: another one gives null, and notify() writes no row of it.
 const TYPE_CHANNELS = freezeDeep({
   [NOTIFICATION_TYPE.USER_WELCOME]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
-  [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
+  [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
   [NOTIFICATION_TYPE.USER_VERIFY_EMAIL]: [NOTIFICATION_CHANNEL.EMAIL],
-  [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
+  [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
   [NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
+  [NOTIFICATION_TYPE.USER_VERIFY_PHONE]: [NOTIFICATION_CHANNEL.SMS],
+  [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
 });
 
 // A message of these is a code: a payload without it, such as that of a row past its final status, has nothing to send.
-const CODE_TYPES = Object.freeze([NOTIFICATION_TYPE.USER_VERIFY_EMAIL]);
-const ADDRESSABLE_TYPES = Object.freeze([NOTIFICATION_TYPE.USER_VERIFY_EMAIL, NOTIFICATION_TYPE.USER_EMAIL_CHANGED]);
+const CODE_TYPES = Object.freeze([NOTIFICATION_TYPE.USER_VERIFY_EMAIL, NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
+const ADDRESSABLE_TYPES = Object.freeze([
+  NOTIFICATION_TYPE.USER_VERIFY_EMAIL,
+  NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
+  NOTIFICATION_TYPE.USER_VERIFY_PHONE,
+  NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
+]);
 
 const LINKED_AT = '2026-11-28T10:15:00.000Z';
 const UNSAFE_PROVIDER = '<b>Acme & "Co"</b>';
@@ -51,6 +65,7 @@ const MISSHAPEN = freezeDeep({
   providerName: {},
   ip: [],
   linkedAt: true,
+  unlinkedAt: 42,
   email: 42,
   changedAt: {},
   ttlMinutes: 'ten',
@@ -91,6 +106,24 @@ function renderWeb(type, payload, locale = LOCALE.EN) {
   });
 }
 
+function renderSms(type, payload, locale = LOCALE.EN, config = CONFIG) {
+  return run(() => renderNotification({
+    type,
+    channel: NOTIFICATION_CHANNEL.SMS,
+    payload,
+    locale,
+  }), config);
+}
+
+function renderTelegram(type, payload, locale = LOCALE.EN) {
+  return render({
+    type,
+    channel: NOTIFICATION_CHANNEL.TELEGRAM,
+    payload,
+    locale,
+  });
+}
+
 function hasCode(payload) {
   return isNonEmptyString(payload?.secret?.code);
 }
@@ -101,8 +134,9 @@ function listRendered(type, payload) {
     : TYPE_CHANNELS[type];
 }
 
+// An SMS is all headline: its one text is what a locked phone shows.
 function readHeadline(message) {
-  return message.title ?? message.subject;
+  return message.title ?? message.subject ?? message.text;
 }
 
 function readContent(message) {
@@ -133,15 +167,35 @@ function assertEmailMessage(message, { locale, label }) {
   assertNoLeak(`${message.subject} ${message.text} ${message.html}`, label);
 }
 
+function assertSmsMessage(message, { label }) {
+  assert.equal(isObject(message), true, label);
+  assert.deepEqual(Object.keys(message), ['text'], label);
+  assert.equal(isNonEmptyString(message.text), true, label);
+  assert.ok(message.text.length <= SMS_MAX_LENGTH, `${label}: ${message.text.length} characters`);
+  assertNoLeak(message.text, label);
+}
+
+function assertTelegramMessage(message, { label }) {
+  assert.equal(isObject(message), true, label);
+  assert.deepEqual(Object.keys(message), ['text'], label);
+  assert.equal(isNonEmptyString(message.text), true, label);
+  assert.ok(message.text.length <= TELEGRAM_MAX_LENGTH, `${label}: ${message.text.length} characters`);
+  assertNoLeak(message.text, label);
+}
+
 const MESSAGE_CHECKS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: assertWebMessage,
   [NOTIFICATION_CHANNEL.EMAIL]: assertEmailMessage,
+  [NOTIFICATION_CHANNEL.SMS]: assertSmsMessage,
+  [NOTIFICATION_CHANNEL.TELEGRAM]: assertTelegramMessage,
 });
 
 function renderEach(type, payload, locale) {
   return {
     [NOTIFICATION_CHANNEL.WEB]: renderWeb(type, payload, locale),
     [NOTIFICATION_CHANNEL.EMAIL]: renderEmail(type, payload, locale),
+    [NOTIFICATION_CHANNEL.SMS]: renderSms(type, payload, locale),
+    [NOTIFICATION_CHANNEL.TELEGRAM]: renderTelegram(type, payload, locale),
   };
 }
 
@@ -162,7 +216,7 @@ describe('NOTIFICATION_TEMPLATES', () => {
     assert.deepEqual(Object.keys(TYPE_CHANNELS).sort(), [...TYPES].sort());
   });
 
-  test('gives each template an example payload and a function for each channel it is written for, and none for another: user.verify_email is an email alone, user.email_undeliverable a notice of the inbox alone', () => {
+  test('gives each template an example payload and a function for each channel it is written for, and none for another: user.verify_email is an email alone, user.email_undeliverable and user.telegram_undeliverable notices of the inbox alone, user.verify_phone an SMS alone', () => {
     Object.entries(NOTIFICATION_TEMPLATES).forEach(([type, template]) => {
       assert.equal(isObject(template.example), true, type);
       assert.deepEqual(CHANNELS.filter((channel) => isFunction(template[channel])), TYPE_CHANNELS[type], type);
@@ -173,7 +227,7 @@ describe('NOTIFICATION_TEMPLATES', () => {
     CODE_TYPES.forEach((type) => assert.equal(hasCode(NOTIFICATION_TEMPLATES[type].example), true, type));
   });
 
-  test('lets only the code of an address and the change of an address go to an address of their own: isAddressable is true for user.verify_email and user.email_changed alone', () => {
+  test('lets only the codes of an address and the change of an address or a chat go to an address of their own: isAddressable is true for user.verify_email, user.email_changed, user.verify_phone and user.telegram_unlinked alone', () => {
     assert.deepEqual(TYPES.filter((type) => NOTIFICATION_TEMPLATES[type].isAddressable === true), ADDRESSABLE_TYPES);
   });
 
@@ -250,9 +304,16 @@ describe('renderNotification(): refusals', () => {
   });
 
   test('throws on a channel it does not know', () => {
-    ['sms', 'example', 'constructor', null, undefined].forEach((channel) => {
+    ['whatsapp', 'example', 'constructor', 'TELEGRAM', null, undefined].forEach((channel) => {
       assert.throws(() => render({ type: NOTIFICATION_TYPE.USER_WELCOME, channel, payload: {} }), TypeError, String(channel));
     });
+  });
+
+  test('knows every channel of NOTIFICATION_CHANNEL: a template written without the function of one gives null for it, Telegram among them', () => {
+    CHANNELS.forEach((channel) => {
+      assert.doesNotThrow(() => render({ type: NOTIFICATION_TYPE.USER_VERIFY_EMAIL, channel, payload: {} }), channel);
+    });
+    assert.equal(renderTelegram(NOTIFICATION_TYPE.USER_WELCOME, NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_WELCOME].example), null);
   });
 
   test('throws without its options', () => {
@@ -327,6 +388,22 @@ describe('user.identity_linked', () => {
 
     assert.equal(email.text.includes('A new sign-in method was linked'), true);
     ['Sign-in method:', 'Time:', 'IP address:'].forEach((label) => assert.equal(email.text.includes(label), false, label));
+    assert.equal(listParagraphs(renderTelegram(TYPE, {}).text)[1], `A new sign-in method was linked to your ${CONFIG.app.nameFormatted} account.`);
+  });
+
+  test('tells Telegram the provider, the app and what to do if it was not the user, under a title that leads to the sessions', () => {
+    assert.deepEqual(renderTelegram(TYPE, PAYLOAD), {
+      text: [
+        `<b><a href="${SITE_URL}${SESSIONS_PATH}">New sign-in method linked</a></b>`,
+        `Google was linked to your ${CONFIG.app.nameFormatted} account: you can sign in with it now.`,
+        'If it was you, there is nothing to do. If it was not, end the sessions you do not recognize right away.',
+      ].join(PARAGRAPH_SEPARATOR),
+    });
+    assert.deepEqual(listParagraphs(renderTelegram(TYPE, PAYLOAD, LOCALE.UK).text), [
+      `<b><a href="${SITE_URL}${SESSIONS_PATH}">Прив’язано новий спосіб входу</a></b>`,
+      `До вашого облікового запису ${CONFIG.app.nameFormatted} прив’язано Google: тепер через нього можна входити.`,
+      'Якщо це були ви, нічого робити не треба. Якщо ні, одразу завершіть сесії, яких не впізнаєте.',
+    ]);
   });
 
   test('leaves out an address and a moment it cannot read', () => {
@@ -336,15 +413,18 @@ describe('user.identity_linked', () => {
     assert.equal(email.text.includes('Time:'), false);
   });
 
-  test('escapes the provider in the HTML and keeps it as it is in the plain text and on the web', () => {
+  test('escapes the provider in the HTML of the email and of Telegram, and keeps it as it is in the plain text and on the web', () => {
     const payload = { ...PAYLOAD, providerName: UNSAFE_PROVIDER };
     const email = renderEmail(TYPE, payload);
     const web = renderWeb(TYPE, payload);
+    const telegram = renderTelegram(TYPE, payload);
 
     assert.equal(email.html.includes(ESCAPED_PROVIDER), true);
     assert.equal(email.html.includes(UNSAFE_PROVIDER), false);
     assert.equal(email.text.includes(`Sign-in method: ${UNSAFE_PROVIDER}`), true);
     assert.equal(web.body.includes(UNSAFE_PROVIDER), true);
+    assert.equal(telegram.text.includes(`${ESCAPED_PROVIDER} was linked`), true);
+    assert.equal(telegram.text.includes(UNSAFE_PROVIDER), false);
   });
 });
 
@@ -437,15 +517,32 @@ describe('user.email_changed', () => {
   const MASKED_EMAIL = 'a*******@example.com';
   const PAYLOAD = Object.freeze({ email: NEW_EMAIL, ip: '203.0.113.7', changedAt: '2026-11-30T10:15:00.000Z' });
 
-  test('masks the new address in the email, which goes to the address the change left, and names it whole in the inbox', () => {
+  test('masks the new address in the email, which goes to the address the change left, and names it whole in the inbox and in the chat of the account', () => {
     LOCALES.forEach((locale) => {
       const email = renderEmail(TYPE, PAYLOAD, locale);
       const web = renderWeb(TYPE, PAYLOAD, locale);
+      const telegram = renderTelegram(TYPE, PAYLOAD, locale);
 
       [email.subject, email.text, email.html].forEach((part) => assert.equal(part.includes(NEW_EMAIL), false, locale));
       assert.equal(email.html.includes(MASKED_EMAIL), true, locale);
       assert.equal(web.body.includes(NEW_EMAIL), true, locale);
+      assert.equal(telegram.text.includes(NEW_EMAIL), true, locale);
+      assert.equal(telegram.text.includes(MASKED_EMAIL), false, locale);
     });
+  });
+
+  test('tells Telegram the new address, the app and what to do if it was not the user, under a title that leads to the sessions', () => {
+    assert.deepEqual(renderTelegram(TYPE, PAYLOAD), {
+      text: [
+        `<b><a href="${SITE_URL}${SESSIONS_PATH}">Email changed</a></b>`,
+        `The email of your ${CONFIG.app.nameFormatted} account was changed to ${NEW_EMAIL}. Mail of the account goes there now.`,
+        'If it was you, there is nothing to do. If it was not, end the sessions you do not recognize right away: whoever holds the new address can sign in to the account.',
+      ].join(PARAGRAPH_SEPARATOR),
+    });
+    assert.deepEqual(listParagraphs(renderTelegram(TYPE, PAYLOAD, LOCALE.UK).text).slice(0, 2), [
+      `<b><a href="${SITE_URL}${SESSIONS_PATH}">Пошту змінено</a></b>`,
+      `Пошту вашого облікового запису ${CONFIG.app.nameFormatted} змінено на ${NEW_EMAIL}. Листи облікового запису тепер ідуть туди.`,
+    ]);
   });
 
   test('names the masked address, the moment and the IP address of the change, and leads to the sessions', () => {
@@ -470,14 +567,16 @@ describe('user.email_changed', () => {
     assert.match(newYork.text, /Time: November 30, 2026 at 5:15\sAM EST/);
   });
 
-  test('leaves out an address, an IP address and a moment it cannot read, on either channel', () => {
+  test('leaves out an address, an IP address and a moment it cannot read, on every channel', () => {
     const payload = { email: 'not an address', ip: 'not an address', changedAt: '2026-11-30T10:15:00' };
     const email = renderEmail(TYPE, payload);
     const web = renderWeb(TYPE, payload);
+    const neutral = `The email of your ${CONFIG.app.nameFormatted} account was changed. Mail of the account goes to the new address now.`;
 
-    assert.equal(email.text.includes(`The email of your ${CONFIG.app.nameFormatted} account was changed. Mail of the account goes to the new address now.`), true);
+    assert.equal(email.text.includes(neutral), true);
     ['New email:', 'Time:', 'IP address:'].forEach((label) => assert.equal(email.text.includes(label), false, label));
     assert.equal(web.body, 'The email of your account was changed. If it was not you, end the sessions you do not recognize.');
+    assert.equal(listParagraphs(renderTelegram(TYPE, payload).text)[1], neutral);
   });
 });
 
@@ -503,5 +602,346 @@ describe('user.email_undeliverable', () => {
       assert.equal(renderWeb(TYPE, { email }).body, 'Mail to your email comes back undelivered. Confirm the address again, or set another one.', String(email));
     });
     assert.equal(renderEmail(TYPE, { email: EMAIL }), null);
+  });
+});
+
+describe('user.verify_phone', () => {
+  const TYPE = NOTIFICATION_TYPE.USER_VERIFY_PHONE;
+  const PAYLOAD = freezeDeep({ secret: { code: CODE }, ttlMinutes: 10 });
+  const SHORT_NAME = 'Acme';
+  const LONG_NAME = 'Northwind Customer Portal';
+  const LONGEST_NAME = 'Northwind Customer Portal for Partners and Suppliers';
+  const LONG_HOST = 'notifications.eu-central-1.example-company.com';
+
+  function renderPhoneCode(locale, env) {
+    return renderSms(TYPE, PAYLOAD, locale, createTestConfig({ env }));
+  }
+
+  test('is an SMS alone: the web and the email channels give null for it, so the code never shows in the inbox', () => {
+    [PAYLOAD, NOTIFICATION_TEMPLATES[TYPE].example, {}].forEach((payload) => {
+      LOCALES.forEach((locale) => {
+        assert.equal(renderWeb(TYPE, payload, locale), null, `${JSON.stringify(payload)} ${locale}`);
+        assert.equal(renderEmail(TYPE, payload, locale), null, `${JSON.stringify(payload)} ${locale}`);
+      });
+    });
+  });
+
+  test('opens with the code, which a locked phone shows first, and ends with the line "@<host> #<code>" that binds the code to the site', () => {
+    LOCALES.forEach((locale) => {
+      const { text } = renderPhoneCode(locale, { APP_NAME_FORMATTED: SHORT_NAME });
+      const lines = text.split('\n');
+
+      assert.equal(text.startsWith(`${CODE} `), true, locale);
+      assert.equal(lines.at(-1), `@${HOST} #${CODE}`, locale);
+      assert.equal(lines.at(-2), '', locale);
+    });
+  });
+
+  test('names the app and asks to share the code with nobody, in the language of the recipient', () => {
+    const env = { APP_NAME_FORMATTED: SHORT_NAME };
+
+    assert.deepEqual(renderPhoneCode(LOCALE.EN, env), { text: `${CODE} is your Acme code. Do not share it.\n\n@${HOST} #${CODE}` });
+    assert.deepEqual(renderPhoneCode(LOCALE.UK, env), { text: `${CODE} — ваш код Acme. Нікому його не кажіть.\n\n@${HOST} #${CODE}` });
+    assert.deepEqual(renderPhoneCode('uk-UA', env), renderPhoneCode(LOCALE.UK, env));
+    assert.deepEqual(renderPhoneCode('de-DE', env), renderPhoneCode(LOCALE.EN, env));
+  });
+
+  test('cuts the name of the app to fit one segment of 70 characters and keeps the line of the origin', () => {
+    const env = { APP_NAME_FORMATTED: LONG_NAME };
+    const english = renderPhoneCode(LOCALE.EN, env).text;
+    const ukrainian = renderPhoneCode(LOCALE.UK, env).text;
+
+    assert.equal(english, `${CODE} is your Northwind Cu… code. Do not share it.\n\n@${HOST} #${CODE}`);
+    assert.equal(ukrainian, `${CODE} — ваш код Northwind…. Нікому його не кажіть.\n\n@${HOST} #${CODE}`);
+    assert.deepEqual([english.length, ukrainian.length], [SMS_MAX_LENGTH, SMS_MAX_LENGTH]);
+  });
+
+  test('keeps the line of the origin while it leaves the name 8 characters, and drops it rather than cut the name below them', () => {
+    const cases = [
+      [LOCALE.EN, 'sms.acme.test', `${CODE} is your Northwi… code. Do not share it.\n\n@sms.acme.test #${CODE}`],
+      [LOCALE.EN, 'sms.acmes.test', `${CODE} is your ${LONG_NAME} code. Do not share it.`],
+      [LOCALE.UK, 'sms.ac.dev', `${CODE} — ваш код Northwi…. Нікому його не кажіть.\n\n@sms.ac.dev #${CODE}`],
+      [LOCALE.UK, 'sms.acm.dev', `${CODE} — ваш код ${LONG_NAME}. Нікому його не кажіть.`],
+    ];
+
+    cases.forEach(([locale, host, text]) => {
+      assert.equal(renderPhoneCode(locale, { APP_NAME_FORMATTED: LONG_NAME, APP_HOST: host }).text, text, `${locale} ${host}`);
+    });
+  });
+
+  test('keeps a name shorter than 8 characters whole beside the line of the origin: it asks only for its own length', () => {
+    const { text } = renderPhoneCode(LOCALE.EN, { APP_NAME_FORMATTED: SHORT_NAME, APP_HOST: 'sms.acmes.test' });
+
+    assert.equal(text, `${CODE} is your Acme code. Do not share it.\n\n@sms.acmes.test #${CODE}`);
+  });
+
+  test('drops the line of the origin for a long APP_HOST, and still cuts a name too long for the text without it', () => {
+    const english = renderPhoneCode(LOCALE.EN, { APP_NAME_FORMATTED: SHORT_NAME, APP_HOST: LONG_HOST }).text;
+    const ukrainian = renderPhoneCode(LOCALE.UK, { APP_NAME_FORMATTED: SHORT_NAME, APP_HOST: LONG_HOST }).text;
+    const longest = renderPhoneCode(LOCALE.EN, { APP_NAME_FORMATTED: LONGEST_NAME, APP_HOST: LONG_HOST }).text;
+
+    assert.equal(english, `${CODE} is your Acme code. Do not share it.`);
+    assert.equal(ukrainian, `${CODE} — ваш код Acme. Нікому його не кажіть.`);
+    assert.equal(longest, `${CODE} is your Northwind Customer Portal for P… code. Do not share it.`);
+    assert.equal(longest.length, SMS_MAX_LENGTH);
+  });
+
+  test('gives null without a code it can send: a secret erased at the final status of its row, or a code that is no text', () => {
+    const payloads = [
+      {},
+      { ttlMinutes: 10 },
+      { secret: null },
+      { secret: {} },
+      { secret: { code: '' } },
+      { secret: { code: 48213 } },
+      { secret: CODE },
+    ];
+
+    payloads.forEach((payload) => {
+      LOCALES.forEach((locale) => assert.equal(renderSms(TYPE, payload, locale), null, `${JSON.stringify(payload)} ${locale}`));
+    });
+  });
+});
+
+describe('user.telegram_linked', () => {
+  const TYPE = NOTIFICATION_TYPE.USER_TELEGRAM_LINKED;
+  const PAYLOAD = Object.freeze({ linkedAt: '2026-12-01T10:15:00.000Z' });
+
+  test('tells the inbox that a chat was linked and what to do if it was not the user, and leads to the sessions, in the language of the reader', () => {
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD), {
+      title: 'Telegram linked',
+      body: 'A Telegram chat was linked to your account. If it was not you, end the sessions you do not recognize and unlink the chat.',
+      url: SESSIONS_PATH,
+    });
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD, LOCALE.UK), {
+      title: 'Прив’язано Telegram',
+      body: 'До облікового запису прив’язано чат Telegram. Якщо це не ви, завершіть сесії, яких не впізнаєте, і відв’яжіть чат.',
+      url: SESSIONS_PATH,
+    });
+  });
+
+  test('tells the email of the account that a chat of the app was linked and when, what to do if it was not the user, and leads to the sessions', () => {
+    const email = renderEmail(TYPE, PAYLOAD);
+    const [, linked, time, advice] = listParagraphs(email.text);
+
+    assert.equal(email.subject, 'Telegram linked to your account');
+    assert.equal(linked, `A Telegram chat was linked to your ${CONFIG.app.nameFormatted} account: the notices of the account go there now.`);
+    assert.match(time, /^Time: December 1, 2026 at 12:15\sPM GMT\+2$/);
+    assert.equal(advice, 'If it was you, there is nothing to do. If it was not, end the sessions you do not recognize right away, then unlink the chat in the notification settings.');
+    assert.equal(email.text.includes(`It was not me: ${SITE_URL}${SESSIONS_PATH}`), true);
+    assert.equal(email.html.includes(`href="${SITE_URL}${SESSIONS_PATH}"`), true);
+  });
+
+  test('writes the moment of the link in the zone and the language of the recipient', () => {
+    const kyiv = renderEmail(TYPE, PAYLOAD, LOCALE.UK, KYIV);
+    const newYork = renderEmail(TYPE, PAYLOAD, LOCALE.EN, 'America/New_York');
+
+    assert.match(kyiv.text, /Час: 1 грудня 2026 р\. о 12:15 GMT\+2/);
+    assert.match(newYork.text, /Time: December 1, 2026 at 5:15\sAM EST/);
+  });
+
+  test('leaves out a moment it cannot read, and a payload without one', () => {
+    [{}, { linkedAt: '2026-12-01T10:15:00' }, { linkedAt: 'not a moment' }, { linkedAt: true }].forEach((payload) => {
+      LOCALES.forEach((locale) => {
+        const { text } = renderEmail(TYPE, payload, locale);
+
+        assert.equal(['Time:', 'Час:'].some((label) => text.includes(label)), false, `${JSON.stringify(payload)} ${locale}`);
+      });
+    });
+  });
+
+  test('tells the chat itself whose notices it gets now and both ways out, the notification settings, where the title leads, and /stop in the chat, whatever the payload holds', () => {
+    const english = {
+      text: [
+        `<b><a href="${SITE_URL}${TELEGRAM_PATH}">Telegram linked</a></b>`,
+        `This chat gets the notices of your ${CONFIG.app.nameFormatted} account now. You can unlink it in the notification settings, or by sending /stop here.`,
+      ].join(PARAGRAPH_SEPARATOR),
+    };
+    const ukrainian = {
+      text: [
+        `<b><a href="${SITE_URL}${TELEGRAM_PATH}">Прив’язано Telegram</a></b>`,
+        `Цей чат тепер отримує сповіщення вашого облікового запису ${CONFIG.app.nameFormatted}. Відв’язати його можна в налаштуваннях сповіщень або надіславши тут /stop.`,
+      ].join(PARAGRAPH_SEPARATOR),
+    };
+
+    assert.deepEqual([renderTelegram(TYPE, PAYLOAD), renderTelegram(TYPE, {})], [english, english]);
+    assert.deepEqual(renderTelegram(TYPE, PAYLOAD, LOCALE.UK), ukrainian);
+  });
+});
+
+describe('user.telegram_unlinked', () => {
+  const TYPE = NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED;
+  const PAYLOAD = Object.freeze({ unlinkedAt: '2026-12-01T10:15:00.000Z' });
+
+  test('tells the inbox that a chat was unlinked and what to do if it was not the user, and leads to the sessions, in the language of the reader', () => {
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD), {
+      title: 'Telegram unlinked',
+      body: 'A Telegram chat was unlinked from your account. If it was not you, end the sessions you do not recognize.',
+      url: SESSIONS_PATH,
+    });
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD, LOCALE.UK), {
+      title: 'Відв’язано Telegram',
+      body: 'Від облікового запису відв’язано чат Telegram. Якщо це не ви, завершіть сесії, яких не впізнаєте.',
+      url: SESSIONS_PATH,
+    });
+  });
+
+  test('tells the email of the account that a chat was unlinked from the app and when, what to do if it was not the user, and leads to the sessions, in the language of the reader', () => {
+    const english = renderEmail(TYPE, PAYLOAD);
+    const ukrainian = renderEmail(TYPE, PAYLOAD, LOCALE.UK);
+    const [, unlinked, time, advice, button] = listParagraphs(english.text);
+    const [, unlinkedUk, timeUk, adviceUk, buttonUk] = listParagraphs(ukrainian.text);
+
+    assert.deepEqual([english.subject, ukrainian.subject], ['Telegram unlinked from your account', 'Від вашого облікового запису відв’язано Telegram']);
+    assert.equal(unlinked, `A Telegram chat was unlinked from your ${CONFIG.app.nameFormatted} account: the notices of the account no longer go there.`);
+    assert.match(time, /^Time: December 1, 2026 at 12:15\sPM GMT\+2$/);
+    assert.equal(advice, 'If it was you, there is nothing to do. If it was not, end the sessions you do not recognize right away, then link your chat again in the notification settings.');
+    assert.equal(button, `It was not me: ${SITE_URL}${SESSIONS_PATH}`);
+    assert.equal(unlinkedUk, `Від вашого облікового запису ${CONFIG.app.nameFormatted} відв’язано чат Telegram: сповіщення облікового запису більше туди не надходять.`);
+    assert.match(timeUk, /^Час: 1 грудня 2026 р\. о 12:15 GMT\+2$/);
+    assert.equal(adviceUk, 'Якщо це були ви, нічого робити не треба. Якщо ні, одразу завершіть сесії, яких не впізнаєте, а тоді прив’яжіть свій чат знову в налаштуваннях сповіщень.');
+    assert.equal(buttonUk, `Це не я: ${SITE_URL}${SESSIONS_PATH}`);
+    [english, ukrainian].forEach((email) => assert.equal(email.html.includes(`href="${SITE_URL}${SESSIONS_PATH}"`), true, email.subject));
+  });
+
+  test('writes the moment of the unlink in the zone of the recipient, and leaves out a moment it cannot read', () => {
+    assert.match(renderEmail(TYPE, PAYLOAD, LOCALE.EN, 'America/New_York').text, /Time: December 1, 2026 at 5:15\sAM EST/);
+    [{}, { unlinkedAt: '2026-12-01T10:15:00' }, { unlinkedAt: 'not a moment' }, { unlinkedAt: true }].forEach((payload) => {
+      LOCALES.forEach((locale) => {
+        const { text } = renderEmail(TYPE, payload, locale);
+
+        assert.equal(['Time:', 'Час:'].some((label) => text.includes(label)), false, `${JSON.stringify(payload)} ${locale}`);
+      });
+    });
+  });
+
+  test('tells the chat that leaves that it gets the notices of the account no more and what to do if it was not the user, under a title that leads to the sessions, whatever the payload holds', () => {
+    const english = {
+      text: [
+        `<b><a href="${SITE_URL}${SESSIONS_PATH}">Telegram unlinked</a></b>`,
+        `This chat no longer gets the notices of your ${CONFIG.app.nameFormatted} account. If it was not you, end the sessions you do not recognize.`,
+      ].join(PARAGRAPH_SEPARATOR),
+    };
+    const ukrainian = {
+      text: [
+        `<b><a href="${SITE_URL}${SESSIONS_PATH}">Відв’язано Telegram</a></b>`,
+        `Цей чат більше не отримує сповіщень вашого облікового запису ${CONFIG.app.nameFormatted}. Якщо це не ви, завершіть сесії, яких не впізнаєте.`,
+      ].join(PARAGRAPH_SEPARATOR),
+    };
+
+    assert.deepEqual([renderTelegram(TYPE, PAYLOAD), renderTelegram(TYPE, {})], [english, english]);
+    assert.deepEqual(renderTelegram(TYPE, PAYLOAD, LOCALE.UK), ukrainian);
+  });
+});
+
+describe('user.telegram_undeliverable', () => {
+  const TYPE = NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE;
+
+  test('tells the inbox that the bot cannot message the chat and how to mend it, and leads to the notification settings, in the language of the reader, whatever the payload holds', () => {
+    const english = {
+      title: 'Telegram undeliverable',
+      body: 'The bot cannot message your Telegram: it was blocked there. Unblock the bot, or link Telegram again.',
+      url: TELEGRAM_PATH,
+    };
+    const ukrainian = {
+      title: 'Telegram не доходить',
+      body: 'Бот не може писати у ваш Telegram: його там заблоковано. Розблокуйте бота або прив’яжіть Telegram знову.',
+      url: TELEGRAM_PATH,
+    };
+
+    assert.deepEqual([renderWeb(TYPE, {}), renderWeb(TYPE, { chatId: 42 })], [english, english]);
+    assert.deepEqual(renderWeb(TYPE, {}, LOCALE.UK), ukrainian);
+  });
+});
+
+describe('renderNotification(): every Telegram message', () => {
+  const TELEGRAM_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.TELEGRAM));
+
+  // The page where the reader acts on the message: the sessions for a change somebody else may have made, the settings
+  // of the notifications for the chat itself.
+  const TITLE_PATHS = Object.freeze({
+    [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: SESSIONS_PATH,
+    [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: SESSIONS_PATH,
+    [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: TELEGRAM_PATH,
+    [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: SESSIONS_PATH,
+  });
+
+  function renderOn(host, type, locale) {
+    const config = createTestConfig({ env: { APP_HOST: host } });
+
+    return run(() => renderNotification({
+      type,
+      channel: NOTIFICATION_CHANNEL.TELEGRAM,
+      payload: NOTIFICATION_TEMPLATES[type].example,
+      locale,
+    }), config).text;
+  }
+
+  test('is written for the security notices of an account: a new sign-in method, a changed email, a linked chat and an unlinked one', () => {
+    assert.deepEqual(TELEGRAM_TYPES, [
+      NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
+      NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
+      NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
+      NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
+    ]);
+  });
+
+  test('opens with its title in bold, a link to the page of the site where the reader acts on it, in every language', () => {
+    TELEGRAM_TYPES.forEach((type) => {
+      LOCALES.forEach((locale) => {
+        const text = renderOn(HOST, type, locale);
+
+        assert.equal(text.startsWith(`<b><a href="${SITE_URL}${TITLE_PATHS[type]}">`), true, `${type} ${locale}: ${text}`);
+        assert.match(text, /^<b><a href="[^"]+">[^<]+<\/a><\/b>\n\n[^<]+$/, `${type} ${locale}`);
+      });
+    });
+  });
+
+  test('keeps its title without a link on a host without a dot, such as localhost, which Telegram refuses a link to', () => {
+    ['localhost', 'localhost:4173'].forEach((host) => {
+      TELEGRAM_TYPES.forEach((type) => {
+        LOCALES.forEach((locale) => {
+          assert.match(renderOn(host, type, locale), /^<b>[^<]+<\/b>\n\n[^<]+$/, `${host} ${type} ${locale}`);
+        });
+      });
+    });
+  });
+});
+
+describe('renderNotification(): one segment for every SMS', () => {
+  const SMS_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.SMS));
+  const LONG_ENV = Object.freeze({
+    APP_NAME_FORMATTED: 'Northwind Customer Portal for Partners, Suppliers and Every Reseller of Them',
+    APP_HOST: 'notifications.eu-central-1.example-company.com',
+  });
+  const ENVS = Object.freeze([
+    {},
+    { APP_NAME_FORMATTED: LONG_ENV.APP_NAME_FORMATTED },
+    { APP_HOST: LONG_ENV.APP_HOST },
+    LONG_ENV,
+  ]);
+
+  test('has a template that sends an SMS', () => {
+    assert.deepEqual(SMS_TYPES, [NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
+  });
+
+  test('gives a template of a code an example of the longest payload it sends: a code of the full length', () => {
+    SMS_TYPES.filter((type) => CODE_TYPES.includes(type)).forEach((type) => {
+      assert.equal(NOTIFICATION_TEMPLATES[type].example.secret.code.length, VERIFICATION_CODE_LENGTH, type);
+    });
+  });
+
+  SMS_TYPES.forEach((type) => {
+    test(`keeps every SMS of ${type} within 70 characters, in every locale, from its example, with the longest name of the app and host`, () => {
+      ENVS.forEach((env) => {
+        const config = createTestConfig({ env });
+
+        LOCALES.forEach((locale) => {
+          const message = renderSms(type, NOTIFICATION_TEMPLATES[type].example, locale, config);
+
+          assertSmsMessage(message, { label: `${locale} ${JSON.stringify(env)}` });
+        });
+      });
+    });
   });
 });

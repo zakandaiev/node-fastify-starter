@@ -1,7 +1,8 @@
 import { assertRouteContract } from '#core/schema/route.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
-import { getNotificationsSchema } from '#root/src/routes/v1/notifications/controller.js';
+import { getNotificationChannelsSchema, getNotificationsSchema } from '#root/src/routes/v1/notifications/controller.js';
 import useNotificationRoutes from '#root/src/routes/v1/notifications/index.js';
 import { successBody } from '#root/tests/helper/app.js';
 import {
@@ -32,10 +33,12 @@ const OWN = Object.freeze({ auth: true });
 const PUBLIC = Object.freeze({ auth: false });
 
 const NOTIFICATIONS_URL = '/api/v1/notifications';
+const CHANNELS_URL = `${NOTIFICATIONS_URL}/channels`;
 const READ_ALL_URL = `${NOTIFICATIONS_URL}/read`;
 const READ_URL = `${NOTIFICATIONS_URL}/${uuidv7()}/read`;
 const DOCUMENTED_READ_URL = `${NOTIFICATIONS_URL}/{id}/read`;
 const LEAKS_URL = '/api/v1/leaks/notifications';
+const CHANNEL_LEAKS_URL = '/api/v1/leaks/channels';
 const MOVED_PREFIX = '/api/v2/notifications';
 
 const BAD_ID = 'not-a-uuid';
@@ -47,11 +50,13 @@ const INVALID = Object.freeze({ statusCode: 422, code: 'VALIDATION_ERROR', messa
 const TAGS = Object.freeze(['Notifications']);
 const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
 const FIELDS = Object.freeze(['id', 'type', 'title', 'body', 'url', 'isRead', 'readAt', 'createdAt']);
+const CHANNEL_FIELDS = Object.freeze(['channel', 'isMutable', 'isMuted', 'isReachable']);
 const LIST_ORDER = freezeDeep({ enum: ['newest'], default: 'newest' });
 
 // Every route takes any signed-in user: past the guard, each goes to the database.
 const REQUESTS = freezeDeep([
   ['GET /', { method: 'GET', url: NOTIFICATIONS_URL }],
+  ['GET /channels', { method: 'GET', url: CHANNELS_URL }],
   ['PUT /read', { method: 'PUT', url: READ_ALL_URL }],
   ['PUT /:id/read', { method: 'PUT', url: READ_URL }],
 ]);
@@ -85,6 +90,25 @@ const LEAKED_FIELDS = freezeDeep({
 });
 const LEAKED_TEXTS = Object.freeze([LEAKED_FIELDS.payload.secret, LEAKED_FIELDS.dedupKey, LEAKED_FIELDS.claimToken, LEAKED_FIELDS.lastError]);
 
+// What a handler of the channels would hand out by mistake: the user it reads, with the contacts and the chat of Telegram,
+// and the record of a channel.
+const LEAKED_CHANNEL_FIELDS = freezeDeep({
+  id: uuidv7(),
+  email: 'leaked-anna@example.com',
+  phone: '+380671234567',
+  telegramChatId: 2 ** 52 - 1,
+  mutedField: 'isEmailMuted',
+  recipient: 'leaked-recipient@example.com',
+});
+const LEAKED_CHANNEL_TEXTS = Object.freeze([
+  LEAKED_CHANNEL_FIELDS.id,
+  LEAKED_CHANNEL_FIELDS.email,
+  LEAKED_CHANNEL_FIELDS.phone,
+  String(LEAKED_CHANNEL_FIELDS.telegramChatId),
+  LEAKED_CHANNEL_FIELDS.mutedField,
+  LEAKED_CHANNEL_FIELDS.recipient,
+]);
+
 function readJsonSchema(part) {
   return part?.content?.[MEDIA_TYPE.JSON]?.schema;
 }
@@ -99,12 +123,14 @@ describe('routes of notifications: who may call them', () => {
 
     assert.deepEqual(routes.filter(({ method }) => method !== 'HEAD').map(({ method, url, security }) => [method, url, security]), [
       ['GET', MOVED_PREFIX, OWN],
+      ['GET', `${MOVED_PREFIX}/channels`, OWN],
       ['PUT', `${MOVED_PREFIX}/read`, OWN],
       ['PUT', `${MOVED_PREFIX}/:id/read`, OWN],
     ]);
     assert.deepEqual(routes.filter(({ method }) => method === 'HEAD').map(({ url, security }) => [url, security]), [
       [MOVED_PREFIX, OWN],
       [`${MOVED_PREFIX}/`, OWN],
+      [`${MOVED_PREFIX}/channels`, OWN],
     ]);
     routes.forEach((route) => {
       assert.doesNotThrow(() => assertRouteContract(route));
@@ -167,6 +193,7 @@ describe('routes of notifications: what they say', () => {
 
     assert.deepEqual(operations.map(([name, operation]) => [name, operation.security]), [
       [`GET ${NOTIFICATIONS_URL}`, bothWays([])],
+      [`GET ${CHANNELS_URL}`, bothWays([])],
       [`PUT ${READ_ALL_URL}`, bothWays([])],
       [`PUT ${DOCUMENTED_READ_URL}`, bothWays([])],
     ]);
@@ -176,10 +203,12 @@ describe('routes of notifications: what they say', () => {
     );
   });
 
-  test('in dev mode the spec documents the query of the list, its read flag, its one order and its page, the id in the path of the mark of one, a row of the list as every field of a notification and no body for a mark', async (t) => {
+  test('in dev mode the spec documents the query of the list, its read flag, its one order and its page, the id in the path of the mark of one, a row of the list as every field of a notification, a channel by its name and three flags, and no body for a mark', async (t) => {
     const operations = await readDocumentedOperations(t, NOTIFICATIONS_URL);
     const list = operations.find(([name]) => name === `GET ${NOTIFICATIONS_URL}`)[1];
+    const channels = operations.find(([name]) => name === `GET ${CHANNELS_URL}`)[1];
     const rows = { type: 'array', items: { type: 'object', properties: notificationSchema.properties } };
+    const channelItems = readJsonSchema(channels.responses['200']).properties.data.items;
 
     assert.deepEqual(operations.map(([name, { parameters }]) => [name, readParameters(parameters)]), [
       [`GET ${NOTIFICATIONS_URL}`, [
@@ -188,6 +217,7 @@ describe('routes of notifications: what they say', () => {
         ['query', 'limit', false],
         ['query', 'offset', false],
       ]],
+      [`GET ${CHANNELS_URL}`, []],
       [`PUT ${READ_ALL_URL}`, []],
       [`PUT ${DOCUMENTED_READ_URL}`, [['path', 'id', true]]],
     ]);
@@ -195,11 +225,15 @@ describe('routes of notifications: what they say', () => {
     assert.deepEqual(pick(list.parameters.find(({ name }) => name === 'sort').schema, ['enum', 'default']), LIST_ORDER);
     assert.deepEqual(operations.map(([name, { responses }]) => [name, Object.keys(responses).filter((code) => code.startsWith('2'))]), [
       [`GET ${NOTIFICATIONS_URL}`, ['200']],
+      [`GET ${CHANNELS_URL}`, ['200']],
       [`PUT ${READ_ALL_URL}`, ['204']],
       [`PUT ${DOCUMENTED_READ_URL}`, ['204']],
     ]);
     assert.deepEqual(readJsonSchema(list.responses['200']).properties.data, rows);
     assert.deepEqual(Object.keys(notificationSchema.properties), FIELDS);
+    assert.deepEqual(Object.keys(channelItems.properties), CHANNEL_FIELDS);
+    assert.deepEqual(channelItems.properties.channel.enum, Object.values(NOTIFICATION_CHANNEL));
+    assert.deepEqual(CHANNEL_FIELDS.slice(1).map((field) => channelItems.properties[field].type), ['boolean', 'boolean', 'boolean']);
   });
 
   test('what a handler would hand out by mistake never reaches the body: a row of the list is the fields of a notification, without its payload, its dedup key or a column of the outbox', async (t) => {
@@ -212,5 +246,22 @@ describe('routes of notifications: what they say', () => {
 
     assert.deepEqual(response.json(), successBody(response, [pick(row, FIELDS)]));
     assert.deepEqual(LEAKED_TEXTS.filter((text) => response.body.includes(text)), []);
+  });
+
+  test('what a handler of the channels would hand out by mistake never reaches the body: a channel is its name and its three flags, without the user, a contact or the chat of Telegram', async (t) => {
+    const fastify = await buildDownApp(t);
+    const setting = {
+      channel: NOTIFICATION_CHANNEL.EMAIL,
+      isMutable: true,
+      isMuted: false,
+      isReachable: true,
+    };
+
+    fastify.get(CHANNEL_LEAKS_URL, { schema: getNotificationChannelsSchema, security: PUBLIC }, (request, reply) => reply.list({ data: [{ ...setting, ...LEAKED_CHANNEL_FIELDS }] }));
+
+    const response = await fastify.inject(CHANNEL_LEAKS_URL);
+
+    assert.deepEqual(response.json(), successBody(response, [setting]));
+    assert.deepEqual(LEAKED_CHANNEL_TEXTS.filter((text) => response.body.includes(text)), []);
   });
 });

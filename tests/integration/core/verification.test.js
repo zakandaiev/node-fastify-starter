@@ -2,11 +2,16 @@ import { VERIFICATION_CODE_LENGTH } from '#config/verification.js';
 import { SESSION_TRANSACTION } from '#core/auth/session.js';
 import { getDb } from '#core/db/index.js';
 import { isInTransaction, withTransaction } from '#core/db/transaction.js';
+import { createNotificationDrain, NOTIFICATION_CANCEL_REASON } from '#core/notification/drain.js';
+import { claimRows, retryRow } from '#core/outbox/index.js';
+import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import {
+  alertVerificationCap,
   confirmVerificationCode,
   deleteOldVerificationCodes,
   readVerificationCode,
   sendVerificationCode,
+  VerificationCapError,
 } from '#core/verification/index.js';
 import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { DELIVERY_STATE } from '#enums/delivery-state.js';
@@ -16,17 +21,21 @@ import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TABLE } from '#enums/table.js';
+import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { USER_STATUS } from '#enums/user-status.js';
+import { createAlertReceiver, NO_THROTTLE, readBlock } from '#root/tests/helper/alert.js';
 import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createTestDb, findSessionId } from '#root/tests/helper/db.js';
 import { assertAppError, assertTypeError, REFUSAL } from '#root/tests/helper/error.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
+import { createSmsReceiver, readSmsSection } from '#root/tests/helper/sms.js';
 import { mapSeries, sleep } from '#utils/async.js';
 import { convertStringToMs, convertStringToWholeSeconds } from '#utils/date.js';
 import { sha256 } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
+import { ALPHABET, randomString } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import {
   before,
@@ -82,10 +91,38 @@ const HOURS_AGO = Object.freeze({
 const OLD_CODE_HOURS = Object.freeze([HOURS_AGO.OUT_OF_WINDOW + 2, HOURS_AGO.OUT_OF_WINDOW + 1, HOURS_AGO.OUT_OF_WINDOW]);
 const OLD_CODES = 3;
 
-const { EMAIL } = CONTACT_TYPE;
+const { EMAIL, PHONE } = CONTACT_TYPE;
+const { SMS } = NOTIFICATION_CHANNEL;
 
-// A type the code does not know: the table takes any, and the daily cap of a user counts every type together.
-const OTHER_CONTACT_TYPE = 'phone';
+// A type the code does not know, which the table would take all the same.
+const UNKNOWN_CONTACT_TYPE = 'fax';
+
+const CODE_CHANNELS = Object.freeze({
+  [EMAIL]: NOTIFICATION_CHANNEL.EMAIL,
+  [PHONE]: SMS,
+});
+const PHONE_FILTER = Object.freeze({ types: [NOTIFICATION_TYPE.USER_VERIFY_PHONE], channels: [SMS] });
+
+// A mobile number of the country of config.notification.sms.callingCodes, of its own for each test: the cap of a number
+// counts the codes of every user. And one of a country the list leaves out.
+const INTERNATIONAL_PREFIX = '+';
+const TRUNK_PREFIX = '0';
+const COUNTRY_CODE = `${INTERNATIONAL_PREFIX}380`;
+const MOBILE_PREFIX = `${COUNTRY_CODE}67`;
+const SUBSCRIBER_DIGITS = 7;
+const FOREIGN_NUMBER = '+12025550123';
+
+// How people write a number: " +380 (67) 123-45-67 ".
+const NUMBER_PARTS_REGEXP = /^(\+\d{3})(\d{2})(\d{3})(\d{2})(\d{2})$/;
+const TYPED_NUMBER = ' $1 ($2) $3-$4-$5 ';
+
+const TYPE_LIMIT = 3;
+
+// The receiver of the alerts never answers, and the alert waits for it longer than a test may run: a call that waited
+// for its alert would not come back, and one that does not returns long before this.
+const HELD_ALERT_TIMEOUT = '10m';
+const HELD_ALERT_RETURN_MS = 5000;
+const CAP_ALERT_TITLE = 'Verification codes reached their daily cap';
 
 const DOMAIN = '@mail.test';
 const TAG = '+news';
@@ -108,7 +145,12 @@ const USER_REFUSAL = /requires the UUID of a user/;
 const CONTACT_TYPE_REFUSAL = /requires contactType to be a value of CONTACT_TYPE/;
 const ADDRESS_REFUSAL = /requires address to be an address of its contact type/;
 const CODE_REFUSAL = `confirmVerificationCode({ userId, contactType, address, code, onConfirmed }) requires code to be ${VERIFICATION_CODE_LENGTH} digits and onConfirmed a function`;
-const CHANNEL_OFF_MESSAGE = 'sendVerificationCode() wrote no message: the email channel is off, and a code is sent only while it is on';
+function readNoMessageText(channel) {
+  return `sendVerificationCode() wrote no message: the ${channel} channel is off or sends nothing to the address, and a code goes only where its message does`;
+}
+
+const CHANNEL_OFF_MESSAGE = readNoMessageText(NOTIFICATION_CHANNEL.EMAIL);
+const UNTEXTABLE_MESSAGE = readNoMessageText(NOTIFICATION_CHANNEL.SMS);
 const CLEANUP_REFUSAL = 'deleteOldVerificationCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
 
 const DELIVERIES = Object.freeze([
@@ -117,6 +159,18 @@ const DELIVERIES = Object.freeze([
   [OUTBOX_STATUS.SENT, DELIVERY_STATE.SENT],
   [OUTBOX_STATUS.FAILED, DELIVERY_STATE.UNDELIVERABLE],
   [OUTBOX_STATUS.CANCELLED, DELIVERY_STATE.UNDELIVERABLE],
+]);
+
+// What the provider may have reported of the SMS of a code beside its status: a report may come before the drain has
+// recorded the send.
+const PHONE_DELIVERIES = Object.freeze([
+  [{ status: OUTBOX_STATUS.PENDING, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.PENDING],
+  [{ status: OUTBOX_STATUS.SENT, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.SENT],
+  [{ status: OUTBOX_STATUS.SENT, isDelivered: true, isUndelivered: false }, DELIVERY_STATE.DELIVERED],
+  [{ status: OUTBOX_STATUS.SENT, isDelivered: false, isUndelivered: true }, DELIVERY_STATE.UNDELIVERABLE],
+  [{ status: OUTBOX_STATUS.PROCESSING, isDelivered: true, isUndelivered: false }, DELIVERY_STATE.DELIVERED],
+  [{ status: OUTBOX_STATUS.PROCESSING, isDelivered: false, isUndelivered: true }, DELIVERY_STATE.UNDELIVERABLE],
+  [{ status: OUTBOX_STATUS.FAILED, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.UNDELIVERABLE],
 ]);
 
 // A statement that waits for a row another transaction holds fails in a second, not in the seconds of the tests.
@@ -139,8 +193,18 @@ const CODES_SQL = 'SELECT * FROM verification_codes WHERE user_id = :userId ORDE
 const USED_SQL = 'SELECT used_at FROM verification_codes WHERE id = :id';
 const MESSAGES_SQL = 'SELECT * FROM notifications WHERE user_id = :userId ORDER BY created_at, id';
 const MESSAGE_SQL = 'SELECT payload FROM notifications WHERE dedup_key = :dedupKey';
+const MESSAGE_STATE_SQL = 'SELECT status, last_error, payload FROM notifications WHERE dedup_key = :dedupKey';
 const DELIVERY_SQL = 'UPDATE notifications SET status = :status WHERE dedup_key = :dedupKey';
+const REPORT_SQL = `
+  UPDATE notifications
+  SET status = :status, delivered_at = IF(:isDelivered, CURRENT_TIMESTAMP(3), NULL),
+    undelivered_at = IF(:isUndelivered, CURRENT_TIMESTAMP(3), NULL)
+  WHERE dedup_key = :dedupKey
+`;
 const DROP_MESSAGE_SQL = 'DELETE FROM notifications WHERE dedup_key = :dedupKey';
+
+// Due a day ago, before every other message of the file: a claim of one row takes this one.
+const DUE_FIRST_SQL = 'UPDATE notifications SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :seconds SECOND WHERE dedup_key = :dedupKey';
 const AGE_LIVE_SQL = `
   UPDATE verification_codes
   SET created_at = created_at - INTERVAL :seconds SECOND
@@ -175,6 +239,30 @@ function createAddress() {
   return `${uuidv7()}${DOMAIN}`;
 }
 
+function createNumber() {
+  return `${MOBILE_PREFIX}${randomString(SUBSCRIBER_DIGITS, ALPHABET.DIGITS)}`;
+}
+
+function toTypedNumber(number) {
+  return number.replace(NUMBER_PARTS_REGEXP, TYPED_NUMBER);
+}
+
+function holdAlert() {
+  return { isHanging: true };
+}
+
+// The SMS channel on, its providers at a receiver of the test, its own or one the test reads: no worker runs here, so a
+// code goes no further than its row unless the test drains it.
+async function openPhonePool(t, { env, receiver = null, ...sections } = {}) {
+  const smsReceiver = receiver ?? await createSmsReceiver(t);
+
+  return testDb.open({
+    ...sections,
+    env: { ...SMTP_ENV, ...env },
+    notification: { sms: readSmsSection(smsReceiver) },
+  }, t);
+}
+
 // The same mailbox under a tag: most providers deliver "anna+news@" to "anna@".
 function withTag(address) {
   return address.replace(DOMAIN, `${TAG}${DOMAIN}`);
@@ -184,8 +272,8 @@ function toWrongCode(code) {
   return String((Number(code) + 1) % CODE_MODULUS).padStart(VERIFICATION_CODE_LENGTH, '0');
 }
 
-function toCodeKey(codeId) {
-  return `${CODE_KEY_PREFIX}${codeId}:${NOTIFICATION_CHANNEL.EMAIL}`;
+function toCodeKey(codeId, channel = NOTIFICATION_CHANNEL.EMAIL) {
+  return `${CODE_KEY_PREFIX}${codeId}:${channel}`;
 }
 
 async function insertUser({ email = null, status = USER_STATUS.ACTIVE } = {}) {
@@ -212,12 +300,20 @@ function insertPastCodes({
   });
 }
 
-function send(userId, address, pool = app) {
-  return pool.run(() => withTransaction(() => sendVerificationCode({ userId, contactType: EMAIL, address }), SESSION_TRANSACTION));
+function sendTo(pool, { userId, contactType, address }) {
+  return pool.run(() => withTransaction(() => sendVerificationCode({ userId, contactType, address }), SESSION_TRANSACTION));
 }
 
-function readState(userId) {
-  return app.run(() => readVerificationCode({ userId, contactType: EMAIL }));
+function send(userId, address, pool = app) {
+  return sendTo(pool, { userId, contactType: EMAIL, address });
+}
+
+function sendPhone(pool, userId, number) {
+  return sendTo(pool, { userId, contactType: PHONE, address: number });
+}
+
+function readState(userId, contactType = EMAIL) {
+  return app.run(() => readVerificationCode({ userId, contactType }));
 }
 
 function confirm({
@@ -225,10 +321,11 @@ function confirm({
   address,
   code,
   onConfirmed = () => CONFIRMED,
+  contactType = EMAIL,
 }) {
   return app.run(() => confirmVerificationCode({
     userId,
-    contactType: EMAIL,
+    contactType,
     address,
     code,
     onConfirmed,
@@ -255,12 +352,23 @@ function readMessages(userId) {
   return testDb.readRows(MESSAGES_SQL, { userId });
 }
 
-// The newest code of a user and its plain text, which only the payload of its email carries.
+// The newest code of a user and its plain text, which only the payload of its message carries.
 async function readLastCode(userId) {
-  const { id } = (await readCodes(userId)).at(-1);
-  const [{ payload }] = await testDb.readRows(MESSAGE_SQL, { dedupKey: toCodeKey(id) });
+  const { id, contact_type: contactType } = (await readCodes(userId)).at(-1);
+  const [{ payload }] = await testDb.readRows(MESSAGE_SQL, { dedupKey: toCodeKey(id, CODE_CHANNELS[contactType]) });
 
   return { id, code: payload.secret.code };
+}
+
+async function readMessageState(codeId, channel) {
+  const [row] = await testDb.readRows(MESSAGE_STATE_SQL, { dedupKey: toCodeKey(codeId, channel) });
+
+  return {
+    status: row.status,
+    lastError: row.last_error,
+    hasSecret: Object.hasOwn(row.payload, 'secret'),
+    cancelReason: row.payload.cancelReason ?? null,
+  };
 }
 
 function ageLiveCode(userId, seconds = HOUR_S) {
@@ -275,13 +383,17 @@ async function refusalOf(promise, refusal) {
   return error;
 }
 
-async function readRetryAfter(userId, address) {
-  const error = await refusalOf(send(userId, address), RATE_LIMITED);
+async function readRetryAfterOf(sending) {
+  const error = await refusalOf(sending, RATE_LIMITED);
   const retryAfter = error.headers?.[HEADER.RETRY_AFTER];
 
   assert.match(retryAfter, WHOLE_SECONDS_REGEXP);
 
   return Number(retryAfter);
+}
+
+function readRetryAfter(userId, address) {
+  return readRetryAfterOf(send(userId, address));
 }
 
 function assertAbout(actual, expected, what) {
@@ -362,7 +474,7 @@ describe('sendVerificationCode', { skip: testDb.skip }, () => {
     const address = createAddress();
     const refusals = [
       [{ userId: 'nobody', contactType: EMAIL, address }, USER_REFUSAL],
-      [{ userId, contactType: OTHER_CONTACT_TYPE, address }, CONTACT_TYPE_REFUSAL],
+      [{ userId, contactType: UNKNOWN_CONTACT_TYPE, address }, CONTACT_TYPE_REFUSAL],
       [{ userId, contactType: undefined, address }, CONTACT_TYPE_REFUSAL],
       [{ userId, contactType: EMAIL, address: 'anna' }, ADDRESS_REFUSAL],
       [{ userId, contactType: EMAIL, address: null }, ADDRESS_REFUSAL],
@@ -469,7 +581,7 @@ describe('sendVerificationCode', { skip: testDb.skip }, () => {
       userId,
       count: 1,
       hours: HOURS_AGO.RECENT,
-      contactType: OTHER_CONTACT_TYPE,
+      contactType: PHONE,
     });
 
     const { resendIn } = await send(userId, createAddress());
@@ -560,6 +672,320 @@ describe('sendVerificationCode', { skip: testDb.skip }, () => {
     assertAbout(resendIn, capWait, 'resendIn');
     assertAbout(await readRetryAfter(userId, createAddress()), capWait, 'Retry-After');
   });
+
+  test('writes one code of a phone and its SMS in the transaction of its caller: the number, typed with spaces, brackets and hyphens, kept in E.164, the code hashed with its user and that number, the number hashed as the mailbox the caps count, the plain code only in the secret of the SMS, whose dedup key is that of the code and the sms channel, and no provider recorded before a send; no email goes', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const number = createNumber();
+    const answer = await sendPhone(pool, userId, toTypedNumber(number));
+    const codes = await readCodes(userId);
+    const messages = await readMessages(userId);
+
+    assert.equal(codes.length, 1);
+    assert.equal(messages.length, 1);
+
+    const [row] = codes;
+    const [message] = messages;
+    const { code } = message.payload.secret;
+
+    assert.match(code, CODE_REGEXP);
+    assert.deepEqual(pick(row, ['contact_type', 'address_hash', 'code_hash', 'attempts', 'used_at']), {
+      contact_type: PHONE,
+      address_hash: sha256(number),
+      code_hash: sha256(`${userId}:${number}:${code}`),
+      attempts: 0,
+      used_at: null,
+    });
+    assert.equal(row.expires_at - row.created_at, TTL_MS);
+    assert.deepEqual(pick(message, ['channel', 'type', 'status', 'dedup_key', 'payload', 'provider', 'provider_message_id', 'delivered_at', 'undelivered_at']), {
+      channel: SMS,
+      type: NOTIFICATION_TYPE.USER_VERIFY_PHONE,
+      status: OUTBOX_STATUS.PENDING,
+      dedup_key: toCodeKey(row.id, SMS),
+      payload: {
+        secret: { code, recipient: number },
+        ttlMinutes: TTL_MINUTES,
+        expiresAt: row.expires_at.toISOString(),
+      },
+      provider: null,
+      provider_message_id: null,
+      delivered_at: null,
+      undelivered_at: null,
+    });
+    assert.deepEqual(Object.keys(answer).toSorted(), ['expiresIn', 'resendIn']);
+    assertAbout(answer.expiresIn, TTL_S, 'expiresIn');
+    assertAbout(answer.resendIn, COOLDOWN_S, 'resendIn');
+  });
+
+  test('refuses with a TypeError, and writes nothing, a phone that is no international number: one written the national way, one without its "+", one whose country code would start with 0, an email and null', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const number = createNumber();
+    const subscriber = number.slice(COUNTRY_CODE.length);
+    const typed = [
+      `${TRUNK_PREFIX}${subscriber}`,
+      number.slice(INTERNATIONAL_PREFIX.length),
+      `${INTERNATIONAL_PREFIX}${TRUNK_PREFIX}${subscriber}`,
+      createAddress(),
+      null,
+    ];
+
+    await mapSeries(typed, (address) => assert.rejects(sendPhone(pool, userId, address), (error) => assertTypeError(error, ADDRESS_REFUSAL)));
+    assert.deepEqual(await readCodes(userId), []);
+    assert.deepEqual(await readMessages(userId), []);
+  });
+
+  test('refuses a number the SMS channel would not text, as an email while that channel is off, and leaves neither a code nor a message, so no cooldown: any number while the channel is off, and one of a country config.notification.sms.callingCodes leaves out while it is on', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+
+    await mapSeries([[app, createNumber()], [pool, FOREIGN_NUMBER]], ([sender, number]) => assert.rejects(
+      sendPhone(sender, userId, number),
+      { name: 'Error', message: UNTEXTABLE_MESSAGE },
+    ));
+    assert.deepEqual(await readCodes(userId), []);
+    assert.deepEqual(await readMessages(userId), []);
+
+    await sendPhone(pool, userId, createNumber());
+
+    assert.equal((await readCodes(userId)).length, 1);
+  });
+
+  test('counts the codes of a phone into the daily cap of the user together with those of the email: past dailyLimit of both, a code of either type is refused with a Retry-After until the oldest leaves the window, as resendIn of the last phone code of the day told, and nothing is written', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const capWait = DAY_S - HOURS_AGO.EARLIER * HOUR_S;
+
+    await insertPastCodes({ userId, count: DAILY_LIMIT - 1, hours: HOURS_AGO.EARLIER });
+
+    const { resendIn } = await sendPhone(pool, userId, createNumber());
+
+    assertAbout(resendIn, capWait, 'resendIn of the last phone code of the day');
+
+    await ageLiveCode(userId);
+
+    const written = (await readCodes(userId)).length;
+    const sendings = [() => sendPhone(pool, userId, createNumber()), () => send(userId, createAddress(), pool)];
+    const retryAfters = await mapSeries(sendings, (sending) => readRetryAfterOf(sending()));
+
+    retryAfters.forEach((retryAfter) => assertAbout(retryAfter, capWait, 'Retry-After'));
+    assert.equal((await readCodes(userId)).length, written);
+  });
+
+  test('keeps the cooldown and the live code of each contact type apart: a phone code goes at once after an email code, and each confirms its own address', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const address = createAddress();
+    const number = createNumber();
+
+    await send(userId, address, pool);
+
+    const mailed = await readLastCode(userId);
+
+    await sendPhone(pool, userId, number);
+
+    const texted = await readLastCode(userId);
+
+    assert.deepEqual((await readCodes(userId)).map((row) => [row.contact_type, row.used_at]), [[EMAIL, null], [PHONE, null]]);
+    assert.equal(await confirm({ userId, address, code: mailed.code }), CONFIRMED);
+    assert.equal(await confirm({
+      userId,
+      address: number,
+      code: texted.code,
+      contactType: PHONE,
+    }), CONFIRMED);
+  });
+
+  test('refuses a code to a number that other users were sent addressDailyLimit codes within dailyWindow, the number typed in any form, with a Retry-After until the oldest of theirs leaves the window; a code to another number goes', async (t) => {
+    const pool = await openPhonePool(t);
+    const number = createNumber();
+    const [other, userId] = await mapSeries(Array.from({ length: 2 }), () => insertUser());
+
+    await insertPastCodes({
+      userId: other,
+      count: ADDRESS_DAILY_LIMIT,
+      hours: HOURS_AGO.EARLIER,
+      mailbox: number,
+      contactType: PHONE,
+    });
+
+    const retryAfters = await mapSeries([number, toTypedNumber(number)], (typed) => readRetryAfterOf(sendPhone(pool, userId, typed)));
+
+    retryAfters.forEach((retryAfter) => assertAbout(retryAfter, DAY_S - HOURS_AGO.EARLIER * HOUR_S, 'Retry-After'));
+    assert.deepEqual(await readCodes(userId), []);
+
+    await sendPhone(pool, userId, createNumber());
+
+    assert.equal((await readCodes(userId)).length, 1);
+  });
+
+  test('refuses a phone code once all users together were sent typeDailyLimits.phone of them within dailyWindow, neither older ones nor codes of the email counted: RATE_LIMIT_ERROR with a Retry-After until the oldest leaves the window and nothing written, its cause the cap of the type, which alertVerificationCap() tells after the transaction by one failure alert it does not wait for; an email code of the same user goes', async (t) => {
+    const alerts = await createAlertReceiver(t, holdAlert);
+    const pool = await openPhonePool(t, {
+      env: alerts.env.webhook,
+      verification: { typeDailyLimits: { [PHONE]: TYPE_LIMIT } },
+      alert: { ...alerts.config.alert, throttleWindow: NO_THROTTLE, sendTimeout: HELD_ALERT_TIMEOUT },
+    });
+    const [other, last, refused] = await mapSeries(Array.from({ length: 3 }), () => insertUser());
+
+    await insertPastCodes({
+      userId: other,
+      count: TYPE_LIMIT - 1,
+      hours: HOURS_AGO.EARLIER,
+      contactType: PHONE,
+    });
+    await insertPastCodes({
+      userId: other,
+      count: TYPE_LIMIT,
+      hours: HOURS_AGO.OUT_OF_WINDOW,
+      contactType: PHONE,
+    });
+    await insertPastCodes({ userId: other, count: TYPE_LIMIT, hours: HOURS_AGO.RECENT });
+    await sendPhone(pool, last, createNumber());
+
+    const refusal = await rejectionOf(sendPhone(pool, refused, createNumber()));
+
+    assertAbout(await readRetryAfterOf(Promise.reject(refusal)), DAY_S - HOURS_AGO.EARLIER * HOUR_S, 'Retry-After');
+    assert.ok(refusal.cause instanceof VerificationCapError);
+    assert.deepEqual({ contactType: refusal.cause.contactType, limit: refusal.cause.limit }, { contactType: PHONE, limit: TYPE_LIMIT });
+    assert.deepEqual(await readCodes(refused), []);
+    assert.deepEqual(await readMessages(refused), []);
+    assert.deepEqual(alerts.requests, []);
+
+    const startedAt = performance.now();
+
+    assert.equal(await pool.run(() => alertVerificationCap(refusal)), true);
+    assert.ok(performance.now() - startedAt < HELD_ALERT_RETURN_MS, 'alertVerificationCap() waits for no channel');
+    assert.equal(await pool.run(() => alertVerificationCap(new Error('another failure'))), false);
+
+    await waitFor(() => alerts.requests.length > 0, 'the alert of the cap of the type');
+
+    assert.deepEqual(alerts.requests.map(({ body }) => ({
+      title: body.title,
+      throttleClass: body.throttleClass,
+      error: pick(readBlock(body, 'Error'), ['contactType', 'limit']),
+    })), [{ title: CAP_ALERT_TITLE, throttleClass: THROTTLE_CLASS.FAILURE, error: { contactType: PHONE, limit: TYPE_LIMIT } }]);
+
+    await send(refused, createAddress(), pool);
+
+    assert.equal((await readCodes(refused)).length, 1);
+  });
+
+  test('cancels the message of the code a new one replaces while it waits for a worker, the SMS of a phone code as the email of an email code: cancelled for the reason replaced and without its secret; a message a worker holds goes its way with what it holds, marked with the reason for its next attempt, one sent stays as it is, and its code is retired all the same', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const number = createNumber();
+    const address = createAddress();
+
+    await sendPhone(pool, userId, number);
+
+    const waiting = await readLastCode(userId);
+
+    await send(userId, address, pool);
+
+    const mailed = await readLastCode(userId);
+
+    await ageLiveCode(userId);
+    await sendPhone(pool, userId, number);
+
+    const held = await readLastCode(userId);
+
+    await send(userId, address, pool);
+    await testDb.readRows(DELIVERY_SQL, { status: OUTBOX_STATUS.PROCESSING, dedupKey: toCodeKey(held.id, SMS) });
+    await ageLiveCode(userId);
+    await sendPhone(pool, userId, number);
+
+    const sent = await readLastCode(userId);
+
+    await testDb.readRows(DELIVERY_SQL, { status: OUTBOX_STATUS.SENT, dedupKey: toCodeKey(sent.id, SMS) });
+    await ageLiveCode(userId);
+    await sendPhone(pool, userId, number);
+
+    const live = await readLastCode(userId);
+    const messages = [[waiting, SMS], [mailed, NOTIFICATION_CHANNEL.EMAIL], [held, SMS], [sent, SMS], [live, SMS]];
+    const isUsed = Object.fromEntries((await readCodes(userId)).map((row) => [row.id, row.used_at !== null]));
+    const replaced = {
+      status: OUTBOX_STATUS.CANCELLED,
+      lastError: NOTIFICATION_CANCEL_REASON.REPLACED,
+      hasSecret: false,
+      cancelReason: null,
+    };
+
+    assert.deepEqual(await mapSeries(messages, ([code, channel]) => readMessageState(code.id, channel)), [
+      replaced,
+      replaced,
+      {
+        status: OUTBOX_STATUS.PROCESSING,
+        lastError: null,
+        hasSecret: true,
+        cancelReason: NOTIFICATION_CANCEL_REASON.REPLACED,
+      },
+      {
+        status: OUTBOX_STATUS.SENT,
+        lastError: null,
+        hasSecret: true,
+        cancelReason: null,
+      },
+      {
+        status: OUTBOX_STATUS.PENDING,
+        lastError: null,
+        hasSecret: true,
+        cancelReason: null,
+      },
+    ]);
+    assert.deepEqual(messages.map(([code]) => isUsed[code.id]), [true, true, true, true, false]);
+  });
+
+  test('marks the SMS a worker holds when a new code replaces its code, and leaves that attempt its row: once the attempt fails, the next one cancels the SMS as replaced and erases its code and number without asking a provider, and the SMS of the new code waits for its own', async (t) => {
+    const receiver = await createSmsReceiver(t);
+    const pool = await openPhonePool(t, { receiver, worker: { batchSize: 1 } });
+    const userId = await insertUser();
+    const number = createNumber();
+
+    await sendPhone(pool, userId, number);
+
+    const replacedCode = await readLastCode(userId);
+    const dedupKey = toCodeKey(replacedCode.id, SMS);
+
+    await testDb.readRows(DUE_FIRST_SQL, { dedupKey, seconds: DAY_S });
+
+    const { rows: [held] } = await pool.run(() => claimRows(OUTBOX_QUEUE.NOTIFICATIONS, { filter: PHONE_FILTER, limit: 1 }));
+
+    await ageLiveCode(userId);
+    await sendPhone(pool, userId, number);
+
+    const marked = await readMessageState(replacedCode.id, SMS);
+
+    await pool.run(() => retryRow(OUTBOX_QUEUE.NOTIFICATIONS, held, { error: new Error('provider timeout'), delayMs: 0 }));
+    await testDb.readRows(DUE_FIRST_SQL, { dedupKey, seconds: DAY_S });
+
+    const { processedCount } = await pool.run(() => createNotificationDrain().drain());
+    const liveCode = await readLastCode(userId);
+
+    assert.equal(held.dedupKey, dedupKey);
+    assert.deepEqual(marked, {
+      status: OUTBOX_STATUS.PROCESSING,
+      lastError: null,
+      hasSecret: true,
+      cancelReason: NOTIFICATION_CANCEL_REASON.REPLACED,
+    });
+    assert.equal(processedCount, 1);
+    assert.deepEqual(await mapSeries([replacedCode, liveCode], (code) => readMessageState(code.id, SMS)), [
+      {
+        status: OUTBOX_STATUS.CANCELLED,
+        lastError: NOTIFICATION_CANCEL_REASON.REPLACED,
+        hasSecret: false,
+        cancelReason: NOTIFICATION_CANCEL_REASON.REPLACED,
+      },
+      {
+        status: OUTBOX_STATUS.PENDING,
+        lastError: null,
+        hasSecret: true,
+        cancelReason: null,
+      },
+    ]);
+    assert.deepEqual(receiver.requests, []);
+  });
 });
 
 describe('readVerificationCode', { skip: testDb.skip }, () => {
@@ -617,11 +1043,27 @@ describe('readVerificationCode', { skip: testDb.skip }, () => {
     assert.equal((await readState(userId)).delivery, DELIVERY_STATE.UNDELIVERABLE);
   });
 
+  test('tells the delivery of a phone code by the report of the provider before the status of its SMS: delivered once delivered_at is set and undeliverable once undelivered_at is, a report that came before the drain recorded the send too, and by the status as before while no report came', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+
+    await sendPhone(pool, userId, createNumber());
+
+    const dedupKey = toCodeKey((await readLastCode(userId)).id, SMS);
+    const told = await mapSeries(PHONE_DELIVERIES, async ([report]) => {
+      await testDb.readRows(REPORT_SQL, { ...report, dedupKey });
+
+      return [report, (await readState(userId, PHONE)).delivery];
+    });
+
+    assert.deepEqual(told, PHONE_DELIVERIES);
+  });
+
   test('refuses with a TypeError a user that is not a UUID and a contact type outside CONTACT_TYPE', async () => {
     await assert.rejects(app.run(() => readVerificationCode()), (error) => assertTypeError(error, USER_REFUSAL));
     await assert.rejects(app.run(() => readVerificationCode({ userId: 'nobody', contactType: EMAIL })), (error) => assertTypeError(error, USER_REFUSAL));
     await assert.rejects(
-      app.run(() => readVerificationCode({ userId: uuidv7(), contactType: OTHER_CONTACT_TYPE })),
+      app.run(() => readVerificationCode({ userId: uuidv7(), contactType: UNKNOWN_CONTACT_TYPE })),
       (error) => assertTypeError(error, CONTACT_TYPE_REFUSAL),
     );
   });
@@ -757,6 +1199,31 @@ describe('confirmVerificationCode', { skip: testDb.skip }, () => {
 
     assert.deepEqual(attemptsLeft, [MAX_ATTEMPTS - 1, MAX_ATTEMPTS - 2]);
     assert.equal(await confirm({ userId, address: address.toUpperCase(), code }), CONFIRMED);
+  });
+
+  test('confirms a phone by its code typed with the number in another form, and takes the right code typed with another number as a wrong one: a code confirms only the number it went to', async (t) => {
+    const pool = await openPhonePool(t);
+    const userId = await insertUser();
+    const number = createNumber();
+
+    await sendPhone(pool, userId, number);
+
+    const { code } = await readLastCode(userId);
+    const error = await refusalOf(confirm({
+      userId,
+      address: createNumber(),
+      code,
+      contactType: PHONE,
+    }), CODE_INVALID);
+
+    assert.deepEqual(error.data, { attemptsLeft: MAX_ATTEMPTS - 1 });
+    assert.equal(await confirm({
+      userId,
+      address: toTypedNumber(number),
+      code,
+      contactType: PHONE,
+    }), CONFIRMED);
+    assert.equal(await readState(userId, PHONE), null);
   });
 
   test('answers CODE_EXPIRED and runs no onConfirmed while no code may be typed: none was sent, or the one sent has expired, which then counts no attempt', async () => {

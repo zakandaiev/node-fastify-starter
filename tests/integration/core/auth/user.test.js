@@ -33,10 +33,18 @@ const LOCKED_FIELDS = Object.freeze([
   'email',
   'emailVerifiedAt',
   'emailUndeliverableAt',
+  'phone',
+  'phoneVerifiedAt',
+  'telegramChatId',
+  'telegramLinkedAt',
+  'telegramUndeliverableAt',
   'firstName',
   'lastName',
   'locale',
   'timezone',
+  'isEmailMuted',
+  'isSmsMuted',
+  'isTelegramMuted',
   'avatarKey',
   'status',
 ]);
@@ -61,16 +69,25 @@ const UNAUTHENTICATED = appErrorOf(REFUSAL.UNAUTHENTICATED);
 const FORBIDDEN = appErrorOf(REFUSAL.FORBIDDEN);
 const NOT_FOUND = appErrorOf(REFUSAL.NOT_FOUND);
 
-// A user with these fields, and the row a lock of theirs gives.
+// A user with these fields, and the row a lock of theirs gives. insertUser() writes neither the phone, the chat nor the
+// muted channels: the row holds them as a new row does.
 async function insertLockedUser(fields = {}) {
   const row = {
     email: null,
     emailVerifiedAt: null,
     emailUndeliverableAt: null,
+    phone: null,
+    phoneVerifiedAt: null,
+    telegramChatId: null,
+    telegramLinkedAt: null,
+    telegramUndeliverableAt: null,
     firstName: null,
     lastName: null,
     locale: null,
     timezone: null,
+    isEmailMuted: false,
+    isSmsMuted: false,
+    isTelegramMuted: false,
     avatarKey: null,
     status: USER_STATUS.ACTIVE,
     ...fields,
@@ -116,7 +133,7 @@ function listWrongPairs() {
 }
 
 describe('ACCOUNT_FIELDS', () => {
-  test('names, frozen, the fields of a locked row in the order of its columns: the id, the email, when it was verified and when it was refused for good, the names, the language, the time zone, the key of the avatar and the status', () => {
+  test('names, frozen, the fields of a locked row in the order of its columns: the id, the email, when it was verified and when it was refused for good, the phone and when it was verified, the chat of Telegram, when it was linked and when the bot was blocked there, the names, the language, the time zone, the muted channels, the key of the avatar and the status', () => {
     assert.deepEqual(ACCOUNT_FIELDS, LOCKED_FIELDS);
     assert.equal(Object.isFrozen(ACCOUNT_FIELDS), true);
   });

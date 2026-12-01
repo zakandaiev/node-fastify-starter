@@ -9,6 +9,7 @@ describe('SCHEMA_FORMAT', () => {
       DATE_TIME_UTC: 'date-time-utc',
       EMAIL: 'email',
       PERSON_NAME: 'person-name',
+      PHONE: 'phone',
       TIME_ZONE: 'time-zone',
     });
     assert.ok(Object.isFrozen(SCHEMA_FORMAT));

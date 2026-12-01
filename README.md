@@ -2,8 +2,10 @@
 
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
 with no build step. People sign in through OIDC providers such as Google and Telegram, without passwords. Included:
-cookie sessions, groups and scopes, users, files and images, email and inbox notifications, emails confirmed by a
-one-time code, a worker with scheduled jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
+cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and inbox notifications with a user's
+switches, emails and phones confirmed by a one-time code, SMS providers with failover and delivery reports, a worker
+with scheduled jobs, alerts, an
+audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
@@ -88,7 +90,8 @@ from another origin, `127.0.0.1` too, gets `403 ORIGIN_ERROR`.
 
 Next:
 
-- `npm run dev:worker` starts the worker: emails, avatars from the providers, scheduled jobs. The API runs without it.
+- `npm run dev:worker` starts the worker: emails, SMS, Telegram messages, avatars from the providers, scheduled jobs.
+  The API runs without it.
 - A frontend: [FRONTEND.md](docs/FRONTEND.md), with its dev proxy and `APP_CORS_ORIGINS`.
 - Real sign-in through Google or Telegram: set its `APP_OAUTH_*` variables; the redirect URI is in
   [RECIPES.md](docs/RECIPES.md#add-an-oidc-provider).
@@ -138,6 +141,7 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 | `keygen` | Prints a random key for a JWT secret |
 | `api:index` | Regenerates `docs/CORE-API.md` |
 | `alert:test` | **Sends for real.** A test message to every configured alert channel |
+| `telegram:webhook` | **Changes the bot for real.** Gives Telegram the address and the secret of this app's webhook |
 
 ## Folders
 
@@ -155,7 +159,7 @@ src/
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)
 migrations/mariadb/     # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds
 public/                 # served at / in dev mode only
-scripts/                # migrate, job, keygen, api-index, alert-test
+scripts/                # migrate, job, keygen, api-index, alert-test, telegram-webhook
 tests/                  # unit/ without services, integration/ on MariaDB and Redis
 ```
 

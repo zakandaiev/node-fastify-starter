@@ -1,15 +1,23 @@
 import { IMAGE_INPUT_TYPES } from '#core/image/profile.js';
+import { NOTIFICATION_CHANNELS } from '#core/notification/channels/index.js';
+import { MUTED_FIELDS } from '#core/notification/recipient.js';
 import { assertRouteContract } from '#core/schema/route.js';
 import { FILE_CHECK } from '#enums/file-check.js';
 import { HEADER } from '#enums/header.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import {
   getEmailCodeSchema,
+  getPhoneCodeSchema,
   getUserSchema,
   getUsersSchema,
+  patchMeSchema,
   postEmailCodeSchema,
+  postPhoneCodeSchema,
+  postTelegramLinkSchema,
   putEmailSchema,
+  putPhoneSchema,
 } from '#root/src/routes/v1/users/controller.js';
 import useUserRoutes from '#root/src/routes/v1/users/index.js';
 import { describeAnswer, errorBody, successBody } from '#root/tests/helper/app.js';
@@ -50,6 +58,8 @@ import {
 } from '#root/tests/helper/multipart.js';
 import { avatarPart, patchMeFormRequest } from '#root/tests/helper/route.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
+import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import * as userSchema from '#schemas/entity/user.js';
 import { mapSeries } from '#utils/async.js';
 import { convertMsToWholeSeconds, convertStringToMs } from '#utils/date.js';
@@ -69,6 +79,8 @@ const MANAGE = freezeDeep({ auth: true, scopes: ['users:manage'] });
 
 const USERS_URL = '/api/v1/users';
 const ME_URL = `${USERS_URL}/me`;
+const PHONE_URL = `${ME_URL}/phone`;
+const TELEGRAM_URL = `${ME_URL}/telegram`;
 const USER_URL = `${USERS_URL}/${uuidv7()}`;
 const BAD_ID = 'not-a-uuid';
 const CAPITAL_ID = uuidv7().toUpperCase();
@@ -113,7 +125,7 @@ const FULL_ACCESS = Object.freeze(['*']);
 
 const LIST_FIELDS = Object.freeze(['id', 'email', 'firstName', 'lastName', 'avatarUrl', 'status', 'createdAt']);
 const MANAGED_FIELDS = Object.freeze(['email', 'firstName', 'lastName']);
-const PROFILE_FIELDS = Object.freeze(['firstName', 'lastName', 'locale', 'timezone']);
+const PROFILE_FIELDS = Object.freeze(['firstName', 'lastName', 'locale', 'timezone', ...MUTED_FIELDS]);
 const NAME_FORMAT = 'person-name';
 const EMAIL_FORMAT = 'email';
 const TIME_ZONE_FORMAT = 'time-zone';
@@ -152,6 +164,8 @@ const REQUESTS = freezeDeep([
   ['GET /me', { method: 'GET', url: ME_URL }, NO_SCOPES],
   ['PATCH /me', { method: 'PATCH', url: ME_URL, payload: { firstName: NAME } }, NO_SCOPES],
   ['DELETE /me', { method: 'DELETE', url: ME_URL }, NO_SCOPES],
+  ['DELETE /me/phone', { method: 'DELETE', url: PHONE_URL }, NO_SCOPES],
+  ['DELETE /me/telegram', { method: 'DELETE', url: TELEGRAM_URL }, NO_SCOPES],
   ['GET /', { method: 'GET', url: USERS_URL }, READER],
   ['GET /:id', { method: 'GET', url: USER_URL }, READER],
   ['PATCH /:id', { method: 'PATCH', url: USER_URL, payload: { firstName: NAME } }, MANAGER],
@@ -160,14 +174,14 @@ const REQUESTS = freezeDeep([
   ['POST /:id/unblock', { method: 'POST', url: `${USER_URL}/unblock` }, MANAGER],
 ]);
 
-const SCOPED_REQUESTS = freezeDeep(REQUESTS.filter(([, request]) => request.url !== ME_URL));
+const SCOPED_REQUESTS = freezeDeep(REQUESTS.filter(([, request]) => !request.url.startsWith(ME_URL)));
 
 // The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
 const SLASH_REQUESTS = freezeDeep([['GET / with a slash', { method: 'GET', url: `${USERS_URL}/` }]]);
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
 
-const SCOPED_HEAD_REQUESTS = freezeDeep(HEAD_REQUESTS.filter(([, request]) => request.url !== ME_URL));
+const SCOPED_HEAD_REQUESTS = freezeDeep(HEAD_REQUESTS.filter(([, request]) => !request.url.startsWith(ME_URL)));
 
 // The settings of SMTP turn the email channel on, and with it the routes that confirm an email by a code.
 const SMTP_ENV = Object.freeze({ APP_SMTP_HOST: 'smtp.example.com', APP_SMTP_PORT: '587', APP_SMTP_FROM: 'noreply@app.test' });
@@ -183,7 +197,7 @@ const LETTER_CODE = '04821a';
 const SPACED_CODE = ' 48213';
 const ARABIC_INDIC_ZERO = 0x0660;
 const FOREIGN_DIGITS_CODE = Array.from(CODE, (digit) => String.fromCodePoint(ARABIC_INDIC_ZERO + Number(digit))).join('');
-const DELIVERY_STATES = Object.freeze(['pending', 'sent', 'undeliverable']);
+const DELIVERY_STATES = Object.freeze(['pending', 'sent', 'delivered', 'undeliverable']);
 const CLIENT_IP = '203.0.113.10';
 const OTHER_CLIENT_IP = '203.0.113.20';
 
@@ -212,6 +226,57 @@ const CONTACT_CHECK_REFUSAL = /^config\.rateLimit\.routes\.contactCheck requires
 
 // The email of a body that confirms an address, as that of a user but never null.
 const ADDRESS_FIELD = freezeDeep({ ...userSchema.properties.email, type: 'string' });
+
+// The settings of an SMS provider turn the sms channel on, and with it the routes that confirm a phone by a code; the
+// removal of a phone is there without them.
+const PHONE_CODE_URL = `${PHONE_URL}/code`;
+const MOVED_PHONE_URL = `${MOVED_PREFIX}/me/phone`;
+const NEW_PHONE = '+380671234567';
+const WRITTEN_PHONE = '+38 (067) 123-45.67';
+const NATIONAL_PHONE = '0671234567';
+const TRUNK_PHONE = '+0671234567';
+const SHORT_PHONE = '+380671';
+const LONG_PHONE = '+3806712345678901';
+const LETTER_PHONE = '+38067123456a';
+const FOREIGN_PHONE = '+1 202 555 0123';
+const FOREIGN_E164 = '+12025550123';
+const NORTH_AMERICA = '1';
+const PHONE_FORMAT = 'phone';
+const TYPED_PHONE_MAX_LENGTH = 32;
+const CALLING_CODE_OPERATOR = 'callingCode';
+const PHONE_FIELD = freezeDeep({ type: 'string', maxLength: TYPED_PHONE_MAX_LENGTH, format: PHONE_FORMAT });
+const CALLING_CODE_RULE = /422 on phone with the operator callingCode/;
+
+const PHONE_REQUESTS = freezeDeep([
+  ['GET /me/phone/code', { method: 'GET', url: PHONE_CODE_URL }],
+  ['POST /me/phone/code', { method: 'POST', url: PHONE_CODE_URL, payload: { phone: NEW_PHONE } }],
+  ['PUT /me/phone', { method: 'PUT', url: PHONE_URL, payload: { phone: NEW_PHONE, code: CODE } }],
+]);
+const PHONE_BODY_REQUESTS = freezeDeep(PHONE_REQUESTS.filter(([, request]) => request.payload !== undefined));
+const PHONE_HEAD_REQUESTS = freezeDeep(listHeadTwins(PHONE_REQUESTS));
+
+const PHONE_WRONG_BODIES = freezeDeep([
+  ['POST /me/phone/code of a number without its "+"', { method: 'POST', url: PHONE_CODE_URL, payload: { phone: NATIONAL_PHONE } }],
+  ['PUT /me/phone of a code with a letter', { method: 'PUT', url: PHONE_URL, payload: { phone: NEW_PHONE, code: LETTER_CODE } }],
+]);
+
+// Another account may hold the same number: no route of a phone answers CONTACT_TAKEN.
+const PHONE_CONFLICT_DESCRIPTIONS = Object.freeze({
+  [`DELETE ${PHONE_URL}`]: undefined,
+  [`PUT ${PHONE_URL}`]: 'Conflict: CODE_INVALID, CODE_EXPIRED',
+  [`GET ${PHONE_CODE_URL}`]: 'Conflict: CODE_EXPIRED',
+  [`POST ${PHONE_CODE_URL}`]: 'Conflict: NO_CHANGES',
+});
+
+// The settings of the bot turn the telegram channel on, and with it the route that makes a link of a chat; the unlink is
+// there without them.
+const TELEGRAM_LINK_URL = `${TELEGRAM_URL}/link`;
+const MOVED_TELEGRAM_URL = `${MOVED_PREFIX}/me/telegram`;
+const TELEGRAM_LINK_REQUESTS = freezeDeep([['POST /me/telegram/link', { method: 'POST', url: TELEGRAM_LINK_URL }]]);
+const LINK_FIELDS = Object.freeze(['url', 'expiresIn']);
+
+const FAILOVER_REFUSAL = /^config\.notification\.sms\.failover requires every provider with settings: without twilio/;
+const CALLING_CODES_REFUSAL = /^config\.notification\.sms\.callingCodes requires a non-empty list of distinct calling codes/;
 
 // What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
 // database.
@@ -330,12 +395,20 @@ function createEntry(column, columnValue, operator, operatorValue) {
   };
 }
 
-async function readEmailOperations(t) {
-  const response = await readSpec(await buildDownApp(t, { env: { ...DEV_ENV, ...SMTP_ENV } }));
+function isPhoneRoute({ url }) {
+  return url.startsWith(MOVED_PHONE_URL);
+}
+
+function isTelegramRoute({ url }) {
+  return url.startsWith(MOVED_TELEGRAM_URL);
+}
+
+async function readContactOperations(t, env, prefix) {
+  const response = await readSpec(await buildDownApp(t, { env: { ...DEV_ENV, ...env } }));
 
   assert.equal(response.statusCode, 200);
 
-  return listOperations(response.json().paths, EMAIL_URL);
+  return listOperations(response.json().paths, prefix);
 }
 
 function describeLimited(response, window) {
@@ -371,6 +444,8 @@ describe('routes of users: who may call them', () => {
       ['DELETE', `${MOVED_PREFIX}/:id`, MANAGE],
       ['POST', `${MOVED_PREFIX}/:id/block`, MANAGE],
       ['POST', `${MOVED_PREFIX}/:id/unblock`, MANAGE],
+      ['DELETE', `${MOVED_PREFIX}/me/phone`, OWN],
+      ['DELETE', `${MOVED_PREFIX}/me/telegram`, OWN],
     ]);
     assert.deepEqual(routes.filter(({ method }) => method === 'HEAD').map(({ url, security }) => [url, security]), [
       [`${MOVED_PREFIX}/me`, OWN],
@@ -444,9 +519,9 @@ describe('routes of users: who may call them', () => {
     );
   });
 
-  test('a user whose token holds no scope passes the guard of PATCH /me and DELETE /me: the parser of the body comes next and answers a body over bodyLimit with 413 and invalid JSON with 400, not 403', async (t) => {
+  test('a user whose token holds no scope passes the guard of PATCH /me, DELETE /me, DELETE /me/phone and DELETE /me/telegram: the parser of the body comes next and answers a body over bodyLimit with 413 and invalid JSON with 400, not 403', async (t) => {
     const fastify = await buildOpenApp(t);
-    const entries = listBadBodies(fastify, REQUESTS.filter(([, request]) => request.url === ME_URL && request.method !== 'GET'), BODY_FIELD);
+    const entries = listBadBodies(fastify, REQUESTS.filter(([, request]) => request.url.startsWith(ME_URL) && request.method !== 'GET'), BODY_FIELD);
     const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), entries);
 
     assert.deepEqual(
@@ -476,7 +551,7 @@ describe('routes of users with a service down', () => {
     assert.deepEqual(readFailureLines(sink, responses), REQUESTS.map(() => [REFUSED_CONNECTION]));
   });
 
-  test('with Redis alive and the database down, null, a name of any script with a hyphen or an apostrophe inside, a name or an email with spaces around it, and on one\'s own profile a language and a time zone by its old name pass the validation of either route of a change: each reaches the database and answers the 500 of its outage', async (t) => {
+  test('with Redis alive and the database down, null, a name of any script with a hyphen or an apostrophe inside, a name or an email with spaces around it, and on one\'s own profile a language, a time zone by its old name and the switches of the channels pass the validation of either route of a change: each reaches the database and answers the 500 of its outage', async (t) => {
     const sink = createLogSink();
     const fastify = await buildOpenApp(t, { logger: { level: 'error', stream: sink.stream } });
     const manager = issueFor(fastify, MANAGER);
@@ -492,6 +567,7 @@ describe('routes of users with a service down', () => {
       ['PATCH /me removing the avatar', ME_URL, { avatar: null }, owner],
       ['PATCH /me of a language and a time zone by its old name', ME_URL, { locale: 'en', timezone: OLD_ZONE_NAME }, owner],
       ['PATCH /me clearing the language and the time zone', ME_URL, { locale: null, timezone: null }, owner],
+      ['PATCH /me of the switches of the channels', ME_URL, { isEmailMuted: true, isSmsMuted: false, isTelegramMuted: true }, owner],
     ];
     const responses = await injectPatches(fastify, entries);
 
@@ -499,7 +575,7 @@ describe('routes of users with a service down', () => {
     assert.deepEqual(readFailureLines(sink, responses), entries.map(() => [REFUSED_CONNECTION]));
   });
 
-  test('with Redis alive and the database down, PATCH /me takes as a form what it takes as JSON: a name with a photo, a photo alone, the text null of the avatar, and a language beside the text null of the time zone each reach the database and answer the 500 of its outage, and no photo stays in the storage root', async (t) => {
+  test('with Redis alive and the database down, PATCH /me takes as a form what it takes as JSON: a name with a photo, a photo alone, the text null of the avatar, a language beside the text null of the time zone and the switches of the channels as the texts true and false each reach the database and answer the 500 of its outage, and no photo stays in the storage root', async (t) => {
     const sink = createLogSink();
     const { fastify, root } = await buildUploadApp(buildOpenApp, t, { logger: { level: 'error', stream: sink.stream } });
     const { headers } = issueFor(fastify, NO_SCOPES);
@@ -508,6 +584,7 @@ describe('routes of users with a service down', () => {
       ['a photo alone', [avatarPart(PHOTO)]],
       ['the text null of the avatar', [textPart('avatar', 'null')]],
       ['a language beside the text null of the time zone', [textPart('locale', 'uk'), textPart('timezone', 'null')]],
+      ['the switches of the channels as the texts true and false', [textPart('isEmailMuted', 'true'), textPart('isTelegramMuted', 'false')]],
     ];
     const responses = await mapSeries(forms, ([, parts]) => fastify.inject(patchMeForm(headers, parts)));
 
@@ -555,7 +632,7 @@ describe('routes of users: what they refuse before the database', () => {
     assertRefused(responses, UNCHANGED, entries.map(([name]) => name));
   });
 
-  test('a name that is not one word of letters is 422 of the format person-name on either route of a change, a value of a wrong type 422 of its type, an email that is no address 422 of the format email, and on one\'s own profile a language no template is written in 422 of the list and a time zone the engine does not know 422 of the format time-zone, or of maxLength past its column, while the database is down', async (t) => {
+  test('a name that is not one word of letters is 422 of the format person-name on either route of a change, a value of a wrong type 422 of its type, an email that is no address 422 of the format email, and on one\'s own profile a language no template is written in 422 of the list, a time zone the engine does not know 422 of the format time-zone, or of maxLength past its column, and a switch of a channel that is not true or false, null among them, 422 of its type boolean, while the database is down', async (t) => {
     const fastify = await buildOpenApp(t);
     const manager = issueFor(fastify, MANAGER);
     const owner = issueFor(fastify, NO_SCOPES);
@@ -592,6 +669,15 @@ describe('routes of users: what they refuse before the database', () => {
       }],
       ['PATCH /me of a time zone longer than its column', ME_URL, owner, {
         column: 'timezone', columnValue: LONG_ZONE, operator: 'maxLength', operatorValue: TIME_ZONE_COLUMN_LENGTH,
+      }],
+      ['PATCH /me of a switch as a text', ME_URL, owner, {
+        column: 'isEmailMuted', columnValue: 'true', operator: 'type', operatorValue: 'boolean',
+      }],
+      ['PATCH /me of a switch as null', ME_URL, owner, {
+        column: 'isTelegramMuted', columnValue: null, operator: 'type', operatorValue: 'boolean',
+      }],
+      ['PATCH /me of a switch as a number', ME_URL, owner, {
+        column: 'isSmsMuted', columnValue: 1, operator: 'type', operatorValue: 'boolean',
       }],
     ];
     const responses = await injectPatches(fastify, entries.map(([name, url, token, { column, columnValue }]) => [name, url, { [column]: columnValue }, token]));
@@ -670,6 +756,8 @@ describe('routes of users: what they say', () => {
       [`DELETE ${DOCUMENTED_USER_URL}`, changing],
       [`POST ${DOCUMENTED_USER_URL}/block`, changing],
       [`POST ${DOCUMENTED_USER_URL}/unblock`, changing],
+      [`DELETE ${PHONE_URL}`, own],
+      [`DELETE ${TELEGRAM_URL}`, own],
     ]);
     assert.deepEqual(
       operations.map(([name, { tags, responses }]) => [name, tags, responses['401']?.description, responses['403']?.description]),
@@ -706,7 +794,14 @@ describe('routes of users: what they say', () => {
       [`PATCH ${DOCUMENTED_USER_URL}`, { type: 'object', properties: pick(userSchema.properties, MANAGED_FIELDS), additionalProperties: false }],
     ]);
     assert.deepEqual(bodies.map(([name, schema]) => [name, readFormats(schema)]), [
-      [`PATCH ${ME_URL}`, [['firstName', NAME_FORMAT], ['lastName', NAME_FORMAT], ['locale', undefined], ['timezone', TIME_ZONE_FORMAT], ['avatar', undefined]]],
+      [`PATCH ${ME_URL}`, [
+        ['firstName', NAME_FORMAT],
+        ['lastName', NAME_FORMAT],
+        ['locale', undefined],
+        ['timezone', TIME_ZONE_FORMAT],
+        ...MUTED_FIELDS.map((field) => [field, undefined]),
+        ['avatar', undefined],
+      ]],
       [`PATCH ${DOCUMENTED_USER_URL}`, [['email', EMAIL_FORMAT], ['firstName', NAME_FORMAT], ['lastName', NAME_FORMAT]]],
     ]);
     assert.deepEqual(operations.map(([name, { responses }]) => [name, readSuccess(responses)]), [
@@ -719,6 +814,8 @@ describe('routes of users: what they say', () => {
       [`DELETE ${DOCUMENTED_USER_URL}`, ['204', undefined]],
       [`POST ${DOCUMENTED_USER_URL}/block`, ['200', user]],
       [`POST ${DOCUMENTED_USER_URL}/unblock`, ['200', user]],
+      [`DELETE ${PHONE_URL}`, ['204', undefined]],
+      [`DELETE ${TELEGRAM_URL}`, ['204', undefined]],
     ]);
   });
 
@@ -759,6 +856,8 @@ describe('routes of users: what they say', () => {
       [`DELETE ${DOCUMENTED_USER_URL}`, byId],
       [`POST ${DOCUMENTED_USER_URL}/block`, byId],
       [`POST ${DOCUMENTED_USER_URL}/unblock`, byId],
+      [`DELETE ${PHONE_URL}`, []],
+      [`DELETE ${TELEGRAM_URL}`, []],
     ]);
     assert.deepEqual(pick(list.parameters.find(({ name }) => name === 'sort').schema, ['enum', 'default']), LIST_ORDER);
   });
@@ -955,7 +1054,7 @@ describe('routes of users: an email confirmed by a code, what they refuse before
 
 describe('routes of users: an email confirmed by a code, what they say', () => {
   test('in dev mode with the settings of SMTP the spec documents the three under the tag Users for any signed-in user, each with 429, and a 409 of exactly the codes its route answers with: that of PUT /me/email with the attempts a code has left in its data', async (t) => {
-    const operations = await readEmailOperations(t);
+    const operations = await readContactOperations(t, SMTP_ENV, EMAIL_URL);
     const [, put] = operations.find(([name]) => name === `PUT ${EMAIL_URL}`);
     const conflict = put.responses['409'].content[MEDIA_TYPE.JSON];
 
@@ -975,7 +1074,7 @@ describe('routes of users: an email confirmed by a code, what they say', () => {
   });
 
   test('in dev mode with the settings of SMTP the spec documents the bodies, an email that is never null and a code of exactly six digits, both required, and what each answer holds: the state of a code, the waits of a code sent and the user whose email is never null', async (t) => {
-    const operations = await readEmailOperations(t);
+    const operations = await readContactOperations(t, SMTP_ENV, EMAIL_URL);
     const bodies = Object.fromEntries(operations
       .filter(([, { requestBody }]) => requestBody !== undefined)
       .map(([name, { requestBody }]) => [name, readJsonSchema(requestBody)]));
@@ -1024,6 +1123,373 @@ describe('routes of users: an email confirmed by a code, what they say', () => {
       fastify.inject(`${LEAKS_URL}/email-code`),
       fastify.inject({ method: 'POST', url: `${LEAKS_URL}/email-code`, payload: { email: NEW_EMAIL } }),
       fastify.inject({ method: 'PUT', url: `${LEAKS_URL}/email`, payload: { email: NEW_EMAIL, code: CODE } }),
+    ]);
+
+    assert.deepEqual(read.json(), successBody(read, state));
+    assert.deepEqual(sent.json(), successBody(sent, pick(state, ['expiresIn', 'resendIn'])));
+    assert.deepEqual(confirmed.json(), successBody(confirmed, user));
+  });
+});
+
+describe('routes of users: the switches of the channels', () => {
+  test('PATCH /me takes a switch of each channel that names a flag of its own, in the order of the registry, and no other: the inbox has none; MUTED_FIELDS of core/notification/recipient.js lists the same flags, each a boolean of the user', () => {
+    const named = Object.values(NOTIFICATION_CHANNELS).map((channel) => channel.mutedField).filter((field) => field !== undefined);
+    const switches = Object.entries(patchMeSchema.body.properties).filter(([, schema]) => schema.type === 'boolean').map(([field]) => field);
+
+    assert.ok(named.length > 0);
+    assert.deepEqual([switches, [...MUTED_FIELDS]], [named, named]);
+    assert.deepEqual(MUTED_FIELDS.map((field) => userSchema.properties[field].type), MUTED_FIELDS.map(() => 'boolean'));
+  });
+});
+
+describe('routes of users: a chat of Telegram, where they are', () => {
+  test('without the settings of the bot the folder declares no link of a chat but its unlink, and the path of the link is the 404 of an unknown one to a signed-in user and to a guest: a frontend reads there that this server has no bot', async (t) => {
+    const fastify = await buildDownApp(t);
+    const routes = await listDeclaredRoutes(fastify, useUserRoutes, MOVED_PREFIX);
+    const { headers } = issueFor(fastify, NO_SCOPES);
+    const [signedIn, guest] = await Promise.all([
+      injectAs(fastify, { headers }, TELEGRAM_LINK_REQUESTS),
+      Promise.all(TELEGRAM_LINK_REQUESTS.map(([, request]) => fastify.inject(request))),
+    ]);
+
+    assert.deepEqual(describeRoutes(routes.filter((route) => isTelegramRoute(route))), [['DELETE', MOVED_TELEGRAM_URL, OWN]]);
+    assertRefused([...signedIn, ...guest], NOT_FOUND, [...TELEGRAM_LINK_REQUESTS, ...TELEGRAM_LINK_REQUESTS].map(([name]) => name));
+  });
+
+  test('with the settings of the bot the folder declares, beside the routes it always has, POST /me/telegram/link for any signed-in user with the limit contactCode of config.rateLimit.routes, by the contract', async (t) => {
+    const always = await listDeclaredRoutes(await buildDownApp(t), useUserRoutes, MOVED_PREFIX);
+    const routes = await listDeclaredRoutes(await buildDownApp(t, { env: TELEGRAM_BOT_ENV }), useUserRoutes, MOVED_PREFIX);
+    const { contactCode } = createTestConfig().rateLimit.routes;
+
+    assert.deepEqual(describeRoutes(routes.filter((route) => isTelegramRoute(route))), [
+      ['DELETE', MOVED_TELEGRAM_URL, OWN],
+      ['POST', `${MOVED_TELEGRAM_URL}/link`, { auth: true, rateLimit: contactCode }],
+    ]);
+    assert.deepEqual(describeRoutes(routes.filter((route) => !isTelegramRoute(route))), describeRoutes(always.filter((route) => !isTelegramRoute(route))));
+    routes.forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+});
+
+describe('routes of users: a chat of Telegram, who may call them', () => {
+  test('a guest gets 401 that names the Bearer scheme from the link and the unlink, and a signed-in user needs no scope: with Redis and the database down a token with none passes the guard as far as the check of its session, which answers 503 with Retry-After', async (t) => {
+    const fastify = await buildDownApp(t, { env: TELEGRAM_BOT_ENV });
+    const requests = [...TELEGRAM_LINK_REQUESTS, ['DELETE /me/telegram', { method: 'DELETE', url: TELEGRAM_URL }]];
+    const guest = await Promise.all(requests.map(([, request]) => fastify.inject(request)));
+    const signedIn = await injectAs(fastify, issueFor(fastify, NO_SCOPES), requests);
+
+    assertRefused(guest, UNAUTHENTICATED, requests.map(([name]) => name));
+    assertRefused(signedIn, UNAVAILABLE, requests.map(([name]) => name));
+  });
+
+  test('with Redis alive and the database down, the link and the unlink of a token with no scope reach the database and answer the 500 of its outage', async (t) => {
+    const sink = createLogSink();
+    const fastify = await buildOpenApp(t, { env: TELEGRAM_BOT_ENV, logger: { level: 'error', stream: sink.stream } });
+    const requests = [...TELEGRAM_LINK_REQUESTS, ['DELETE /me/telegram', { method: 'DELETE', url: TELEGRAM_URL }]];
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), requests);
+
+    assertRefused(responses, OUTAGE, requests.map(([name]) => name));
+    assert.deepEqual(readFailureLines(sink, responses), requests.map(() => [REFUSED_CONNECTION]));
+  });
+
+  test('POST /me/telegram/link takes contactCode.max requests a minute from the user of the token, on a counter of its own: past it a link is refused with 429 and Retry-After, while a code by SMS still passes the limiter', async (t) => {
+    const fastify = await buildDownApp(t, { env: { ...TWILIO_TEST_ENV, ...TELEGRAM_BOT_ENV } });
+    const { contactCode } = fastify.config.rateLimit.routes;
+    const headers = { ...issueFor(fastify, NO_SCOPES).headers, ...from(CLIENT_IP) };
+    const links = await mapSeries(repeat(contactCode.max + 1, TELEGRAM_LINK_URL), (url) => fastify.inject({ method: 'POST', url, headers }));
+    const byPhone = await fastify.inject({
+      method: 'POST',
+      url: PHONE_CODE_URL,
+      payload: { phone: NEW_PHONE },
+      headers,
+    });
+
+    assert.deepEqual(links.map((response) => response.statusCode), [...repeat(contactCode.max, 503), 429]);
+    assert.equal(byPhone.statusCode, 503);
+    assert.deepEqual(describeLimited(links.at(-1), contactCode.window), expectLimited(links.at(-1)));
+  });
+});
+
+describe('routes of users: a chat of Telegram, what they say', () => {
+  test('in dev mode with the settings of the bot the spec documents the link and the unlink under the tag Users for any signed-in user, the link with 429 and no body, answering the deep link as a URI and the seconds it lasts, the unlink with no body either way; without them the docs name the unlink alone', async (t) => {
+    const operations = await readContactOperations(t, TELEGRAM_BOT_ENV, TELEGRAM_URL);
+    const always = await readDocumentedOperations(t, TELEGRAM_URL);
+    const [, link] = operations.find(([name]) => name === `POST ${TELEGRAM_LINK_URL}`);
+    const [code, data] = readSuccess(link.responses);
+
+    assert.deepEqual(operations.map(([name, operation]) => [name, operation.tags, operation.security]), [
+      [`DELETE ${TELEGRAM_URL}`, USERS_TAGS, bothWays([])],
+      [`POST ${TELEGRAM_LINK_URL}`, USERS_TAGS, bothWays([])],
+    ]);
+    assert.deepEqual(always.map(([name]) => name), [`DELETE ${TELEGRAM_URL}`]);
+    assert.deepEqual([link.requestBody, link.responses['429'].description, Object.hasOwn(link.responses, '409')], [undefined, TOO_MANY_DESCRIPTION, false]);
+    assert.equal(code, '200');
+    assert.deepEqual(Object.keys(data.properties), LINK_FIELDS);
+    assert.deepEqual(pick(data.properties.url, ['type', 'format']), { type: 'string', format: 'uri' });
+    assert.deepEqual(pick(data.properties.expiresIn, ['type', 'minimum']), { type: 'integer', minimum: 0 });
+    assert.deepEqual(readSuccess(operations.find(([name]) => name === `DELETE ${TELEGRAM_URL}`)[1].responses), ['204', undefined]);
+  });
+
+  test('what a handler would hand out by mistake never reaches the body: a link is its address and the seconds it lasts, never its token or hash', async (t) => {
+    const fastify = await buildDownApp(t);
+    const link = { url: 'https://t.me/AcmeNoticesBot?start=Hq3kT0vYp9XcL2mN8bR5sW1aZ7eU4iO6gJdFqPxKyCw', expiresIn: 600 };
+
+    fastify.post(`${LEAKS_URL}/telegram-link`, { schema: postTelegramLinkSchema, security: PUBLIC }, (request, reply) => reply.ok({
+      ...link,
+      token: 'Hq3kT0vYp9XcL2mN8bR5sW1aZ7eU4iO6gJdFqPxKyCw',
+      telegramLinkHash: 'row-secret',
+      userId: uuidv7(),
+    }));
+
+    const response = await fastify.inject({ method: 'POST', url: `${LEAKS_URL}/telegram-link` });
+
+    assert.deepEqual(response.json(), successBody(response, link));
+  });
+});
+
+describe('routes of users: a phone confirmed by a code, where they are', () => {
+  test('without the settings of an SMS provider the folder declares none of them but DELETE /me/phone, and each of their paths is the 404 of an unknown one to a signed-in user and to a guest: a frontend reads there that this server sends no SMS', async (t) => {
+    const fastify = await buildDownApp(t);
+    const routes = await listDeclaredRoutes(fastify, useUserRoutes, MOVED_PREFIX);
+    const { headers } = issueFor(fastify, NO_SCOPES);
+    const [signedIn, guest, heads] = await Promise.all([
+      injectAs(fastify, { headers }, PHONE_REQUESTS),
+      Promise.all(PHONE_REQUESTS.map(([, request]) => fastify.inject(request))),
+      injectAs(fastify, { headers }, PHONE_HEAD_REQUESTS),
+    ]);
+
+    assert.deepEqual(describeRoutes(routes.filter((route) => isPhoneRoute(route))), [['DELETE', MOVED_PHONE_URL, OWN]]);
+    assertRefused([...signedIn, ...guest], NOT_FOUND, [...PHONE_REQUESTS, ...PHONE_REQUESTS].map(([name]) => name));
+    assertHeadsRefused(heads, NOT_FOUND, PHONE_HEAD_REQUESTS.map(([name]) => name));
+  });
+
+  test('with the settings of Twilio, of Kyivstar or of both the folder declares, beside the routes it always has, GET /me/phone/code with its HEAD twin, POST /me/phone/code and PUT /me/phone for any signed-in user, the POST and the PUT each with a limit of its own, contactCode and contactCheck of config.rateLimit.routes, all by the contract', async (t) => {
+    const providers = [['Twilio', TWILIO_TEST_ENV], ['Kyivstar', KYIVSTAR_TEST_ENV], ['both', SMS_TEST_ENV]];
+    const always = await listDeclaredRoutes(await buildDownApp(t), useUserRoutes, MOVED_PREFIX);
+    const declared = await mapSeries(providers, async ([, env]) => listDeclaredRoutes(await buildDownApp(t, { env }), useUserRoutes, MOVED_PREFIX));
+    const { contactCode, contactCheck } = createTestConfig().rateLimit.routes;
+    const phoneRoutes = [
+      ['DELETE', MOVED_PHONE_URL, OWN],
+      ['GET', `${MOVED_PHONE_URL}/code`, OWN],
+      ['HEAD', `${MOVED_PHONE_URL}/code`, OWN],
+      ['POST', `${MOVED_PHONE_URL}/code`, { auth: true, rateLimit: contactCode }],
+      ['PUT', MOVED_PHONE_URL, { auth: true, rateLimit: contactCheck }],
+    ];
+
+    assert.deepEqual(
+      declared.map((routes, index) => [providers[index][0], describeRoutes(routes.filter((route) => isPhoneRoute(route)))]),
+      providers.map(([name]) => [name, phoneRoutes]),
+    );
+    assert.deepEqual(
+      declared.map((routes, index) => [providers[index][0], describeRoutes(routes.filter((route) => !isPhoneRoute(route)))]),
+      providers.map(([name]) => [name, describeRoutes(always.filter((route) => !isPhoneRoute(route)))]),
+    );
+    declared.flat().forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+
+  test('the app does not start, with the settings of an SMS provider, when the failover of SMS leaves out a provider with settings or a calling code is written with its "+": either would show itself only as codes that never go', async (t) => {
+    const { sms } = createTestConfig({ env: TWILIO_TEST_ENV }).notification;
+    const cases = [
+      [{ ...sms, failover: [NOTIFICATION_PROVIDER.KYIVSTAR] }, FAILOVER_REFUSAL],
+      [{ ...sms, callingCodes: ['+380'] }, CALLING_CODES_REFUSAL],
+    ];
+
+    await Promise.all(cases.map(([section, refusal]) => assert.rejects(
+      buildDownApp(t, { env: TWILIO_TEST_ENV, notification: { sms: section } }),
+      (error) => error instanceof TypeError && refusal.test(error.message),
+    )));
+  });
+});
+
+describe('routes of users: a phone confirmed by a code, who may call them', () => {
+  test('a guest gets 401 that names the Bearer scheme from each, before a body over bodyLimit, invalid JSON or a body its validation refuses is looked at', async (t) => {
+    const fastify = await buildDownApp(t, { env: TWILIO_TEST_ENV });
+    const requests = [...PHONE_REQUESTS, ...listBadBodies(fastify, PHONE_BODY_REQUESTS, 'phone'), ...PHONE_WRONG_BODIES];
+    const responses = await Promise.all(requests.map(([, request]) => fastify.inject(request)));
+    const heads = await Promise.all(PHONE_HEAD_REQUESTS.map(([, request]) => fastify.inject(request)));
+
+    assertRefused(responses, UNAUTHENTICATED, requests.map(([name]) => name));
+    assertHeadsRefused(heads, UNAUTHENTICATED, PHONE_HEAD_REQUESTS.map(([name]) => name));
+  });
+
+  test('a signed-in user needs no scope: with Redis and the database down a token with none passes the guard as far as the check of its session, which answers 503 with Retry-After', async (t) => {
+    const fastify = await buildDownApp(t, { env: TWILIO_TEST_ENV });
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), PHONE_REQUESTS);
+
+    assertRefused(responses, UNAVAILABLE, PHONE_REQUESTS.map(([name]) => name));
+  });
+
+  test('POST /me/phone/code takes contactCode.max requests a minute and PUT /me/phone contactCheck.max, each on a counter of its own kept for the user of the token, apart from those of the email: a user past the limit of codes by SMS still passes that of codes by email', async (t) => {
+    const fastify = await buildDownApp(t, { env: { ...SMTP_ENV, ...TWILIO_TEST_ENV } });
+    const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
+    const headers = { ...issueFor(fastify, NO_SCOPES).headers, ...from(CLIENT_IP) };
+    const sent = await mapSeries(repeat(contactCode.max + 1, { phone: NEW_PHONE }), (payload) => fastify.inject({
+      method: 'POST',
+      url: PHONE_CODE_URL,
+      payload,
+      headers,
+    }));
+    const checked = await mapSeries(repeat(contactCheck.max + 1, { phone: NEW_PHONE, code: CODE }), (payload) => fastify.inject({
+      method: 'PUT',
+      url: PHONE_URL,
+      payload,
+      headers,
+    }));
+    const byEmail = await fastify.inject({
+      method: 'POST',
+      url: EMAIL_CODE_URL,
+      payload: { email: NEW_EMAIL },
+      headers,
+    });
+
+    assert.deepEqual(sent.map((response) => response.statusCode), [...repeat(contactCode.max, 503), 429]);
+    assert.deepEqual(checked.map((response) => response.statusCode), [...repeat(contactCheck.max, 503), 429]);
+    assert.equal(byEmail.statusCode, 503);
+    assert.deepEqual(describeLimited(sent.at(-1), contactCode.window), expectLimited(sent.at(-1)));
+    assert.deepEqual(describeLimited(checked.at(-1), contactCheck.window), expectLimited(checked.at(-1)));
+  });
+});
+
+describe('routes of users: a phone confirmed by a code, what they refuse before the database', () => {
+  test('with Redis alive and the database down, GET /me/phone/code, POST /me/phone/code of a number written with spaces, brackets, a hyphen and a dot, and PUT /me/phone of such a number and a code with a leading zero pass the validation: each reaches the database and answers the 500 of its outage', async (t) => {
+    const sink = createLogSink();
+    const fastify = await buildOpenApp(t, { env: TWILIO_TEST_ENV, logger: { level: 'error', stream: sink.stream } });
+    const entries = [
+      ['GET /me/phone/code', { method: 'GET', url: PHONE_CODE_URL }],
+      ['POST /me/phone/code of a written number', { method: 'POST', url: PHONE_CODE_URL, payload: { phone: WRITTEN_PHONE } }],
+      ['PUT /me/phone of a written number and a code with a leading zero', { method: 'PUT', url: PHONE_URL, payload: { phone: WRITTEN_PHONE, code: CODE } }],
+    ];
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), entries);
+
+    assertRefused(responses, OUTAGE, entries.map(([name]) => name));
+    assert.deepEqual(readFailureLines(sink, responses), entries.map(() => [REFUSED_CONNECTION]));
+  });
+
+  test('a number that is null, left out, without its "+", with a 0 after it, of too few or too many digits or with a letter is 422 on either, and on PUT /me/phone a code left out or with a letter, while the database is down', async (t) => {
+    const fastify = await buildOpenApp(t, { env: TWILIO_TEST_ENV });
+    const entries = [
+      ['POST of a null number', PHONE_CODE_URL, { phone: null }, createEntry('phone', null, 'type', 'string')],
+      ['POST without a number', PHONE_CODE_URL, {}, createEntry('phone', null, 'required', null)],
+      ['POST of a number without its "+"', PHONE_CODE_URL, { phone: NATIONAL_PHONE }, createEntry('phone', NATIONAL_PHONE, 'format', PHONE_FORMAT)],
+      ['POST of a 0 after the "+"', PHONE_CODE_URL, { phone: TRUNK_PHONE }, createEntry('phone', TRUNK_PHONE, 'format', PHONE_FORMAT)],
+      ['POST of six digits', PHONE_CODE_URL, { phone: SHORT_PHONE }, createEntry('phone', SHORT_PHONE, 'format', PHONE_FORMAT)],
+      ['POST of sixteen digits', PHONE_CODE_URL, { phone: LONG_PHONE }, createEntry('phone', LONG_PHONE, 'format', PHONE_FORMAT)],
+      ['POST of a letter', PHONE_CODE_URL, { phone: LETTER_PHONE }, createEntry('phone', LETTER_PHONE, 'format', PHONE_FORMAT)],
+      ['PUT of a null number', PHONE_URL, { phone: null, code: CODE }, createEntry('phone', null, 'type', 'string')],
+      ['PUT without a number', PHONE_URL, { code: CODE }, createEntry('phone', null, 'required', null)],
+      ['PUT of a number without its "+"', PHONE_URL, { phone: NATIONAL_PHONE, code: CODE }, createEntry('phone', NATIONAL_PHONE, 'format', PHONE_FORMAT)],
+      ['PUT without a code', PHONE_URL, { phone: NEW_PHONE }, createEntry('code', null, 'required', null)],
+      ['PUT of a code with a letter', PHONE_URL, { phone: NEW_PHONE, code: LETTER_CODE }, createEntry('code', LETTER_CODE, 'pattern', CODE_PATTERN)],
+    ];
+    const responses = await injectAs(fastify, issueFor(fastify, NO_SCOPES), entries.map(([name, url, payload]) => [name, {
+      method: url === PHONE_URL ? 'PUT' : 'POST',
+      url,
+      payload,
+    }]));
+
+    assert.deepEqual(
+      responses.map((response, index) => [entries[index][0], describeAnswer(response)]),
+      responses.map((response, index) => [entries[index][0], describeInvalid(response, entries[index][3])]),
+    );
+  });
+
+  test('a number of a country config.notification.sms.callingCodes leaves out, or of one no provider that is on reaches, is 422 on POST /me/phone/code of the operator callingCode with the number in E.164 and the calling codes the server texts, while the database is down: no code is made for a number the app would not text', async (t) => {
+    const { sms } = createTestConfig({ env: KYIVSTAR_TEST_ENV }).notification;
+    const callingCodes = [...sms.callingCodes, NORTH_AMERICA];
+    const apps = await mapSeries([
+      { env: TWILIO_TEST_ENV },
+      { env: KYIVSTAR_TEST_ENV, notification: { sms: { ...sms, callingCodes } } },
+    ], (sections) => buildOpenApp(t, sections));
+    const responses = await mapSeries(apps, (fastify) => fastify.inject({
+      method: 'POST',
+      url: PHONE_CODE_URL,
+      payload: { phone: FOREIGN_PHONE },
+      headers: issueFor(fastify, NO_SCOPES).headers,
+    }));
+
+    assert.deepEqual(responses.map((response) => describeAnswer(response)), [
+      describeInvalid(responses[0], createEntry('phone', FOREIGN_E164, CALLING_CODE_OPERATOR, sms.callingCodes)),
+      describeInvalid(responses[1], createEntry('phone', FOREIGN_E164, CALLING_CODE_OPERATOR, callingCodes)),
+    ]);
+  });
+});
+
+describe('routes of users: a phone confirmed by a code, what they say', () => {
+  test('in dev mode with the settings of an SMS provider the spec documents the four under the tag Users for any signed-in user, each with 401 and 429, and a 409 of exactly the codes its route answers with: none on the removal, never CONTACT_TAKEN, and on PUT /me/phone the attempts a code has left in its data', async (t) => {
+    const operations = await readContactOperations(t, TWILIO_TEST_ENV, PHONE_URL);
+    const [, put] = operations.find(([name]) => name === `PUT ${PHONE_URL}`);
+    const conflict = put.responses['409'].content[MEDIA_TYPE.JSON];
+
+    assert.deepEqual(operations.map(([name, operation]) => [name, operation.tags, operation.security]), [
+      [`DELETE ${PHONE_URL}`, USERS_TAGS, bothWays([])],
+      [`PUT ${PHONE_URL}`, USERS_TAGS, bothWays([])],
+      [`GET ${PHONE_CODE_URL}`, USERS_TAGS, bothWays([])],
+      [`POST ${PHONE_CODE_URL}`, USERS_TAGS, bothWays([])],
+    ]);
+    assert.deepEqual(
+      operations.map(([name, { responses }]) => [name, responses['401'].description, responses['409']?.description, responses['429'].description]),
+      operations.map(([name]) => [name, UNAUTHORIZED_DESCRIPTION, PHONE_CONFLICT_DESCRIPTIONS[name], TOO_MANY_DESCRIPTION]),
+    );
+    assert.deepEqual(Object.keys(conflict.example.data), ['attemptsLeft']);
+    assert.deepEqual(pick(conflict.schema.properties.data.properties.attemptsLeft, ['type', 'minimum']), { type: 'integer', minimum: 0 });
+  });
+
+  test('in dev mode with the settings of an SMS provider the spec documents the bodies, an international number in the format phone and a code of exactly six digits, both required, the 422 of a number the server does not text, and what each answer holds: the state of a code with delivered among the fates of its SMS, the waits of a code sent, the user whose phone is never null and no body of a removal', async (t) => {
+    const operations = await readContactOperations(t, TWILIO_TEST_ENV, PHONE_URL);
+    const bodies = Object.fromEntries(operations
+      .filter(([, { requestBody }]) => requestBody !== undefined)
+      .map(([name, { requestBody }]) => [name, readJsonSchema(requestBody)]));
+    const post = bodies[`POST ${PHONE_CODE_URL}`];
+    const put = bodies[`PUT ${PHONE_URL}`];
+    const [, sending] = operations.find(([name]) => name === `POST ${PHONE_CODE_URL}`);
+    const successes = Object.fromEntries(operations.map(([name, { responses }]) => [name, readSuccess(responses)]));
+    const [stateCode, state] = successes[`GET ${PHONE_CODE_URL}`];
+    const [confirmedCode, confirmed] = successes[`PUT ${PHONE_URL}`];
+
+    assert.deepEqual(Object.keys(bodies), [`PUT ${PHONE_URL}`, `POST ${PHONE_CODE_URL}`]);
+    assert.deepEqual(omit(post, ['properties']), { type: 'object', required: ['phone'], additionalProperties: false });
+    assert.deepEqual(omit(put, ['properties']), { type: 'object', required: ['phone', 'code'], additionalProperties: false });
+    assert.deepEqual([Object.keys(post.properties), Object.keys(put.properties)], [['phone'], ['phone', 'code']]);
+    assert.deepEqual([post, put].map((body) => pick(body.properties.phone, ['type', 'maxLength', 'format'])), [PHONE_FIELD, PHONE_FIELD]);
+    assert.deepEqual(pick(put.properties.code, ['type', 'minLength', 'maxLength', 'pattern']), {
+      type: 'string',
+      minLength: CODE_LENGTH,
+      maxLength: CODE_LENGTH,
+      pattern: CODE_PATTERN,
+    });
+    assert.match(sending.description, CALLING_CODE_RULE);
+    assert.equal(stateCode, '200');
+    assert.deepEqual(Object.keys(state.properties), ['expiresIn', 'resendIn', 'attemptsLeft', 'delivery']);
+    assert.deepEqual(state.properties.delivery.enum, DELIVERY_STATES);
+    assert.deepEqual(successes[`POST ${PHONE_CODE_URL}`], ['200', { type: 'object', properties: pick(state.properties, ['expiresIn', 'resendIn']) }]);
+    assert.equal(confirmedCode, '200');
+    assert.deepEqual(Object.keys(confirmed.properties), Object.keys(userSchema.properties));
+    assert.deepEqual(pick(confirmed.properties.phone, ['type', 'format']), { type: 'string', format: PHONE_FORMAT });
+    assert.deepEqual(successes[`DELETE ${PHONE_URL}`], ['204', undefined]);
+  });
+
+  test('what a handler would hand out by mistake never reaches the body: the state of a code and a code sent hold neither the code nor its hash, a confirmation every field of a user', async (t) => {
+    const fastify = await buildDownApp(t);
+    const extra = { code: CODE, codeHash: 'row-secret', userId: uuidv7() };
+    const state = {
+      expiresIn: 600,
+      resendIn: 60,
+      attemptsLeft: 3,
+      delivery: 'delivered',
+    };
+    const user = { ...userSchema.example, phone: NEW_PHONE };
+
+    fastify.get(`${LEAKS_URL}/phone-code`, { schema: getPhoneCodeSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...state, ...extra }));
+    fastify.post(`${LEAKS_URL}/phone-code`, { schema: postPhoneCodeSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...state, ...extra }));
+    fastify.put(`${LEAKS_URL}/phone`, { schema: putPhoneSchema, security: PUBLIC }, (request, reply) => reply.ok({ ...user, ...extra, passwordHash: 'row-secret' }));
+
+    const [read, sent, confirmed] = await Promise.all([
+      fastify.inject(`${LEAKS_URL}/phone-code`),
+      fastify.inject({ method: 'POST', url: `${LEAKS_URL}/phone-code`, payload: { phone: NEW_PHONE } }),
+      fastify.inject({ method: 'PUT', url: `${LEAKS_URL}/phone`, payload: { phone: NEW_PHONE, code: CODE } }),
     ]);
 
     assert.deepEqual(read.json(), successBody(read, state));

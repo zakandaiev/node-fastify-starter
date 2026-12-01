@@ -58,6 +58,10 @@ function assertAll(predicate, values, expected) {
   });
 }
 
+function isInternationalPhone(value) {
+  return isPhone(value, { isInternational: true });
+}
+
 function measure(fn) {
   const startedAt = performance.now();
 
@@ -184,6 +188,26 @@ describe('isPhone', () => {
 
   test('rejects what is not a string, a number included', () => {
     assertAll(isPhone, [...NOT_STRINGS, 380501234567], false);
+  });
+
+  test('with isInternational accepts a number that opens with "+" and a country code, typed the way people type it', () => {
+    assertAll(isInternationalPhone, ['+380501234567', '+380 50 123 45 67', '+1 (415) 555-2671', '+44.20.7946.0958', ' +380501234567 ', '+1234567', '+123456789012345'], true);
+  });
+
+  test('with isInternational rejects a number without its "+" and one whose country code would open with 0', () => {
+    assertAll(isInternationalPhone, ['380501234567', '380 50 123 45 67', '050.123.45.67', '00380501234567', '+0501234567', '+00380501234567'], false);
+  });
+
+  test('with isInternational still rejects letters, too few and too many digits, and what is not a string', () => {
+    assertAll(isInternationalPhone, ['', 'phone', '+38050123456x', '+123456', '+1234567890123456', '+', '()', ...NOT_STRINGS, 380501234567], false);
+  });
+
+  test('passes its options to normalizePhone(): isInternational false is the plain check, and a string with options that are no object throws', () => {
+    assert.equal(isPhone('050.123.45.67', { isInternational: false }), true);
+    assert.equal(isPhone('050.123.45.67', {}), true);
+    [null, true, 'international', []].forEach((options) => {
+      assert.throws(() => isPhone('+380501234567', options), { name: 'TypeError', message: /requires options to be a plain object/ }, JSON.stringify(options));
+    });
   });
 });
 

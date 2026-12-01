@@ -9,6 +9,7 @@ import { createHealthRegistry, createSchedulerCheck, listServiceChecks } from '#
 import { startHealthServer } from '#core/health/server.js';
 import { createLogger } from '#core/logger/index.js';
 import { listEnabledChannels } from '#core/notification/channels/index.js';
+import { assertNotificationConfig } from '#core/notification/providers/index.js';
 import { handleFatalErrors } from '#core/process/index.js';
 import { createRedisClients } from '#core/redis/index.js';
 import { assertScheduleConfig, startScheduler } from '#core/scheduler/index.js';
@@ -32,6 +33,7 @@ const args = readArgs(['port', 'host']);
 const log = createLogger(config.logger);
 
 assertWorkerConfig(config);
+assertNotificationConfig(config);
 assertScheduleConfig(config);
 assertAlertConfig(config.alert);
 assertUploadConfig(config.upload);

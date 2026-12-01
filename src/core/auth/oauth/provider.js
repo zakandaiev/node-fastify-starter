@@ -17,8 +17,9 @@ import { HTTP_METHOD } from '#enums/http-method.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
 import { assertDurations, fromUnixSeconds, isFuture } from '#utils/date.js';
-import { decodeBase64Url, encodeFormValue, isBase64Url } from '#utils/encoding.js';
+import { decodeBase64Url, isBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
+import { toBasicCredentials } from '#utils/header.js';
 import { findUnknownKey, getPath } from '#utils/object.js';
 import { toValidPersonName } from '#utils/person.js';
 import { randomToken } from '#utils/random.js';
@@ -82,9 +83,6 @@ const GRANT_TYPE = 'authorization_code';
 const INVALID_GRANT = 'invalid_grant';
 
 const SERVICE_PREFIX = 'oauth-';
-const BASIC_SCHEME = 'Basic';
-const BASIC_SEPARATOR = ':';
-const BASE64 = 'base64';
 const UTF8 = 'utf8';
 
 const JWT_SEPARATOR = '.';
@@ -380,18 +378,13 @@ function describeCall(provider) {
   };
 }
 
-// RFC 6749 §2.3.1: each part is form-encoded first, so a ":" of the id cannot end it.
-function toBasicCredentials({ clientId, clientSecret }) {
-  const pair = `${encodeFormValue(clientId)}${BASIC_SEPARATOR}${encodeFormValue(clientSecret)}`;
-
-  return `${BASIC_SCHEME} ${Buffer.from(pair, UTF8).toString(BASE64)}`;
-}
-
 function readTokenHeaders(provider) {
   return {
     [HEADER.ACCEPT]: MEDIA_TYPE.JSON,
     [HEADER.CONTENT_TYPE]: MEDIA_TYPE.FORM_URLENCODED,
-    ...(provider.clientAuthentication === CLIENT_AUTHENTICATION.BASIC && { [HEADER.AUTHORIZATION]: toBasicCredentials(provider) }),
+    ...(provider.clientAuthentication === CLIENT_AUTHENTICATION.BASIC && {
+      [HEADER.AUTHORIZATION]: toBasicCredentials(provider.clientId, provider.clientSecret),
+    }),
   };
 }
 

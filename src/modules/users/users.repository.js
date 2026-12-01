@@ -30,6 +30,8 @@ const LIST_SQL = `SELECT ${USER_LIST_COLUMNS} FROM users`;
 const FIND_SQL = `SELECT ${USER_COLUMNS} FROM users WHERE id = :id`;
 const DELETE_SQL = 'DELETE FROM users WHERE id = :id';
 const GROUP_IDS_SQL = 'SELECT group_id FROM user_groups WHERE user_id = :userId ORDER BY group_id';
+const TELEGRAM_LINK_SQL = 'SELECT id, telegram_link_expires_at FROM users WHERE telegram_link_hash = :linkHash';
+const TELEGRAM_CHAT_SQL = 'SELECT id FROM users WHERE telegram_chat_id = :chatId';
 
 function toUser(row) {
   if (row === null) {
@@ -86,4 +88,18 @@ export async function readGroupIds(userId) {
   const query = await createQuery(GROUP_IDS_SQL, { userId }).execute();
 
   return query.fetchAll().map((row) => row.groupId);
+}
+
+// Neither read locks: a flow that changes the user it finds locks the row by its key afterwards, as every flow locks a
+// user, and reads it again under that lock.
+export async function findTelegramLink(linkHash) {
+  const query = await createQuery(TELEGRAM_LINK_SQL, { linkHash }).execute();
+
+  return query.fetch();
+}
+
+export async function findTelegramChatOwner(chatId) {
+  const query = await createQuery(TELEGRAM_CHAT_SQL, { chatId }).execute();
+
+  return query.fetchColumn();
 }

@@ -6,6 +6,7 @@ import {
   claimRows,
   completeRow,
   readBackoffDelay,
+  readCancelReason,
   recoverRows,
   releaseRows,
   retryRow,
@@ -17,7 +18,8 @@ import { convertStringToMs } from '#utils/date.js';
 import { isFunction, isNumber, isObject } from '#utils/type.js';
 
 // What processRow(row) resolves with: the work done, the row cancelled for a reason, or a temporary failure to retry.
-// A retry may carry its cause, the text its alert at the last attempt is deduped by, when its error names the row.
+// A retry may carry its cause, the text its alert at the last attempt is deduped by, when its error names the row; a
+// success of a queue that keeps it may carry its delivery, { provider, providerMessageId }.
 export const OUTBOX_OUTCOME = Object.freeze({
   SUCCESS: 'success',
   CANCELLED: 'cancelled',
@@ -49,7 +51,7 @@ function logRowError(run, err, row, message) {
 // A claim lost meanwhile drops the row as well: the attempt that holds it now records an outcome of its own.
 async function flushRow(state, run, row) {
   try {
-    await completeRow(state.queue, row, { status: state.queue.successStatus });
+    await completeRow(state.queue, row, { status: state.queue.successStatus, delivery: row.delivery });
     state.unrecorded.delete(row.id);
   } catch (err) {
     logRowError(run, err, row, FLUSH_FAILED_MESSAGE);
@@ -63,6 +65,12 @@ function flushUnrecorded(state, run) {
 }
 
 async function readOutcome(processRow, row) {
+  const cancelReason = readCancelReason(row);
+
+  if (cancelReason !== null) {
+    return { status: OUTBOX_OUTCOME.CANCELLED, reason: cancelReason };
+  }
+
   try {
     const outcome = await processRow(row);
 
@@ -78,15 +86,15 @@ async function readOutcome(processRow, row) {
 
 // The work is done and must not be done again: the row stays claimed, held here, and the next drain records it before
 // it claims anything. Its lease is the time that leaves: another worker may take it back after that.
-async function recordSuccess(state, run, row) {
+async function recordSuccess(state, run, row, delivery = null) {
   const { queue } = state;
 
   try {
-    await completeRow(queue, row, { status: queue.successStatus });
+    await completeRow(queue, row, { status: queue.successStatus, delivery });
 
     return true;
   } catch (err) {
-    state.unrecorded.set(row.id, { id: row.id, claimToken: row.claimToken });
+    state.unrecorded.set(row.id, { id: row.id, claimToken: row.claimToken, delivery });
     logRowError(run, err, row, UNRECORDED_MESSAGE);
     await alert({
       title: `${queue.label} was done but not recorded`,
@@ -121,7 +129,7 @@ async function recordFailure(state, run, row, { error, cause }) {
 
 async function recordOutcome(state, run, row, outcome) {
   if (outcome.status === OUTBOX_OUTCOME.SUCCESS) {
-    return recordSuccess(state, run, row);
+    return recordSuccess(state, run, row, outcome.delivery);
   }
 
   if (outcome.status === OUTBOX_OUTCOME.CANCELLED) {

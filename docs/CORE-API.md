@@ -83,6 +83,7 @@
 
 ## #core/auth/account.js
 
+- `ACCOUNT_CHANNELS`
 - `async isAdminCandidate(user)`
 - `async isListedEmailUnconfirmed({ userId, email } = {})`
 - `async linkProvider({ userId, providerId, profile, request } = {})`
@@ -418,6 +419,11 @@
 - `READY_PATH`
 - `async startHealthServer(options)`
 
+## #core/http/access-token.js
+
+- `createAccessTokenCache(fetchToken, { refreshMarginMs } = {})`
+- `async withAccessToken(cache, call)`
+
 ## #core/http/external.js
 
 - `async fetchExternal(url, options = {})`
@@ -479,13 +485,25 @@
 ## #core/notification/channels/failure.js
 
 - `CHANNEL_FAILURE`
+- `TLS_FAILURE_CODES`
+- `alertChannelFailure(row, failure, error)`
+- `alertFailover(row, failure, error)`
 
 ## #core/notification/channels/index.js
 
 - `NOTIFICATION_CHANNELS`
 - `findNotificationChannel(name)`
+- `isSendableRecipient(channel, recipient, config)`
 - `listEnabledChannels(config)`
 - `listSendingChannels(config)`
+
+## #core/notification/channels/sms.js
+
+- `smsChannel`
+
+## #core/notification/channels/telegram.js
+
+- `telegramChannel`
 
 ## #core/notification/channels/web.js
 
@@ -495,6 +513,7 @@
 
 - `NOTIFICATION_CANCEL_REASON`
 - `createNotificationDrain()`
+- `readNoticePayload(channel, { recipient })`
 
 ## #core/notification/email.js
 
@@ -504,7 +523,6 @@
 - `renderEmailCode(code)`
 - `renderEmailFacts(rows)`
 - `renderEmailParagraph(text)`
-- `toSiteUrl(path)`
 - `wrapEmailHtml(title, bodyHtml, { locale } = {})`
 - `wrapEmailText(title, bodyText, { locale } = {})`
 
@@ -513,6 +531,10 @@
 - `async notify({ to, type, payload = {}, channels, dedupKey = null } = {})`
 - `toChannelDedupKey(dedupKey, channelName)`
 
+## #core/notification/link.js
+
+- `toSiteUrl(path)`
+
 ## #core/notification/locale.js
 
 - `formatDateTime(value, { locale, timeZone } = {})`
@@ -520,9 +542,73 @@
 - `resolveLocale(...candidates)`
 - `resolveTimeZone(value)`
 
+## #core/notification/providers/failure.js
+
+- `PROVIDER_FAILURE_REASON`
+- `class ProviderRefusal`
+- `classifyAppRefusal(refusal)`
+- `classifyServerRefusal(refusal)`
+- `classifyWayFailure(error)`
+- `isRefusalByServer(refusal)`
+- `readProviderAnswer(answer, { provider, codeKey })`
+- `readProviderCode(answer, key)`
+
+## #core/notification/providers/index.js
+
+- `NOTIFICATION_PROVIDERS`
+- `class ProviderChainError`
+- `assertNotificationConfig(config)`
+- `classifyChainError(error)`
+- `findNotificationProvider(id)`
+- `hasCallingCode(callingCodes, recipient)`
+- `listCandidates(config, channelName, recipient)`
+- `listChannelProviders(config, channelName)`
+- `listWebhookProviders(config)`
+- `readProviderSettings(config, provider)`
+- `sendThroughProviders(channelName, message, recipient, { row } = {})`
+
+## #core/notification/providers/kyivstar.js
+
+- `kyivstarProvider`
+
+## #core/notification/providers/telegram.js
+
+- `telegramProvider`
+
+## #core/notification/providers/twilio.js
+
+- `twilioProvider`
+
+## #core/notification/providers/webhook.js
+
+- `WEBHOOK_ROUTE_PREFIX`
+- `readWebhookUrl(config, providerId)`
+
+## #core/notification/recipient.js
+
+- `MUTED_FIELDS`
+- `async findNotifiedUser(userId)`
+- `isChannelMuted(channel, user)`
+- `isMutableChannel(channel)`
+- `isMutedFor(template, channel, user)`
+- `readSendableRecipient(channel, user, { address = null, config = getContext().config } = {})`
+
 ## #core/notification/render.js
 
 - `renderNotification({ type, channel, payload = {}, locale = null, timeZone = null } = {})`
+
+## #core/notification/report.js
+
+- `async applyDeliveryReport(report = {})`
+
+## #core/notification/sms.js
+
+- `SMS_MAX_LENGTH`
+- `composeSms(variants, part, { minPartLength = 0 } = {})`
+
+## #core/notification/telegram.js
+
+- `composeTelegram(title, paragraphs, { url = null } = {})`
 
 ## #core/notification/templates/index.js
 
@@ -541,7 +627,23 @@
 
 - `default`
 
+## #core/notification/templates/user-telegram-linked.js
+
+- `default`
+
+## #core/notification/templates/user-telegram-undeliverable.js
+
+- `default`
+
+## #core/notification/templates/user-telegram-unlinked.js
+
+- `default`
+
 ## #core/notification/templates/user-verify-email.js
+
+- `default`
+
+## #core/notification/templates/user-verify-phone.js
 
 - `default`
 
@@ -558,15 +660,19 @@
 ## #core/outbox/index.js
 
 - `OUTBOX_DEDUP_KEY_MAX_LENGTH`
+- `OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH`
 - `WAKE_CHANNEL`
 - `async alertFailedRow(queue, row, error, cause = readErrorCause(error))`
+- `async cancelOutboxRow(queue, { dedupKey, reason } = {})`
 - `async checkStuckOutbox(queue)`
 - `async claimRows(queue, { filter, limit } = {})`
-- `async completeRow(queue, row, { status, error = null } = {})`
+- `async completeRow(queue, row, { status, error = null, delivery = null } = {})`
 - `async deleteFinishedRows(queue, { keepFor, limit } = {})`
 - `async findStuckRow(queue)`
 - `async insertOutboxRow(queue, { id = uuidv7(), userId = null, type, channel, payload, dedupKey = null, isDone = false } = {})`
+- `isProviderMessageId(value)`
 - `readBackoffDelay(attempts)`
+- `readCancelReason(row)`
 - `async recoverRows(queue, { filter, limit } = {})`
 - `async releaseRows(queue, { ids, token } = {})`
 - `async retryRow(queue, row, { error = null, delayMs } = {})`
@@ -719,6 +825,15 @@
 - `async enqueueTask({ type, userId = null, payload = {}, dedupKey = null } = {})`
 - `async isTaskClaimed(task)`
 
+## #core/telegram/bot-api.js
+
+- `BOT_API_REFUSAL`
+- `TELEGRAM_MAX_LENGTH`
+- `async callBotApi(method, { apiUrl, botToken, body = {}, service, timeout } = {})`
+- `deriveWebhookSecret(botToken)`
+- `isBotApiSuccess(status, answer)`
+- `readBotApiRefusal(status, answer)`
+
 ## #core/upload/index.js
 
 - `UPLOAD_STATE`
@@ -736,6 +851,8 @@
 
 ## #core/verification/index.js
 
+- `class VerificationCapError`
+- `async alertVerificationCap(error)`
 - `assertVerificationConfig(config)`
 - `async confirmVerificationCode({ userId, contactType, address, code, onConfirmed } = {})`
 - `async deleteOldVerificationCodes({ keepFor, limit } = {})`
@@ -811,6 +928,7 @@
 - `nowUtc()`
 - `parseStrictUtc(value)`
 - `readDurationMs(value)`
+- `readSecondsLeft(value, { min, max } = {}, now = nowUtc())`
 - `toDate(value)`
 - `toTimestamp(value)`
 - `toUnixSeconds(value)`
@@ -829,6 +947,7 @@
 - `encodeUrlPath(text)`
 - `isBase64Url(value)`
 - `isHex(value)`
+- `parseFormText(text)`
 
 ## #utils/hash.js
 
@@ -843,6 +962,7 @@
 - `readBearerToken(authorization)`
 - `readCookie(header, name)`
 - `readRequestOrigin(headers)`
+- `toBasicCredentials(id, secret)`
 
 ## #utils/id.js
 
@@ -926,6 +1046,8 @@
 
 ## #utils/string.js
 
+- `PHONE_E164_MAX_LENGTH`
+- `PHONE_RAW_MAX_LENGTH`
 - `convertStringToBytes(value)`
 - `cutAddressTail(value, mark = '')`
 - `cutAddressTails(value)`
@@ -936,7 +1058,7 @@
 - `mask(value, options = {})`
 - `maskEmail(value)`
 - `normalizeEmail(value)`
-- `normalizePhone(value)`
+- `normalizePhone(value, options = {})`
 - `stripHtml(value)`
 - `toMailbox(value)`
 - `truncate(value, maxLength, suffix = TRUNCATE_SUFFIX)`
@@ -975,7 +1097,7 @@
 - `isHostname(value)`
 - `isLoopbackAddress(address)`
 - `isLoopbackHostname(hostname)`
-- `isPhone(value)`
+- `isPhone(value, options)`
 - `isPrivateAddress(address)`
 - `isSafeRedirectPath(value)`
 - `isWebUrl(value)`

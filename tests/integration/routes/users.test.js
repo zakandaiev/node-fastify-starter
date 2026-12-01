@@ -82,7 +82,7 @@ import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
 import { nowUtc, TIME_ZONE_MAX_LENGTH, toDate } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
-import { pick } from '#utils/object.js';
+import { omit, pick } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
 import { toJsonTree } from '#utils/serialize.js';
 import { convertStringToBytes } from '#utils/string.js';
@@ -105,8 +105,10 @@ const UPDATE_ACTION = 'user.update';
 
 const VERIFIED_AT = '2026-02-01T00:00:00.000Z';
 
-// A row of a list of users; one user alone is answered with every column of the table, the avatar as its URL.
+// A row of a list of users; one user alone is answered with every column of the table but those of SERVER_FIELDS, the
+// avatar as its URL.
 const LIST_FIELDS = Object.freeze(['id', 'email', 'firstName', 'lastName', 'avatarUrl', 'status', 'createdAt']);
+const SERVER_FIELDS = Object.freeze(['telegramChatId', 'telegramLinkHash', 'telegramLinkExpiresAt']);
 
 // The avatar keys of the users the reads make name no file: the URL the API makes of a key needs none.
 const AVATAR_EXTENSION = 'webp';
@@ -274,10 +276,17 @@ async function createProfile(fastify, { avatarKey = null, ...fields } = {}) {
     email: `user-${uuidv7()}@example.com`,
     emailVerifiedAt: null,
     emailUndeliverableAt: null,
+    phone: null,
+    phoneVerifiedAt: null,
+    telegramLinkedAt: null,
+    telegramUndeliverableAt: null,
     firstName: null,
     lastName: null,
     locale: null,
     timezone: null,
+    isEmailMuted: false,
+    isSmsMuted: false,
+    isTelegramMuted: false,
     status: USER_STATUS.ACTIVE,
     createdAt: LONG_AGO,
     updatedAt: LONG_AGO,
@@ -298,10 +307,11 @@ async function createListed(fastify, fields) {
   return pick(await createProfile(fastify, fields), LIST_FIELDS);
 }
 
-// The row as the API names its columns and writes its moments, the key of the avatar as its URL.
+// The row as the API names its columns and writes its moments, the key of the avatar as its URL. The chat and the deep
+// link never leave the server.
 async function readProfile(fastify, id) {
   const [row] = await readAppRows(fastify, USER_ROW_SQL, { id });
-  const { avatarKey, ...user } = toJsonTree(rowToCamel(row));
+  const { avatarKey, ...user } = omit(toJsonTree(rowToCamel(row)), SERVER_FIELDS);
 
   return { ...user, avatarUrl: toAvatarUrl(fastify, avatarKey) };
 }
@@ -1024,7 +1034,7 @@ describe('the cache of the reads of users', { skip: testRedis.skip || testDb.ski
 describe('the conflicts of the routes of users', { skip: testRedis.skip || testDb.skip }, () => {
   before(() => migrateAndSeed(testDb));
 
-  test('are the ones the docs name for each route: NO_CHANGES to both PATCH routes, GROUP_PROTECTED to both DELETE routes and to the block, and none to the others', async (t) => {
+  test('are the ones the docs name for each route: NO_CHANGES to both PATCH routes, GROUP_PROTECTED to both DELETE routes of a user and to the block, and none to the others, the removal of a phone and the unlink of Telegram among them', async (t) => {
     const fastify = await openRouteApp(t, testDb, { env: DEV_ENV });
     const root = await signInAs(fastify, [SCOPE_ALL]);
     const last = await signInAs(fastify);
@@ -1045,6 +1055,8 @@ describe('the conflicts of the routes of users', { skip: testRedis.skip || testD
       [`DELETE ${USERS_URL}/{id}`, root, deleteUserRequest(last.userId), 409],
       [`POST ${USERS_URL}/{id}/block`, root, blockRequest(last.userId), 409],
       [`POST ${USERS_URL}/{id}/unblock`, root, unblockRequest(userId), 200],
+      [`DELETE ${ME_URL}/phone`, root, { method: 'DELETE', url: `${ME_URL}/phone` }, 204],
+      [`DELETE ${ME_URL}/telegram`, root, { method: 'DELETE', url: `${ME_URL}/telegram` }, 204],
     ];
     const responses = await mapSeries(scenarios, ([, actor, request]) => send(fastify, actor, request));
 

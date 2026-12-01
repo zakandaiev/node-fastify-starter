@@ -74,6 +74,9 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
 | `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
+| `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
+| `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock |
+| `APP_TELEGRAM_BOT_TOKEN`, `APP_TELEGRAM_BOT_USERNAME` | | the bot of the Telegram channel ([§15](#telegram)) |
 | `APP_ALERT_TELEGRAM_BOT_TOKEN`, `_CHAT_ID`, `APP_ALERT_WEBHOOK_URL`, `APP_ALERT_SLACK_URL`, `APP_ALERT_DISCORD_URL` | | alert channels ([§16]) |
 | `APP_LOG_API_KEY` | | lets a server post error reports ([§16]) |
 
@@ -81,8 +84,9 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
   other metadata from `package.json`, lets the process env win (`''` is unset), validates, freezes and reports every
   error at once. No script uses `--env-file`.
 - Set together: the cache Redis host and port; the SMTP host, port and `APP_SMTP_FROM`, and its user with its password
-  (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the Telegram token and chat id; a
-  provider's id and secret. With `APP_DATABASE_CA`, `APP_DATABASE_HOST` must be a name, not an IP.
+  (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the alert bot's token and chat id; the
+  channel bot's token and username; a provider's id and secret; an SMS provider's credentials and sender. With `APP_DATABASE_CA`, `APP_DATABASE_HOST`
+  must be a name, not an IP.
 
 ### 4.2 Config and tests
 
@@ -442,7 +446,7 @@ record ([RECIPES](RECIPES.md#add-an-oidc-provider)).
 - The `id_token` comes over TLS from the token endpoint, so no JWKS: `iss`, `aud`, `azp` and `exp` are checked.
 - **Linking** (`?link=true`) requires the session that started the flow, so a planted cookie cannot link an attacker's
   account. **Merging** joins an existing account only by an email confirmed both by the provider and here (by a
-  provider, a manager or a [code](#confirming-an-email)), `CONTACT_TAKEN` otherwise; provider data fills only empty
+  provider, a manager or a [code](#confirming-an-email-or-a-phone)), `CONTACT_TAKEN` otherwise; provider data fills only empty
   profile fields.
 - **The first admin**: an email of `APP_ADMIN_EMAILS` that a provider confirmed gets the group `admin`.
 - A new identity with an empty avatar queues the task `user.provider_picture`, which copies the provider's picture.
@@ -519,13 +523,15 @@ cached public `GET`) and `report` (20, or 100 with the key: `POST /api/v1/log/er
 - With Redis down each process counts in memory; a store failure lets the request through.
 - **Internal requests are not limited**: a private socket address with no `X-Forwarded-For`, `Forwarded`,
   `X-Real-IP`, `CF-Connecting-IP` or `True-Client-IP`. An SSR server forwards its visitor's address.
-- `/health/live` and `/upload/:key` are outside the limiter; unknown paths and preflights meet none ([§26]).
+- `/health/live`, `/upload/:key` and the webhooks of providers are outside the limiter (a provider never sends a
+  refused report again; its signature is the gate); unknown paths and preflights meet none ([§26]).
 
 ## 13. HTTP in and out
 
 **In**: `application/json` (Fastify's `text/plain` too, which a body schema refuses); a route with the `files` option
-also takes `multipart/form-data` ([§14]), others answer a form `415`. A form or raw body belongs on a webhook route
-only, with its parser registered there: a global one would let any site `POST` without a preflight.
+also takes `multipart/form-data` ([§14]), others answer a form `415`. A form belongs on a webhook route only: its
+parser, which keeps the raw text for the signature, lives in `src/routes/v1/webhooks/` alone, since a global one would
+let any site `POST` without a preflight.
 
 **Out**: every call goes through `#core/http`, with a deadline, a body cap, a log line and an alert.
 
@@ -535,7 +541,8 @@ only, with its parser registered there: a global one would let any site `POST` w
 - A redirect is an answer, never followed (`fetch()` would turn a `POST` into a `GET`).
 - The log line has no body or headers and masks query values and the `secrets` you name.
 - No retries or circuit breaker: the task or job retries ([ADR 29](adr/0029-no-retries-in-the-http-client.md)). An
-  uncaught `UPSTREAM_ERROR` answers `502` and alerts.
+  uncaught `UPSTREAM_ERROR` answers `502` and alerts. A provider's OAuth token is a cache of its own
+  (`createAccessTokenCache()`, `withAccessToken()`: a `401` fetches a fresh token and calls once more).
 
 `fetchExternal()` fetches an address from outside (a provider's picture): every resolved address must be public and
 the socket uses the checked one (no DNS rebinding); redirects are followed by hand, up to 3, on `allowedHosts` only;
@@ -579,17 +586,25 @@ await notify({
 
 - One table is the outbox, the inbox and the delivery state. `web` rows are written `sent` (the site's inbox,
   [FRONTEND](FRONTEND.md#notifications)); `email` rows `pending`, only when SMTP is set and the user has a confirmed
-  email. A rollback leaves nothing; `dedupKey` makes a repeat a no-op.
+  email; `sms` rows only when an SMS provider is set and the user has a confirmed phone the app texts ([below](#sms-providers-and-failover));
+  `telegram` rows only when the bot is set and the user has a linked chat that has not blocked it ([below](#telegram)).
+  A rollback leaves nothing; `dedupKey` makes a repeat a no-op.
 - After the commit `outbox:wake` wakes the worker; it also polls every 15 s.
 - **Templates** (`src/core/notification/templates/`, one file per type): an `example` payload and a function per
-  channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email) or read (web), so a field
-  an older payload lacks needs a neutral text. Dev mode previews them at `GET /api/v1/dev/notifications/:type`;
-  [RECIPES](RECIPES.md#add-a-notification-type) adds a type.
+  channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email, SMS, Telegram) or read
+  (web), so a field an older payload lacks needs a neutral text. An SMS is `{ text }` of at most 70 characters, one
+  segment in any language (`composeSms()` cuts the app name to fit); a Telegram message `{ text }` of the Bot API's
+  HTML, at most 4,096 characters (`composeTelegram()`). Dev mode previews them at
+  `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds a type.
 - Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
-- A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, kept in `payload.secret`: a
-  code to the address it confirms, a notice to the address a change left. Another type goes to the confirmed email;
-  `secret.recipient` is the key of `notify()` alone.
+- A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, `{ userId, phone }` or
+  `{ userId, telegramChatId }`, kept in `payload.secret`: a code to the address it confirms, a notice to the address or
+  the chat a change left. Another type goes to the confirmed contact; `secret.recipient` is the key of `notify()` alone.
 - A payload with `expiresAt` is cancelled (`expired`) rather than sent after that moment.
+- A user mutes a channel by `isEmailMuted`, `isSmsMuted` or `isTelegramMuted` of the profile;
+  `GET /api/v1/notifications/channels` lists the channels that are on. Only a template with `isMutable` (the welcome)
+  obeys: it is not written to a muted channel, and a row muted before its send is cancelled (`muted`). Security notices
+  and codes always go.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
   handler of `TASK_HANDLERS`.
 
@@ -608,21 +623,71 @@ await notify({
   to the inbox once; mail still goes there, and a delivery or a confirmation by code clears the mark. A refusal of another
   address marks nothing.
 
-### Confirming an email
+### SMS providers and failover
+
+The `sms` channel sends through providers (`src/core/notification/providers/`): `twilio` (any country its account
+allows) and `kyivstar` (Ukraine; an OAuth token cached per process, a `401` fetches a fresh one once). Each is on when
+its env is set ([RECIPES](RECIPES.md#add-an-sms-provider) adds one); `config.notification.sms` holds their order
+(`failover`, Kyivstar first) and `callingCodes`, the countries the app pays to text (`380`).
+
+- A number gets an SMS only in a listed country and when a provider that is on reaches it; checked at each send too.
+- One attempt of a row tries the providers in order: a refusal of the recipient cancels the row; a refusal of the app
+  (credentials, TLS, sender, region) alerts at once and goes on; a `429`, a `5xx` or a socket that never connected goes
+  on, with a warning when the next one sends. A deadline or a cut connection stops the attempt with a warning: the
+  message may have gone, so no second provider repeats it at once, and the row retries by its backoff.
+- The row keeps `provider` and `provider_message_id`. Twilio posts delivery reports to `POST /api/v1/webhooks/twilio`
+  (only with `APP_PROTOCOL=https`): signed by the auth token over the address, whose `?id=` names the row, and every
+  parameter; another body is `415`, a form without the signature `401`. A report must name the provider and the message
+  the row recorded, if any; the first final one sets `delivered_at` or `undelivered_at`, and a failure of the app
+  (filtered text, suspended account) alerts. A row reported delivered before its retry is recorded sent, not sent again.
+- No undeliverable mark for a phone yet: only codes are texted, to the number they confirm.
+
+### Telegram
+
+The `telegram` channel is on with `APP_TELEGRAM_BOT_TOKEN` and `APP_TELEGRAM_BOT_USERNAME`, a bot of @BotFather (the
+alerts' bot may be the same). Messages go by `sendMessage` of `src/core/telegram/bot-api.js`, which the alert channel
+shares, as HTML without a link preview.
+
+- A user links a chat ([FRONTEND](FRONTEND.md#linking-telegram)): `POST /api/v1/users/me/telegram/link` makes a deep
+  link `https://t.me/<bot>?start=<token>` for 10 minutes (`linkTtl`; the row keeps the token's SHA-256, and a new link
+  ends the one before), and Start in it makes Telegram post `/start <token>` to `POST /api/v1/webhooks/telegram`. The
+  link is judged at the moment of the message, so an update Telegram sends again still links; each use of a link moves
+  `telegram_linked_at`.
+- One chat, one account: a chat another account holds stays there; another chat of the user replaces theirs. A new
+  chat writes `user.telegram_linked` to the inbox, a confirmed email and the chat, and `user.telegram_unlinked` to the
+  chat it replaces. `DELETE /api/v1/users/me/telegram`, or `/stop` sent in the chat, unlinks it, with
+  `user.telegram_unlinked` to the inbox, a confirmed email and the chat that leaves. A chat the bot is blocked in is
+  told nothing; one that sends `/stop` always hears it.
+- The bot replies in a private chat to a bare `/start` and to a `/start <token>` that links no new chat: a linked chat
+  hears that its notices come there, another one that it needs a new link or that another account holds it. Other
+  messages, groups and updates get nothing.
+- A block of the bot sets `users.telegram_undeliverable_at` and writes `user.telegram_undeliverable` to the inbox once;
+  nothing goes to the chat until the user unblocks the bot or sends `/start`, either of which clears the mark. A send
+  refused for a block marks the same way.
+- The webhook takes an update only with `X-Telegram-Bot-Api-Secret-Token`, an HMAC of the token checked before the body
+  is read, and answers `204` whatever it holds; `npm run telegram:webhook` gives Telegram the address and the secret
+  ([§26](#deploy-rules)). Without the bot, the link route and the webhook answer `404`.
+
+### Confirming an email or a phone
 
 While the email channel is on, `src/core/verification` confirms a user's address by a code
-([FRONTEND](FRONTEND.md#confirming-an-email)): `POST` and `GET /api/v1/users/me/email/code`, `PUT /api/v1/users/me/email`.
+([FRONTEND](FRONTEND.md#confirming-a-contact)): `POST` and `GET /api/v1/users/me/email/code`, `PUT /api/v1/users/me/email`;
+while an SMS provider is on, a phone the same way under `/api/v1/users/me/phone`, and `DELETE /api/v1/users/me/phone`
+removes it at any time. A phone is stored in E.164, confirmed or not at all; two accounts may hold one number, and it
+signs nobody in.
 
 - A code is 6 digits for 10 minutes; `verification_codes` keeps `sha256("<user id>:<address>:<code>")`, never the
-  code, so it confirms that address for that user only. A new code ends the one before it.
+  code, so it confirms that address for that user only. A new code ends the one before it and cancels its message:
+  one a worker is already sending goes, but is not retried.
 - The database holds the limits, so a Redis outage lifts none: 3 wrong codes use a code up, a new one waits a minute
-  after the live one, a user gets 10 a day and a mailbox (its `+tag` cut) 20 a day from other users, deleted ones too.
-  The route limits, by user, only stop floods.
+  after the live one, a user gets 10 a day and a mailbox (its `+tag` cut) or a number 20 a day from other users,
+  deleted ones too, and all users together 1,000 SMS codes a day (`typeDailyLimits`, an alert when reached). The route
+  limits, by user, only stop floods.
 - `confirmVerificationCode()` runs its own transaction: a wrong code is counted by a commit before the `409`.
-- An address another account holds gets its code too, so the answer tells nobody who has signed up; its `PUT` is a
+- An email another account holds gets its code too, so the answer tells nobody who has signed up; its `PUT` is a
   `422`. An address of `APP_ADMIN_EMAILS` needs a provider identity of the user that confirms it (`409 CONTACT_TAKEN`).
-- A changed email writes `user.email_changed` to the inbox, and to the old address while it was confirmed and took
-  mail: a confirmed email lets a provider sign-in with that address into the account.
+- A changed email writes `user.email_changed` to the inbox and the linked Telegram chat, and to the old address while
+  it was confirmed and took mail: a confirmed email lets a provider sign-in with that address into the account.
 - `verification_codes` is written by its primary key only (the cleanup locks by another index); `verification_code.cleanup`
   deletes codes older than a day.
 
@@ -647,7 +712,8 @@ await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`,
 
 The core alerts on a 5xx (not 503), a failed upstream, database trouble, a fatal error, an outage over a minute of the
 Redis that holds the cache, limits and bans, pressure, a refresh replay, a dev sign-in, a failed migration or job,
-outbox trouble, mail refusals and frontend reports.
+outbox trouble, refusals of mail, SMS and Telegram providers, a failover, a provider's report of a failure of the app,
+a webhook without a valid signature, the daily cap of SMS codes, and frontend reports.
 
 **Frontend errors**: `POST /api/v1/log/error` takes page reports from an allowed `Origin`, or, with no `Origin`, with
 `Authorization: Bearer <APP_LOG_API_KEY>`. The answer is always `200` and never waits for the channels, so a page
@@ -740,7 +806,8 @@ here. [CORE-API](CORE-API.md) lists them by file.
 
 The [README](../README.md) lists the scripts.
 
-- `migrate:down` and `migrate:fresh` destroy tables; `alert:test` sends for real.
+- `migrate:down` and `migrate:fresh` destroy tables; `alert:test` sends for real; `telegram:webhook` moves the bot's
+  updates to this app, so a dev machine needs a bot of its own.
 - `npm run job` exits `0` when the run is done and `1` when it failed, was refused or was stopped.
 - `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
   terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
@@ -792,8 +859,8 @@ Outside the core, in any order; the number names a module in a request to build 
 |---|---|---|
 | 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
 | 20 | Realtime: SSE, WebSocket | a bus on Redis pub/sub; the session cookie authorizes, each message rechecks the session; the Origin check on the upgrade |
-| 21 | One-time codes, contact verification | built: [§15](#confirming-an-email) |
-| 22 | SMS and Telegram channels, failover | a provider contract (`send`, `parseWebhook`); an SMS fits one segment (70 UCS-2 characters) |
+| 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
+| 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
 | 23 | reCAPTCHA | a `preHandler` guard; a low score only alerts (real people get 0.3 without billing) |
 | 24 | `Idempotency-Key` | a `POST` result kept in Redis; a parallel repeat is `409` |
 | 25 | S3 storage | a second storage adapter with signed URLs |
@@ -910,6 +977,12 @@ Signal handlers are set only after a successful start; a normal stop never calls
 - Migrations run while the old release still serves, so the schema changes by expand and contract: add what old code
   does not mind (a column, a table, an index); drop in a later release what no running code reads.
 - A new task or notification type reaches the worker one release before its producer.
+- SMS cost money: keep `callingCodes` and Twilio's Geo Permissions to the countries you serve, and set the provider's
+  usage alerts ([SECURITY](SECURITY.md#sms-cost-money)). Twilio reports deliveries only to an https `APP_HOST` that
+  reaches `/api/v1/webhooks/twilio` with its path, query, `Content-Type` and body unchanged.
+- Run `npm run telegram:webhook` after the first deploy with a bot and whenever its token or `APP_HOST` changes: until
+  then Telegram keeps the old address or secret, and every update is lost or `401`. Telegram posts to https on port
+  443, 80, 88 or 8443 only.
 - A rollback is the previous image (a newer migration passes its `migration` check), never across a contract.
 - Back up with `mariadb-dump --single-transaction`: a dump that locks tables over 5 s fails the app's writes
   ([RECIPES](RECIPES.md#back-up-the-database)).
@@ -953,12 +1026,21 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A lost answer to a `COMMIT` bumps no version: entries may be stale until their TTL.
 - OIDC has no nonce, so a provider must require PKCE. Basic client credentials are form-encoded (RFC 6749 §2.3.1):
   test a secret with `+`, `/`, `=` or `:` against the real endpoint.
-- The email of a code a newer one ended may still arrive, and typing it counts as a wrong code; the worker claims rows
-  without priority, so a backlog over 10 minutes cancels codes rather than sending them late.
+- The message of a code a newer one ended still goes when a worker already holds it, and typing it counts as a wrong
+  code; the worker claims rows without priority, so a backlog over 10 minutes cancels codes rather than sending them
+  late.
 - The daily cap of an address cuts a `+tag` only: dot variants of a Gmail address count as other mailboxes. Sends to
-  one mailbox that run at the same moment each see the count before the others, so the cap may pass by their number.
+  one mailbox that run at the same moment each see the count before the others, so the cap may pass by their number,
+  and `typeDailyLimits` by the transactions in flight (at most the pool connections of the API processes).
 - `isEmail()` is minimal: an unquoted local part may hold `,;:<>()`; a domain takes only letters, marks, digits, `-`
   and `_`. Delivery is the real check.
+- An SMS provider takes no idempotency key: a deadline after it took the message makes the retry send it again, unless
+  its delivery report came first.
+- A delivery report is posted once: one lost (the app or its database down, a refused signature) leaves the state
+  `sent`, as does Kyivstar, whose reports the app does not take. A phone has no undeliverable mark, and a recycled
+  number keeps getting the SMS of the account that confirmed it.
+- No send rate per channel: a provider's `429` passes the message to the next provider, and a `429` of the last one
+  leaves the row to its backoff, which ignores `Retry-After`. The Bot API takes about 30 messages a second.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes

@@ -1,8 +1,10 @@
 import { AppError } from '#core/error/index.js';
 import { resolveLocale } from '#core/notification/locale.js';
 import { renderNotification } from '#core/notification/render.js';
+import { SMS_MAX_LENGTH } from '#core/notification/sms.js';
 import { findNotificationTemplate, NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { createSchema } from '#core/schema/create-schema.js';
+import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { LOCALE } from '#enums/locale.js';
@@ -35,6 +37,24 @@ const preview = freezeDeep({
       },
       description: 'The email; null for a type without one',
     }),
+    sms: nullable({
+      type: 'object',
+      properties: {
+        text: { type: 'string', maxLength: SMS_MAX_LENGTH, description: `The text, at most ${SMS_MAX_LENGTH} characters: one segment` },
+      },
+      description: 'The SMS; null for a type without one',
+    }),
+    telegram: nullable({
+      type: 'object',
+      properties: {
+        text: {
+          type: 'string',
+          maxLength: TELEGRAM_MAX_LENGTH,
+          description: `The text with the HTML markup of the Bot API, at most ${TELEGRAM_MAX_LENGTH} characters`,
+        },
+      },
+      description: 'The Telegram message; null for a type without one',
+    }),
   },
   example: {
     type: NOTIFICATION_TYPE.USER_WELCOME,
@@ -45,6 +65,8 @@ const preview = freezeDeep({
       text: 'Welcome to Node Fastify Starter\n\nHi Anna,\n\nYour account is ready. We are glad to have you with us.',
       html: '<!DOCTYPE html><html lang="en">...</html>',
     },
+    sms: null,
+    telegram: null,
   },
 });
 
@@ -79,6 +101,8 @@ export async function getNotificationPreview(request, reply) {
     locale: readLocale(request),
     web: renderExample(request, NOTIFICATION_CHANNEL.WEB),
     email: renderExample(request, NOTIFICATION_CHANNEL.EMAIL),
+    sms: renderExample(request, NOTIFICATION_CHANNEL.SMS),
+    telegram: renderExample(request, NOTIFICATION_CHANNEL.TELEGRAM),
   });
 }
 

@@ -7,7 +7,6 @@ import {
   renderEmailCode,
   renderEmailFacts,
   renderEmailParagraph,
-  toSiteUrl,
   wrapEmailHtml,
   wrapEmailText,
 } from '#core/notification/email.js';
@@ -38,24 +37,6 @@ function run(fn) {
 function countOf(text, part) {
   return text.split(part).length - 1;
 }
-
-describe('toSiteUrl()', () => {
-  test('joins a path of the site to the address of the app', () => {
-    run(() => {
-      assert.equal(toSiteUrl('/'), `${SITE_URL}/`);
-      assert.equal(toSiteUrl('/settings/sessions'), `${SITE_URL}/settings/sessions`);
-      assert.equal(toSiteUrl('/search?q=a&page=2#top'), `${SITE_URL}/search?q=a&page=2#top`);
-    });
-  });
-
-  test('refuses what would lead off the site or is no path', () => {
-    run(() => {
-      ['https://evil.test/', '//evil.test', '/\\evil.test', 'settings', '', '/a b', '/../admin', null, 42].forEach((path) => {
-        assert.throws(() => toSiteUrl(path), TypeError, String(path));
-      });
-    });
-  });
-});
 
 describe('renderEmailParagraph()', () => {
   test('escapes its text', () => {

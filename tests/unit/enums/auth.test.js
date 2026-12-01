@@ -72,6 +72,7 @@ describe('AUDIT_ACTION', () => {
       USER_GROUP_REVOKE: 'user.group_revoke',
       USER_IDENTITY_LINK: 'user.identity_link',
       USER_CONTACT_CONFIRM: 'user.contact_confirm',
+      USER_CONTACT_REMOVE: 'user.contact_remove',
     });
     assert.ok(Object.isFrozen(AUDIT_ACTION));
     Object.entries(AUDIT_ACTION).forEach(([name, action]) => assert.equal(name, action.replaceAll('.', '_').toUpperCase()));

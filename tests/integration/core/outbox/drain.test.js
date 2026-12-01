@@ -1,7 +1,7 @@
 import { now } from '#core/db/index.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { createOutboxDrain, OUTBOX_OUTCOME, readLastRowLeaseMs } from '#core/outbox/drain.js';
-import { insertOutboxRow } from '#core/outbox/index.js';
+import { cancelOutboxRow, insertOutboxRow } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import {
@@ -40,6 +40,14 @@ const FILTER = Object.freeze({ types: [TYPE], channels: [CHANNEL] });
 const TASK_FILTER = Object.freeze({ types: [TASK_TYPE] });
 const PAYLOAD = Object.freeze({ secret: '493201', name: 'Ada' });
 const PUBLIC_PAYLOAD = Object.freeze({ name: 'Ada' });
+const TASK_PAYLOAD = Object.freeze({ secret: 'x', pictureUrl: 'https://example.com/a.png' });
+const TASK_PUBLIC_PAYLOAD = Object.freeze({ pictureUrl: 'https://example.com/a.png' });
+
+const CANCEL_REASON = 'replaced';
+const RETRY_ERROR = '451 try again later';
+
+// The provider that took a message and the id it gave it, as a success of the notifications carries them.
+const DELIVERY = Object.freeze({ provider: 'twilio', providerMessageId: `SM${'0123456789abcdef'.repeat(2)}` });
 
 const WORKER = Object.freeze({
   batchSize: 3,
@@ -151,6 +159,10 @@ function succeed() {
   return { status: OUTBOX_OUTCOME.SUCCESS };
 }
 
+function deliver() {
+  return { status: OUTBOX_OUTCOME.SUCCESS, delivery: DELIVERY };
+}
+
 describe('createOutboxDrain: the outcomes of processRow', { skip: testDb.skip }, () => {
   test('a success sends the row and erases its secret; processRow gets the row as claimed, in camelCase, with its payload', async (t) => {
     const worker = openWorker(t);
@@ -183,6 +195,21 @@ describe('createOutboxDrain: the outcomes of processRow', { skip: testDb.skip },
       last_error: null,
     });
     assert.ok(stored.sent_at instanceof Date);
+  });
+
+  test('a success with its delivery writes the provider that took the row and the id it gave it with the row sent; a success without one writes neither', async (t) => {
+    const worker = openWorker(t);
+    const ids = await insertNotifications(2);
+    const drain = createDrain(byRow(new Map([[ids[0], deliver], [ids[1], succeed]])));
+
+    await worker.run(() => drain.drain());
+
+    const rows = await readRows(NOTIFICATIONS, ids);
+
+    assert.deepEqual(rows.map((row) => [row.status, row.provider, row.provider_message_id, row.payload]), [
+      [OUTBOX_STATUS.SENT, DELIVERY.provider, DELIVERY.providerMessageId, PUBLIC_PAYLOAD],
+      [OUTBOX_STATUS.SENT, null, null, PUBLIC_PAYLOAD],
+    ]);
   });
 
   test('a cancel ends the row with the reason processRow gives, and erases its secret', async (t) => {
@@ -317,6 +344,52 @@ describe('createOutboxDrain: the outcomes of processRow', { skip: testDb.skip },
   });
 });
 
+describe('createOutboxDrain: a row cancelled while a worker held it', { skip: testDb.skip }, () => {
+  const QUEUES = [
+    [NOTIFICATIONS, FILTER, { type: TYPE, channel: CHANNEL, payload: PAYLOAD }, PUBLIC_PAYLOAD],
+    [TASKS, TASK_FILTER, { type: TASK_TYPE, payload: TASK_PAYLOAD }, TASK_PUBLIC_PAYLOAD],
+  ];
+
+  QUEUES.forEach(([queue, filter, row, publicPayload]) => {
+    test(`of the ${queue.table}, a row cancelOutboxRow() marks while processRow holds it goes back as that attempt fails, its secret kept, and its next claim cancels it with the reason of the mark and erases the secret, processRow never called again`, async (t) => {
+      const worker = openWorker(t);
+      const dedupKey = `${queue.table}:${uuidv7()}`;
+      const id = await testDb.run(() => withTransaction(() => insertOutboxRow(queue, { ...row, userId: user.id, dedupKey })));
+      const processRow = t.mock.fn(async () => {
+        await testDb.run(() => withTransaction(() => cancelOutboxRow(queue, { dedupKey, reason: CANCEL_REASON })));
+
+        return { status: OUTBOX_OUTCOME.RETRY, error: new Error(RETRY_ERROR) };
+      });
+      const drain = createDrain(processRow, { queue, filter });
+
+      const first = await worker.run(() => drain.drain());
+      const failed = await readRow(queue, id);
+
+      await staggerDue(queue, [id]);
+
+      const second = await worker.run(() => drain.drain());
+      const cancelled = await readRow(queue, id);
+
+      assert.deepEqual([first, second], [{ ...NOTHING_DONE, processedCount: 1 }, { ...NOTHING_DONE, processedCount: 1 }]);
+      assert.equal(processRow.mock.callCount(), 1);
+      assert.deepEqual(pick(failed, ['status', 'attempts', 'last_error', 'payload']), {
+        status: OUTBOX_STATUS.PENDING,
+        attempts: 1,
+        last_error: `Error::${RETRY_ERROR}`,
+        payload: { ...row.payload, cancelReason: CANCEL_REASON },
+      });
+      assert.deepEqual(pick(cancelled, ['status', 'attempts', 'last_error', 'payload', 'claim_token', queue.successAtColumn]), {
+        status: OUTBOX_STATUS.CANCELLED,
+        attempts: 2,
+        last_error: CANCEL_REASON,
+        payload: { ...publicPayload, cancelReason: CANCEL_REASON },
+        claim_token: null,
+        [queue.successAtColumn]: null,
+      });
+    });
+  });
+});
+
 describe('createOutboxDrain: what it claims and when it stops', { skip: testDb.skip }, () => {
   test('never claims a row of a type it was not given: the row waits for a worker that knows it', async (t) => {
     const worker = openWorker(t);
@@ -431,18 +504,20 @@ describe('createOutboxDrain: what it claims and when it stops', { skip: testDb.s
 });
 
 describe('createOutboxDrain: a success it cannot record', { skip: testDb.skip }, () => {
-  test('keeps the row claimed and in hand, alerts once, never does it again, and the next drain that reaches the database records it', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+  test('keeps the row claimed and in hand with its delivery, alerts once, never does it again, and the next drain that reaches the database records it with that delivery', { timeout: HANG_TIMEOUT_MS }, async (t) => {
     const keeper = await testDb.openKeeper(t);
     const receiver = await createAlertReceiver(t, accept);
     const sink = createLogSink();
     const worker = openWorker(t, { receiver, sink, db: LOCK_WAIT });
     const ids = await insertNotifications(2);
     const processRow = t.mock.fn(async (row) => {
-      if (row.id === ids[0]) {
-        await keeper.holdRow(NOTIFICATIONS.table, row.id);
+      if (row.id !== ids[0]) {
+        return succeed();
       }
 
-      return succeed();
+      await keeper.holdRow(NOTIFICATIONS.table, row.id);
+
+      return deliver();
     });
     const drain = createDrain(processRow);
 
@@ -461,13 +536,16 @@ describe('createOutboxDrain: a success it cannot record', { skip: testDb.skip },
     assert.deepEqual(first, {
       ...NOTHING_DONE, processedCount: 1, releasedCount: 1, unrecordedCount: 1,
     });
-    assert.deepEqual([held.status, held.attempts, held.sent_at, held.payload], [OUTBOX_STATUS.PROCESSING, 1, null, PAYLOAD]);
+    assert.deepEqual([held.status, held.attempts, held.sent_at, held.payload, held.provider], [OUTBOX_STATUS.PROCESSING, 1, null, PAYLOAD, null]);
     assert.match(held.claim_token, /^[0-9a-f-]{36}$/);
     assert.deepEqual([untried.status, untried.attempts, untried.claim_token], [OUTBOX_STATUS.PENDING, 0, null]);
     assert.deepEqual(second, { ...NOTHING_DONE, processedCount: 1, unrecordedCount: 1 });
-    assert.deepEqual([stillHeld.status, stillHeld.claim_token], [OUTBOX_STATUS.PROCESSING, held.claim_token]);
+    assert.deepEqual([stillHeld.status, stillHeld.claim_token, stillHeld.provider], [OUTBOX_STATUS.PROCESSING, held.claim_token, null]);
     assert.deepEqual(third, NOTHING_DONE);
-    assert.deepEqual(rows.map((row) => [row.status, row.payload, row.claim_token]), [[OUTBOX_STATUS.SENT, PUBLIC_PAYLOAD, null], [OUTBOX_STATUS.SENT, PUBLIC_PAYLOAD, null]]);
+    assert.deepEqual(rows.map((row) => [row.status, row.payload, row.claim_token, row.provider, row.provider_message_id]), [
+      [OUTBOX_STATUS.SENT, PUBLIC_PAYLOAD, null, DELIVERY.provider, DELIVERY.providerMessageId],
+      [OUTBOX_STATUS.SENT, PUBLIC_PAYLOAD, null, null, null],
+    ]);
     assert.deepEqual(processRow.mock.calls.map((call) => call.arguments[0].id), ids);
     assert.deepEqual(readTitles(receiver), ['Notification was done but not recorded']);
     assert.deepEqual(pick(readBlock(receiver.requests[0].body, 'Error'), ['message', 'table', 'id']), { message: UNRECORDED_MESSAGE, table: 'notifications', id: ids[0] });

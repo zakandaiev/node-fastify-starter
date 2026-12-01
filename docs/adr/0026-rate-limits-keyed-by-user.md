@@ -21,4 +21,5 @@ the sake of one. A limit per user needs a key nobody can forge.
 ## Consequences
 
 - People behind one address do not share a limit, and a guest cannot spend the limit of a user.
-- `/health/live`, the files of `/upload/` and the requests of the own network are not limited.
+- `/health/live`, the files of `/upload/`, the webhooks (their signature or secret is the gate) and the requests of the
+  own network are not limited.

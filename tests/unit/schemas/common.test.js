@@ -22,6 +22,7 @@ import {
   nullable,
   omitFields,
   personName,
+  phone,
   pickFields,
   text,
   timeZone,
@@ -37,6 +38,7 @@ import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { UUID_REGEXP, uuidv7 } from '#utils/id.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
+import { PHONE_E164_MAX_LENGTH, PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import { isArray, isNonEmptyString, isObject } from '#utils/type.js';
 import { EMAIL_MAX_LENGTH, URL_MAX_LENGTH } from '#utils/validate.js';
 import fastJson from 'fast-json-stringify';
@@ -60,6 +62,9 @@ const EMOJI = String.fromCodePoint(0x1F600);
 
 // The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
 const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
+
+const E164_PHONE = '+380671234567';
+const TYPED_PHONES = Object.freeze([E164_PHONE, '+380 67 123 45 67', '+38 (067) 123-45-67', '+1.415.555.2671', '+123456789012345']);
 
 const PERSON_FIELDS = freezeDeep({
   id: uuid('Person id'),
@@ -313,6 +318,51 @@ describe('email', () => {
   test('carries a description only when one is given', () => {
     assert.equal(Object.hasOwn(email(), 'description'), false);
     assert.deepEqual(email('Email'), { ...email(), description: 'Email' });
+  });
+});
+
+describe('phone', () => {
+  test('describes a string in the phone format of the app, as long as the longest text normalizePhone() reads', () => {
+    assert.deepEqual(phone(), { type: 'string', maxLength: PHONE_RAW_MAX_LENGTH, format: SCHEMA_FORMAT.PHONE });
+  });
+
+  test('takes the maxLength of a column, such as the one of a number stored in E.164', () => {
+    assert.deepEqual(phone(undefined, { maxLength: PHONE_E164_MAX_LENGTH }), { ...phone(), maxLength: PHONE_E164_MAX_LENGTH });
+  });
+
+  test('refuses a maxLength that is not a whole positive number', () => {
+    [0, -1, 2.5, Infinity, '16', null].forEach((maxLength) => {
+      assert.throws(() => phone('Phone', { maxLength }), { name: 'TypeError', message: /maxLength/ }, String(maxLength));
+    });
+  });
+
+  test('carries a description only when one is given', () => {
+    assert.equal(Object.hasOwn(phone(), 'description'), false);
+    assert.deepEqual(phone('Phone'), { ...phone(), description: 'Phone' });
+  });
+
+  test('takes in a request an international number with its "+", typed with spaces, dots, hyphens and brackets, keeps it as it came, and null where it is nullable', async (t) => {
+    const payloads = [...TYPED_PHONES.map((number) => ({ number, cleared: number })), { number: E164_PHONE, cleared: null }];
+    const responses = await postFields(t, { number: phone(), cleared: nullable(phone()) }, payloads);
+
+    assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), payloads.map((payload) => [200, payload]));
+  });
+
+  test('refuses in a request a number without its "+" or with a country code that opens with 0 by the format, one over its maxLength by the length alone, and null unless it is nullable', async (t) => {
+    const properties = { number: phone(), stored: phone(undefined, { maxLength: PHONE_E164_MAX_LENGTH }) };
+    const [national, bare, zero, tooLong, typedForColumn, cleared] = await postFields(t, properties, [
+      { number: '067 123 45 67' },
+      { number: '380671234567' },
+      { number: '+0671234567' },
+      { number: E164_PHONE.padEnd(PHONE_RAW_MAX_LENGTH + 1) },
+      { stored: '+380 67 123 45 67' },
+      { number: null },
+    ]);
+
+    [national, bare, zero].forEach((response) => assert.deepEqual(readFailures(response), [['number', 'format']]));
+    assert.deepEqual(readLimits(tooLong), [['number', 'maxLength', PHONE_RAW_MAX_LENGTH]]);
+    assert.deepEqual(readLimits(typedForColumn), [['stored', 'maxLength', PHONE_E164_MAX_LENGTH]]);
+    assert.deepEqual(readFailures(cleared), [['number', 'type']]);
   });
 });
 

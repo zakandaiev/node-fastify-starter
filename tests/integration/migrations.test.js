@@ -1,10 +1,12 @@
 import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
+import { OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH } from '#core/outbox/index.js';
 import { COLLATION } from '#enums/collation.js';
 import { CONTACT_TYPE } from '#enums/contact-type.js';
 import { JOB } from '#enums/job.js';
 import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TABLE } from '#enums/table.js';
@@ -22,6 +24,7 @@ import { mapSeries } from '#utils/async.js';
 import { parseStrictUtc } from '#utils/date.js';
 import { uuidv7, uuidVersion } from '#utils/id.js';
 import { pick } from '#utils/object.js';
+import { PHONE_E164_MAX_LENGTH } from '#utils/string.js';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
@@ -32,6 +35,8 @@ const { SEED } = MIGRATION_TYPE;
 // a machine string or a contact.
 const TEXT_COLLATIONS = Object.freeze({
   'users.email': MACHINE,
+  'users.phone': MACHINE,
+  'users.telegram_link_hash': MACHINE,
   'users.first_name': HUMAN,
   'users.last_name': HUMAN,
   'users.locale': MACHINE,
@@ -54,6 +59,8 @@ const TEXT_COLLATIONS = Object.freeze({
   'sessions.user_agent': MACHINE,
   'sessions.ip': MACHINE,
   'notifications.channel': MACHINE,
+  'notifications.provider': MACHINE,
+  'notifications.provider_message_id': MACHINE,
   'notifications.type': MACHINE,
   'notifications.payload': MACHINE,
   'notifications.dedup_key': MACHINE,
@@ -125,6 +132,10 @@ const AVATAR_MIGRATION = Object.freeze({ id: '0010_users_avatar_key', name: 'use
 const AVATAR_INDEX_MIGRATION = Object.freeze({ id: '0014_users_avatar_key_index', name: 'users_avatar_key_index' });
 const CODES_MIGRATION = Object.freeze({ id: '0015_verification_codes', name: 'verification_codes' });
 const UNDELIVERABLE_MIGRATION = Object.freeze({ id: '0016_users_email_undeliverable', name: 'users_email_undeliverable' });
+const PHONE_MIGRATION = Object.freeze({ id: '0017_users_phone', name: 'users_phone' });
+const DELIVERY_MIGRATION = Object.freeze({ id: '0018_notifications_delivery', name: 'notifications_delivery' });
+const TELEGRAM_MIGRATION = Object.freeze({ id: '0019_users_telegram', name: 'users_telegram' });
+const MUTED_MIGRATION = Object.freeze({ id: '0020_users_notification_settings', name: 'users_notification_settings' });
 
 const INSERT_CODE_SQL = `
   INSERT INTO verification_codes (id, user_id, contact_type, address_hash, code_hash, expires_at)
@@ -137,6 +148,81 @@ const UNDELIVERABLE_COLUMN = Object.freeze({
   nullable: 'YES',
   default: 'NULL',
   comment: 'When the mail server refused the confirmed email for good; NULL once a delivery or a confirmation succeeds',
+});
+
+const NULLABLE_MOMENT = Object.freeze({ type: 'datetime(3)', nullable: 'YES', default: 'NULL' });
+
+// users.phone and users.phone_verified_at: the longest number E.164 allows, kept only once a code confirms it.
+const PHONE_COLUMNS = Object.freeze({
+  phone: Object.freeze({
+    type: `varchar(${PHONE_E164_MAX_LENGTH})`,
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'E.164 with its "+", written only once a code confirms it: no query finds a user by it, and two accounts may hold one number',
+  }),
+  phone_verified_at: NULLABLE_MOMENT,
+});
+
+// The provider that took a notification and the id it gave it, and the moments its reports tell.
+const DELIVERY_COLUMNS = Object.freeze({
+  provider: Object.freeze({
+    type: 'varchar(32)',
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'The provider that took the message of a channel with providers; NULL for the others and until it is sent',
+  }),
+  provider_message_id: Object.freeze({
+    type: `varchar(${OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH})`,
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'The id the provider gave the message, for its support and console',
+  }),
+  delivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message reached its recipient' }),
+  undelivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message never reached its recipient' }),
+});
+
+const PHONE = '+380671234567';
+
+// users.telegram_*: the private chat a deep link linked, when it was linked and when the user blocked the bot, and the
+// hash and the end of the one deep link that is current.
+const TELEGRAM_COLUMNS = Object.freeze({
+  telegram_chat_id: Object.freeze({
+    type: 'bigint(20)',
+    nullable: 'YES',
+    default: 'NULL',
+    comment: 'The private chat of the user with the bot, whose id is the id of their Telegram account; NULL until a deep link links one',
+  }),
+  telegram_linked_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When the chat was linked' }),
+  telegram_undeliverable_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When the user blocked the bot in the chat; NULL once they unblock it or link a chat again' }),
+  telegram_link_hash: Object.freeze({
+    type: 'varchar(64)',
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'SHA-256, in hex, of the token of the one deep link that is current; NULL once it links a chat or a new one replaces it',
+  }),
+  telegram_link_expires_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When the deep link stops linking a chat' }),
+});
+const TELEGRAM_INDEXES = Object.freeze([['uq_users_telegram_chat_id', 'telegram_chat_id'], ['uq_users_telegram_link_hash', 'telegram_link_hash']]);
+const CHAT_ID_CHECK = Object.freeze({ level: 'Column', clause: '`telegram_chat_id` > 0' });
+const UNIQUE_CHAT = Object.freeze({ kind: 'unique', constraint: 'uq_users_telegram_chat_id' });
+const UNIQUE_LINK = Object.freeze({ kind: 'unique', constraint: 'uq_users_telegram_link_hash' });
+const NO_TELEGRAM = Object.freeze(Object.fromEntries(Object.keys(TELEGRAM_COLUMNS).map((column) => [column, null])));
+const CHAT_ID_COLUMN = 'telegram_chat_id';
+
+// The id of a private chat is the id of the Telegram user, of up to 52 bits: above 32 of them, and still a safe integer.
+const CHAT_ID = 2 ** 52 - 1;
+const LINK_HASH = 'ab'.repeat(32);
+
+// users.is_*_muted: the channels the notifications a user may silence skip, none for a new user.
+const MUTED_CELLS = Object.freeze({ type: 'tinyint(1)', nullable: 'NO', default: '0' });
+const MUTED_COLUMNS = Object.freeze({
+  is_email_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip email' }),
+  is_sms_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip SMS' }),
+  is_telegram_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip Telegram' }),
 });
 
 // users.avatar_key: a key of the storage, never a URL, and none until the user has an avatar.
@@ -290,6 +376,17 @@ async function readActorColumn() {
     indexes: Object.entries(indexes).map(([name, cells]) => [name, cells.columns]).toSorted(),
     foreignKeys: { ...foreignKeys },
   };
+}
+
+// The cells of each column the expected ones name, as a test compares them.
+function readCells(columns, expected) {
+  return Object.fromEntries(Object.entries(expected).map(([column, cells]) => [column, columns[column] && pick(columns[column], Object.keys(cells))]));
+}
+
+function readColumnsAfter(columnOrder, column, count) {
+  const start = columnOrder.indexOf(column) + 1;
+
+  return columnOrder.slice(start, start + count);
 }
 
 function readTextCollations({ tables }) {
@@ -465,13 +562,13 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(recordOwnAction(uuidv7()), UNKNOWN_PARENT);
   });
 
-  test('keep the avatar of a user in 0010 as the key of its file, next to the time zone and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
+  test('keep the avatar of a user in 0010 as the key of its file, after the time zone and the muted channels of 0020, and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
     const id = await createUser();
     const key = `${uuidv7()}.webp`;
     const { columns, columnOrder } = (await readOwnStructure()).tables.users;
 
     assert.deepEqual(pick(columns.avatar_key, Object.keys(AVATAR_KEY_COLUMN)), AVATAR_KEY_COLUMN);
-    assert.equal(columnOrder[columnOrder.indexOf('timezone') + 1], 'avatar_key');
+    assert.deepEqual(readColumnsAfter(columnOrder, 'timezone', 4), [...Object.keys(MUTED_COLUMNS), 'avatar_key']);
     assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: null }]);
 
     await testDb.readRows('UPDATE users SET avatar_key = :key WHERE id = :id', { id, key });
@@ -487,9 +584,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       ['PRIMARY', 'id'],
       ['idx_users_avatar_key', 'avatar_key'],
       ['uq_users_email', 'email'],
+      ...TELEGRAM_INDEXES,
     ]);
     assert.deepEqual(await down({ names: [AVATAR_INDEX_MIGRATION.name] }), { files: [`${AVATAR_INDEX_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [['PRIMARY', 'id'], ['uq_users_email', 'email']]);
+    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [['PRIMARY', 'id'], ['uq_users_email', 'email'], ...TELEGRAM_INDEXES]);
     assert.deepEqual(await verify(), {
       database: testDb.name,
       tableCount: REPOSITORY_TABLES.length,
@@ -517,6 +615,167 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await down({ names: [UNDELIVERABLE_MIGRATION.name] }), { files: [`${UNDELIVERABLE_MIGRATION.id}.down.sql`], isDryRun: false });
     assert.deepEqual((await readOwnStructure()).tables.users.columnOrder, columnOrder.filter((column) => column !== 'email_undeliverable_at'));
     assert.deepEqual(await testDb.readRows('SELECT id, email FROM users'), [{ id, email }]);
+  });
+
+  test('keep in 0017 the phone of a user in E.164 and when a code confirmed it, right after the undeliverable mark of the email and none for a new user; no index takes it, so two users may hold one number; its rollback takes both columns off, and nothing else of the table', async () => {
+    const email = 'anna@example.com';
+    const first = await createUser(email);
+    const second = await createUser();
+    const { users } = (await readOwnStructure()).tables;
+
+    function readPhones() {
+      return testDb.readRows('SELECT id, phone, phone_verified_at FROM users ORDER BY id');
+    }
+
+    assert.deepEqual(readCells(users.columns, PHONE_COLUMNS), PHONE_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'email_undeliverable_at', 2), Object.keys(PHONE_COLUMNS));
+    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: null, phone_verified_at: null })));
+
+    await testDb.readRows('UPDATE users SET phone = :phone, phone_verified_at = :moment', { phone: PHONE, moment: LONG_AGO });
+
+    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: PHONE, phone_verified_at: parseStrictUtc(LONG_AGO_UTC) })));
+    assert.deepEqual(await down({ names: [PHONE_MIGRATION.name] }), { files: [`${PHONE_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.users;
+
+    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(PHONE_COLUMNS, column)));
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
+    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users ORDER BY id'), [{ id: first, email }, { id: second, email: null }]);
+  });
+
+  test('keep in 0018 the provider that took a notification and the id it gave it, right after its channel, and when a report said it reached its recipient or never will, right after sent_at; none for a new row, and no index of them: a report finds its row by its id; its rollback takes the four columns off, and nothing else of the table', async () => {
+    const userId = await createUser();
+    const id = await createNotification(userId);
+    const { notifications } = (await readOwnStructure()).tables;
+    const messageId = `SM${'0'.repeat(32)}`;
+
+    function readDelivery() {
+      return testDb.readRows('SELECT provider, provider_message_id, delivered_at, undelivered_at FROM notifications WHERE id = :id', { id });
+    }
+
+    assert.deepEqual(readCells(notifications.columns, DELIVERY_COLUMNS), DELIVERY_COLUMNS);
+    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'channel', 2), ['provider', 'provider_message_id']);
+    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'sent_at', 2), ['delivered_at', 'undelivered_at']);
+    assert.deepEqual(await readDelivery(), [{
+      provider: null, provider_message_id: null, delivered_at: null, undelivered_at: null,
+    }]);
+
+    await testDb.readRows(
+      'UPDATE notifications SET provider = :provider, provider_message_id = :messageId, delivered_at = :moment WHERE id = :id',
+      {
+        id, provider: NOTIFICATION_PROVIDER.TWILIO, messageId, moment: LONG_AGO,
+      },
+    );
+
+    assert.deepEqual(await readDelivery(), [{
+      provider: NOTIFICATION_PROVIDER.TWILIO, provider_message_id: messageId, delivered_at: parseStrictUtc(LONG_AGO_UTC), undelivered_at: null,
+    }]);
+    assert.deepEqual(await down({ names: [DELIVERY_MIGRATION.name] }), { files: [`${DELIVERY_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.notifications;
+
+    assert.deepEqual(rolledBack.columnOrder, notifications.columnOrder.filter((column) => !Object.hasOwn(DELIVERY_COLUMNS, column)));
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(notifications));
+    assert.deepEqual(await testDb.readRows('SELECT id, user_id, status FROM notifications'), [{ id, user_id: userId, status: PENDING }]);
+  });
+
+  test('keep in 0019 the private chat of Telegram a deep link linked, when it was linked and when the user blocked the bot, and the hash and the end of the one deep link that is current, right after the phone and none for a new user; its rollback takes the five columns, their check and their two indexes off, and nothing else of the table', async () => {
+    const email = 'anna@example.com';
+    const [first, second] = await mapSeries([email, null], (address) => createUser(address));
+    const { users } = (await readOwnStructure()).tables;
+
+    function readTelegram() {
+      return testDb.readRows(`SELECT id, ${Object.keys(TELEGRAM_COLUMNS).join(', ')} FROM users ORDER BY id`);
+    }
+
+    assert.deepEqual(readCells(users.columns, TELEGRAM_COLUMNS), TELEGRAM_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'phone_verified_at', 5), Object.keys(TELEGRAM_COLUMNS));
+    TELEGRAM_INDEXES.forEach(([name, columns]) => assert.deepEqual(pick(users.indexes[name], ['columns', 'unique']), { columns, unique: 'YES' }, name));
+    assert.deepEqual(users.checks[CHAT_ID_COLUMN], CHAT_ID_CHECK);
+    assert.deepEqual(await readTelegram(), [first, second].map((id) => ({ id, ...NO_TELEGRAM })));
+
+    await testDb.readRows(
+      'UPDATE users SET telegram_chat_id = :chatId, telegram_linked_at = :moment, telegram_undeliverable_at = :moment, telegram_link_hash = :hash, telegram_link_expires_at = :moment WHERE id = :id',
+      {
+        id: first, chatId: CHAT_ID, hash: LINK_HASH, moment: LONG_AGO,
+      },
+    );
+
+    const moment = parseStrictUtc(LONG_AGO_UTC);
+
+    assert.deepEqual(await readTelegram(), [
+      {
+        id: first,
+        telegram_chat_id: CHAT_ID,
+        telegram_linked_at: moment,
+        telegram_undeliverable_at: moment,
+        telegram_link_hash: LINK_HASH,
+        telegram_link_expires_at: moment,
+      },
+      { id: second, ...NO_TELEGRAM },
+    ]);
+    assert.deepEqual(await down({ names: [TELEGRAM_MIGRATION.name] }), { files: [`${TELEGRAM_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.users;
+
+    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(TELEGRAM_COLUMNS, column)));
+    assert.deepEqual(readIndexes(rolledBack), [['PRIMARY', 'id'], ['idx_users_avatar_key', 'avatar_key'], ['uq_users_email', 'email']]);
+    assert.deepEqual(Object.keys(rolledBack.checks).toSorted(), Object.keys(users.checks).filter((name) => name !== CHAT_ID_COLUMN).toSorted());
+    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users ORDER BY id'), [{ id: first, email }, { id: second, email: null }]);
+  });
+
+  test('link a chat of Telegram to one account alone, by a positive id, and a deep link to one user alone, in 0019: any number of users have neither', async () => {
+    const [linked, other, bare] = await mapSeries([1, 2, 3], () => createUser());
+
+    function setChat(id, chatId) {
+      return testDb.readRows('UPDATE users SET telegram_chat_id = :chatId WHERE id = :id', { id, chatId });
+    }
+
+    function setLink(id, hash) {
+      return testDb.readRows('UPDATE users SET telegram_link_hash = :hash WHERE id = :id', { id, hash });
+    }
+
+    await setChat(linked, CHAT_ID);
+    await setLink(linked, LINK_HASH);
+
+    await assert.rejects(setChat(other, CHAT_ID), UNIQUE_CHAT);
+    await assert.rejects(setLink(other, LINK_HASH), UNIQUE_LINK);
+    await mapSeries([0, -1, -CHAT_ID], (chatId) => assert.rejects(setChat(other, chatId), FAILED_CHECK));
+    await setChat(other, 1);
+    assert.deepEqual(
+      await testDb.readRows('SELECT id, telegram_chat_id, telegram_link_hash FROM users ORDER BY id'),
+      [
+        { id: linked, telegram_chat_id: CHAT_ID, telegram_link_hash: LINK_HASH },
+        { id: other, telegram_chat_id: 1, telegram_link_hash: null },
+        { id: bare, telegram_chat_id: null, telegram_link_hash: null },
+      ],
+    );
+  });
+
+  test('keep in 0020 whether a user muted email, SMS and Telegram, right after the time zone and none muted for a new user, never NULL; its rollback takes the three columns off, and nothing else of the table', async () => {
+    const id = await createUser();
+    const { users } = (await readOwnStructure()).tables;
+    const columns = Object.keys(MUTED_COLUMNS);
+
+    function readMuted() {
+      return testDb.readRows(`SELECT ${columns.join(', ')} FROM users WHERE id = :id`, { id });
+    }
+
+    assert.deepEqual(readCells(users.columns, MUTED_COLUMNS), MUTED_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'timezone', 3), columns);
+    assert.deepEqual(await readMuted(), [{ is_email_muted: false, is_sms_muted: false, is_telegram_muted: false }]);
+
+    await testDb.readRows('UPDATE users SET is_sms_muted = TRUE WHERE id = :id', { id });
+
+    assert.deepEqual(await readMuted(), [{ is_email_muted: false, is_sms_muted: true, is_telegram_muted: false }]);
+    await mapSeries(columns, (column) => assert.rejects(testDb.readRows(`UPDATE users SET ${column} = NULL WHERE id = :id`, { id }), NULL_REFUSED, column));
+    assert.deepEqual(await down({ names: [MUTED_MIGRATION.name] }), { files: [`${MUTED_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.users;
+
+    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(MUTED_COLUMNS, column)));
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
+    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
   });
 
   test('make a session live, not of dev mode and active since its sign-in', async () => {

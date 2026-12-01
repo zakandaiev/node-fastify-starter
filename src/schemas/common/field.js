@@ -5,6 +5,7 @@ import { ISO_DATE_LENGTH, ISO_DATE_TIME_MAX_LENGTH, TIME_ZONE_MAX_LENGTH } from 
 import { UUID_LENGTH, UUID_REGEXP } from '#utils/id.js';
 import { omit, pick } from '#utils/object.js';
 import { readSchemaTypes } from '#utils/schema.js';
+import { PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import {
   isArray,
   isNonEmptyArray,
@@ -35,6 +36,16 @@ export function uuid(description) {
 // Any script, not ASCII only; the address is checked once trimmed, lower-cased and in NFC, the form it is stored in.
 export function email(description) {
   return withDescription({ type: 'string', maxLength: EMAIL_MAX_LENGTH, format: SCHEMA_FORMAT.EMAIL }, description);
+}
+
+// An international number with its "+", as typed with spaces, dots, hyphens and brackets; stored in E.164, which the
+// column of one holds within PHONE_E164_MAX_LENGTH.
+export function phone(description, { maxLength = PHONE_RAW_MAX_LENGTH } = {}) {
+  if (!isPositiveInteger(maxLength)) {
+    throw new TypeError('phone(description, { maxLength }) requires maxLength to be a whole number above zero');
+  }
+
+  return withDescription({ type: 'string', maxLength, format: SCHEMA_FORMAT.PHONE }, description);
 }
 
 export function dateTimeUtc(description) {
