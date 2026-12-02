@@ -15,6 +15,7 @@ export const HEADER = Object.freeze({
   FORWARDED: 'forwarded',
   HOST: 'host',
   IDEMPOTENCY_KEY: 'idempotency-key',
+  LAST_EVENT_ID: 'last-event-id',
   LOCATION: 'location',
   REQUEST_ID: 'x-request-id',
   RETRY_AFTER: 'retry-after',
@@ -24,6 +25,7 @@ export const HEADER = Object.freeze({
   TRUE_CLIENT_IP: 'true-client-ip',
   USER_AGENT: 'user-agent',
   WWW_AUTHENTICATE: 'www-authenticate',
+  X_ACCEL_BUFFERING: 'x-accel-buffering',
   X_CAPTCHA_TOKEN: 'x-captcha-token',
   X_CONTENT_TYPE_OPTIONS: 'x-content-type-options',
   X_FORWARDED_FOR: 'x-forwarded-for',
@@ -34,3 +36,6 @@ export const HEADER = Object.freeze({
 });
 
 export const CONNECTION_CLOSE = 'close';
+
+// nginx passes on at once what an answer with this value writes, instead of buffering it.
+export const ACCEL_BUFFERING_OFF = 'no';

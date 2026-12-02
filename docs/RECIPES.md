@@ -412,6 +412,13 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `isClientErrorStatus()` of `src/core/http/index.js`, `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`,
   `IDEMPOTENCY_KEY`, the `idempotency` of `POST /api/v1/groups`, the idempotency keys in the eviction advice of
   `src/core/health/index.js`, `tests/helper/idempotency.js` and the tests that name them.
+- **The live stream** of the inbox costs one Redis publish per inbox notification until a page opens it. Gone:
+  `src/plugins/220.realtime.js`, `src/core/realtime/`, `src/config/realtime.js`, `src/enums/realtime-event.js`,
+  `src/utils/sse.js`, `createEndGate()` of `src/utils/async.js`, `realtime` of the context, the `stream` preset, the
+  wake in `notify()`, `listenToRevokedSessions()` with the listeners it fills and `tellListeners()`, and
+  `isSessionKnownRevoked()` of `src/core/auth/registry.js`, `notificationFeed` with the four reads under it,
+  `GET /api/v1/notifications/stream`, `LAST_EVENT_ID`, `X_ACCEL_BUFFERING`, `ACCEL_BUFFERING_OFF`, `EVENT_STREAM`,
+  `NO_STORE_NO_TRANSFORM`, `tests/helper/sse.js` and the tests that name them.
 - **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
   its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
   and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone

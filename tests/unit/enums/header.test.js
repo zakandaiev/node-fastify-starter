@@ -1,4 +1,4 @@
-import { CONNECTION_CLOSE, HEADER } from '#enums/header.js';
+import { ACCEL_BUFFERING_OFF, CONNECTION_CLOSE, HEADER } from '#enums/header.js';
 import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -35,6 +35,14 @@ describe('HEADER', () => {
 
   test('names the header of the secret Telegram puts on an update it sends to the webhook of the bot', () => {
     assert.equal(HEADER.X_TELEGRAM_BOT_API_SECRET_TOKEN, 'x-telegram-bot-api-secret-token');
+  });
+
+  test('names the id a browser sends back when it opens a stream again, and the header that turns the buffer of nginx off', () => {
+    assert.deepEqual(pick(HEADER, ['LAST_EVENT_ID', 'X_ACCEL_BUFFERING']), {
+      LAST_EVENT_ID: 'last-event-id',
+      X_ACCEL_BUFFERING: 'x-accel-buffering',
+    });
+    assert.equal(ACCEL_BUFFERING_OFF, 'no');
   });
 });
 

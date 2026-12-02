@@ -5,6 +5,7 @@ import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { getNotificationChannelsSchema, getNotificationsSchema } from '#root/src/routes/v1/notifications/controller.js';
 import useNotificationRoutes from '#root/src/routes/v1/notifications/index.js';
 import { successBody } from '#root/tests/helper/app.js';
+import { createTestConfig } from '#root/tests/helper/config.js';
 import {
   assertHeadsRefused,
   assertRefused,
@@ -31,9 +32,11 @@ import { describe, test } from 'node:test';
 
 const OWN = Object.freeze({ auth: true });
 const PUBLIC = Object.freeze({ auth: false });
+const STREAMED = freezeDeep({ auth: true, rateLimit: createTestConfig().rateLimit.routes.stream });
 
 const NOTIFICATIONS_URL = '/api/v1/notifications';
 const CHANNELS_URL = `${NOTIFICATIONS_URL}/channels`;
+const STREAM_URL = `${NOTIFICATIONS_URL}/stream`;
 const READ_ALL_URL = `${NOTIFICATIONS_URL}/read`;
 const READ_URL = `${NOTIFICATIONS_URL}/${uuidv7()}/read`;
 const DOCUMENTED_READ_URL = `${NOTIFICATIONS_URL}/{id}/read`;
@@ -65,6 +68,9 @@ const REQUESTS = freezeDeep([
 const SLASH_REQUESTS = freezeDeep([['GET / with a slash', { method: 'GET', url: `${NOTIFICATIONS_URL}/` }]]);
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
+
+// The stream has no HEAD twin: one would end the answer while the stream goes on.
+const STREAM_REQUESTS = freezeDeep([['GET /stream', { method: 'GET', url: STREAM_URL }]]);
 
 // What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
 // database.
@@ -124,6 +130,7 @@ describe('routes of notifications: who may call them', () => {
     assert.deepEqual(routes.filter(({ method }) => method !== 'HEAD').map(({ method, url, security }) => [method, url, security]), [
       ['GET', MOVED_PREFIX, OWN],
       ['GET', `${MOVED_PREFIX}/channels`, OWN],
+      ['GET', `${MOVED_PREFIX}/stream`, STREAMED],
       ['PUT', `${MOVED_PREFIX}/read`, OWN],
       ['PUT', `${MOVED_PREFIX}/:id/read`, OWN],
     ]);
@@ -139,21 +146,29 @@ describe('routes of notifications: who may call them', () => {
 
   test('a guest gets 401 that names the Bearer scheme from every one, before a wrong query or a wrong id is looked at', async (t) => {
     const fastify = await buildDownApp(t);
-    const requests = [...REQUESTS, ...SLASH_REQUESTS, ...WRONG_REQUESTS];
+    const requests = [...REQUESTS, ...SLASH_REQUESTS, ...STREAM_REQUESTS, ...WRONG_REQUESTS];
     const responses = await Promise.all(requests.map(([, request]) => fastify.inject(request)));
     const heads = await Promise.all(HEAD_REQUESTS.map(([, request]) => fastify.inject(request)));
 
     assertRefused(responses, UNAUTHENTICATED, requests.map(([name]) => name));
     assertHeadsRefused(heads, UNAUTHENTICATED, HEAD_REQUESTS.map(([name]) => name));
   });
+
+  test('the stream has no HEAD twin: a HEAD of it finds no route', async (t) => {
+    const fastify = await buildDownApp(t);
+    const [response] = await injectAs(fastify, issueFor(fastify), [['HEAD /stream', { method: 'HEAD', url: STREAM_URL }]]);
+
+    assert.equal(response.statusCode, 404);
+  });
 });
 
 describe('routes of notifications with a service down', () => {
-  test('with Redis and the database down, every route answers a valid token 503 with Retry-After', async (t) => {
+  test('with Redis and the database down, every route answers a valid token 503 with Retry-After, the stream too', async (t) => {
     const fastify = await buildDownApp(t);
-    const responses = await injectAs(fastify, issueFor(fastify), REQUESTS);
+    const requests = [...REQUESTS, ...STREAM_REQUESTS];
+    const responses = await injectAs(fastify, issueFor(fastify), requests);
 
-    assertRefused(responses, UNAVAILABLE, REQUESTS.map(([name]) => name));
+    assertRefused(responses, UNAVAILABLE, requests.map(([name]) => name));
   });
 
   test('with Redis alive and the database down, a token of no scope passes the guard of every route, the list with a read flag and a page too: each reaches the database and answers the 500 of its outage', async (t) => {
@@ -161,6 +176,7 @@ describe('routes of notifications with a service down', () => {
     const fastify = await buildOpenApp(t, { logger: { level: 'error', stream: sink.stream } });
     const requests = [
       ...REQUESTS,
+      ...STREAM_REQUESTS,
       ['GET / of the unread ones, a page deep', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=false&sort=newest&limit=5&offset=5` }],
       ['GET / of the read ones', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=true` }],
     ];
@@ -194,6 +210,7 @@ describe('routes of notifications: what they say', () => {
     assert.deepEqual(operations.map(([name, operation]) => [name, operation.security]), [
       [`GET ${NOTIFICATIONS_URL}`, bothWays([])],
       [`GET ${CHANNELS_URL}`, bothWays([])],
+      [`GET ${STREAM_URL}`, bothWays([])],
       [`PUT ${READ_ALL_URL}`, bothWays([])],
       [`PUT ${DOCUMENTED_READ_URL}`, bothWays([])],
     ]);
@@ -218,6 +235,7 @@ describe('routes of notifications: what they say', () => {
         ['query', 'offset', false],
       ]],
       [`GET ${CHANNELS_URL}`, []],
+      [`GET ${STREAM_URL}`, [['header', 'last-event-id', false]]],
       [`PUT ${READ_ALL_URL}`, []],
       [`PUT ${DOCUMENTED_READ_URL}`, [['path', 'id', true]]],
     ]);
@@ -226,10 +244,12 @@ describe('routes of notifications: what they say', () => {
     assert.deepEqual(operations.map(([name, { responses }]) => [name, Object.keys(responses).filter((code) => code.startsWith('2'))]), [
       [`GET ${NOTIFICATIONS_URL}`, ['200']],
       [`GET ${CHANNELS_URL}`, ['200']],
+      [`GET ${STREAM_URL}`, ['200']],
       [`PUT ${READ_ALL_URL}`, ['204']],
       [`PUT ${DOCUMENTED_READ_URL}`, ['204']],
     ]);
     assert.deepEqual(readJsonSchema(list.responses['200']).properties.data, rows);
+    assert.deepEqual(Object.keys(operations.find(([name]) => name === `GET ${STREAM_URL}`)[1].responses['200'].content), [MEDIA_TYPE.EVENT_STREAM]);
     assert.deepEqual(Object.keys(notificationSchema.properties), FIELDS);
     assert.deepEqual(Object.keys(channelItems.properties), CHANNEL_FIELDS);
     assert.deepEqual(channelItems.properties.channel.enum, Object.values(NOTIFICATION_CHANNEL));

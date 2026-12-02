@@ -8,6 +8,8 @@ import { renderNotification } from '#core/notification/render.js';
 import { findNotificationTemplate } from '#core/notification/templates/index.js';
 import { insertOutboxRow, OUTBOX_DEDUP_KEY_MAX_LENGTH, wakeWorkers } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
+import { wakeStreams } from '#core/realtime/bus.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { mapSeries } from '#utils/async.js';
 import { isUuid } from '#utils/id.js';
 import { omit } from '#utils/object.js';
@@ -195,7 +197,8 @@ function toTarget(to, channel) {
   };
 }
 
-// The wake waits for the commit: a worker woken before it finds no row, and the row then waits for the next poll.
+// The wakes wait for the commit: a worker or a stream woken before it finds no row, and the row then waits for the next
+// poll or catch-up.
 export async function notify({
   to,
   type,
@@ -235,6 +238,10 @@ export async function notify({
 
   if (written.some((row) => !row.channel.isImmediate)) {
     await afterCommit(() => wakeWorkers(OUTBOX_QUEUE.NOTIFICATIONS));
+  }
+
+  if (written.some((row) => row.channel.name === NOTIFICATION_CHANNEL.WEB)) {
+    await afterCommit(() => wakeStreams(to.userId));
   }
 
   return written.map((row) => ({ id: row.id, channel: row.channel.name }));

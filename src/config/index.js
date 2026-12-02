@@ -11,6 +11,7 @@ import { createLoggerConfig } from '#config/logger.js';
 import { createNotificationConfig } from '#config/notification.js';
 import { createOauthConfig } from '#config/oauth.js';
 import { createRateLimitConfig } from '#config/rate-limit.js';
+import { createRealtimeConfig } from '#config/realtime.js';
 import { createRedisConfig } from '#config/redis.js';
 import { createScheduleConfig } from '#config/schedule.js';
 import { createUploadConfig } from '#config/upload.js';
@@ -37,6 +38,7 @@ export function createConfig(env) {
     upload: createUploadConfig(),
     notification: createNotificationConfig(env),
     verification: createVerificationConfig(),
+    realtime: createRealtimeConfig(),
     worker: createWorkerConfig(env),
     schedule: createScheduleConfig(),
     alert: createAlertConfig(env),

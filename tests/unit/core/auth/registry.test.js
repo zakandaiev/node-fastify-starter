@@ -1,5 +1,7 @@
 import {
   isSessionAlive,
+  isSessionKnownRevoked,
+  listenToRevokedSessions,
   markSessionAlive,
   markSessionsRevoked,
   watchRevokedSessions,
@@ -268,6 +270,7 @@ function openWithoutRedis(answer) {
   return {
     sink,
     stub,
+    log: context.log,
     ...bindRegistry(context),
   };
 }
@@ -966,5 +969,117 @@ describe('watchRevokedSessions', () => {
     await waitFor(() => listSent(fake).length === 2, 'the end of the subscription');
 
     assert.deepEqual(listSent(fake), [['subscribe', CHANNEL], ['unsubscribe', CHANNEL]]);
+  });
+});
+
+function openListening(answer, { onRevoked = () => true } = {}) {
+  const opened = openWithoutRedis(answer);
+  const heard = [];
+  const stop = listenToRevokedSessions({ db: opened.stub.db, log: opened.log }, (sid) => {
+    heard.push(sid);
+
+    return onRevoked(sid);
+  });
+
+  return { ...opened, heard, stop };
+}
+
+describe('listenToRevokedSessions', () => {
+  test('hears every session its own process revokes, before Redis is asked', async () => {
+    const sids = createSids(2);
+    const { markRevoked, heard } = openListening(answerLive);
+
+    await markRevoked(sids);
+
+    assert.deepEqual(heard, sids);
+  });
+
+  test('hears a session the database finds no longer live, and one that Redis marks "0"', async (t) => {
+    const [gone, marked, live] = createSids(3);
+    const listened = openListening((sid) => (sid === gone ? answerNothing() : answerLive()));
+
+    assert.deepEqual(await mapSeries([gone, live], listened.check), [false, true]);
+    assert.deepEqual(listened.heard, [gone]);
+
+    const { check, context } = await openOnFake(t, { respond: answerMarks({ [marked]: REVOKED, [live]: ALIVE }) });
+    const heard = [];
+
+    listenToRevokedSessions(context, (sid) => heard.push(sid));
+
+    assert.deepEqual(await mapSeries([marked, live], check), [false, true]);
+    assert.deepEqual(heard, [marked]);
+  });
+
+  test('hears the sessions of a message of another process', async (t) => {
+    const [first, second] = createSids(2);
+    const { context, sink } = await openOnFake(t, {
+      respond: deliverMessages([JSON.stringify([first, second]), LAST_MESSAGE], { get: ALIVE }),
+    });
+    const heard = [];
+
+    listenToRevokedSessions(context, (sid) => heard.push(sid));
+    watchRevokedSessions(context);
+    await waitForWarnings(sink, 1);
+
+    assert.deepEqual(heard, [first, second]);
+  });
+
+  test('logs a listener that throws, and the session is still refused and the others still hear of it', async () => {
+    const [sid] = createSids(1);
+    const failure = new Error('listener failed');
+    const failing = openListening(answerLive, { onRevoked: () => { throw failure; } });
+    const heard = [];
+
+    listenToRevokedSessions({ db: failing.stub.db, log: failing.log }, (revoked) => heard.push(revoked));
+
+    assert.equal(await failing.markRevoked([sid]), false);
+    assert.equal(await failing.check(sid), false);
+    assert.deepEqual(heard, [sid]);
+    assert.deepEqual(findLogLines(failing.sink, 'A listener of revoked sessions failed').map((line) => line.err.message), ['listener failed']);
+  });
+
+  test('gives back the function that stops it', async () => {
+    const [first, second] = createSids(2);
+    const { markRevoked, heard, stop } = openListening(answerLive);
+
+    await markRevoked([first]);
+
+    assert.equal(stop(), true);
+
+    await markRevoked([second]);
+
+    assert.deepEqual(heard, [first]);
+  });
+
+  test('requires the redis or the db of a context, a function and a logger', () => {
+    const { stub, log } = openWithoutRedis(answerNever);
+
+    assert.throws(() => listenToRevokedSessions({ log }, () => true), { name: 'TypeError', message: /requires the redis or the db/ });
+    assert.throws(() => listenToRevokedSessions({ db: stub.db, log }, null), { name: 'TypeError', message: /requires a function and a logger/ });
+    assert.throws(() => listenToRevokedSessions({ db: stub.db }, () => true), { name: 'TypeError', message: /requires a function and a logger/ });
+  });
+});
+
+describe('isSessionKnownRevoked', () => {
+  test('tells a session this process has revoked, for as long as an access token lives, and asks nobody', async (t) => {
+    const clock = mockClock(t);
+    const [revoked, other] = createSids(2);
+    const { markRevoked, stub } = openWithoutRedis(answerNever);
+    const owner = { db: stub.db };
+
+    assert.equal(isSessionKnownRevoked(owner, revoked), false);
+
+    await markRevoked([revoked]);
+
+    assert.deepEqual([isSessionKnownRevoked(owner, revoked), isSessionKnownRevoked(owner, other)], [true, false]);
+
+    clock.now += ACCESS_TTL_MS;
+
+    assert.equal(isSessionKnownRevoked(owner, revoked), false);
+    assert.deepEqual(stub.questions, []);
+  });
+
+  test('requires the redis or the db of a context', () => {
+    assert.throws(() => isSessionKnownRevoked({}, uuidv7()), { name: 'TypeError', message: /requires the redis or the db/ });
   });
 });

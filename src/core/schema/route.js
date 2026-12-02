@@ -214,9 +214,14 @@ function readEnvelopeData(envelope) {
     : envelope.properties?.data;
 }
 
+// A media type whose answer the serializer writes as JSON, and the contract reads "data" from.
+export function isJsonMediaType(mediaType) {
+  return mediaType === MEDIA_TYPE.ANY || mediaType.toLowerCase().includes(JSON_MEDIA_FRAGMENT);
+}
+
 function findJsonMedia(content) {
   return Object.entries(content)
-    .filter(([mediaType]) => mediaType === MEDIA_TYPE.ANY || mediaType.toLowerCase().includes(JSON_MEDIA_FRAGMENT))
+    .filter(([mediaType]) => isJsonMediaType(mediaType))
     .map(([, media]) => media);
 }
 

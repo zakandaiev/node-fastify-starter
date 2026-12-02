@@ -3,9 +3,9 @@
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
 with no build step. People sign in through OIDC providers such as Google and Telegram, without passwords. Included:
 cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and inbox notifications with a user's
-switches, emails and phones confirmed by a one-time code, SMS providers with failover and delivery reports, reCAPTCHA
-v3 and `Idempotency-Key` on chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks,
-migrations, Swagger, Docker, CI.
+switches, emails and phones confirmed by a one-time code, SMS providers with failover and delivery reports, the inbox
+pushed live over SSE on a Redis bus, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled
+jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
@@ -153,7 +153,7 @@ src/
   enums/                # closed lists: error codes, scopes, cookies, jobs
   utils/                # pure functions
   schemas/              # JSON Schema as .js; entity/: one file per entity
-  core/                 # db, redis, cache, auth, authz, upload, outbox, scheduler, alert…
+  core/                 # db, redis, cache, auth, authz, upload, outbox, scheduler, realtime, alert…
   modules/              # domain rules: <name>.service.js, <name>.repository.js
   plugins/              # global behaviour, in the order of their number
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)

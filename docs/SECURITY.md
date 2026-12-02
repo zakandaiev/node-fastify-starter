@@ -22,19 +22,21 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   production. Keep every `GET` but a sign-in free of writes.
 - **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
   as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
-- **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request; Redis and
-  the database both down give `503`. Block and delete through the API: SQL by hand leaves sessions alive up to 10
-  minutes.
+- **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request and closes
+  the session's streams at once; Redis and the database both down give `503`. Block and delete through the API: SQL by
+  hand leaves sessions alive up to 10 minutes.
 - **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
   link to its session, the landing page to this site. An email joins an account only when a provider confirmed it, and
   `APP_ADMIN_EMAILS` grants admin then alone. A user confirms their own email by a code mailed there; an address of the
   admin list also needs a provider that confirms it.
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
-  Reads trust the token up to 10 minutes: block a user to cut access at once.
+  Reads trust the token up to 10 minutes: block a user to cut access at once. A
+  [stream](GUIDE.md#live-updates) trusts the session, checked before every read, not the token.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
-  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20;
-  past 30 over, a ban with an alert. One-time codes count their attempts and caps in the database.
+  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20,
+  an open of a stream 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps in the
+  database. A process holds 10 streams a user and 5,000 in all.
 - **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
   request only with an unused reCAPTCHA v3 token of its action, solved on a host of the allowed origins; it is checked
   after the limiter, auth and scopes, before the body. `POST /api/v1/users/me/phone/code` has one.
@@ -207,7 +209,9 @@ The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx ex
 - [ ] **Pass 12 MB bodies** to routes with files; buffer requests and cut slow clients: the app gives a request 2
   minutes.
 - [ ] **Limit requests and connections by address:** unknown paths, `OPTIONS`, foreign writes, `/upload/` and
-  `/api/v1/webhooks/` are limited nowhere else.
+  `/api/v1/webhooks/` are limited nowhere else; a stream holds its connection for hours.
+- [ ] **Pass a stream unbuffered and wait for it longer than its 25 s heartbeat** (nginx honours the app's
+  `X-Accel-Buffering: no`; `proxy_read_timeout` 60 s).
 - [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` ends the session as a theft (nginx: no
   `proxy_next_upstream non_idempotent`).
 - [ ] **Leave the app's security and CORS headers alone:** a second `Access-Control-Allow-Origin` fails in the browser.

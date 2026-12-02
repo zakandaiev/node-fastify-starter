@@ -124,8 +124,8 @@ without waiting (a script waits with `whenReady()`).
 Core functions (`createQuery()`, `withTransaction()`, `notify()`, `alert()`) take their dependencies from an
 `AsyncLocalStorage` context (`#core/context`), not from singletons.
 
-- `createContext({ config, log, db, redis, cacheRedis, jwt, storage, requestId, transaction })` is frozen; a plugin
-  that adds a service sets `fastify.context = createContext({ ...fastify.context, db })`.
+- `createContext({ config, log, db, redis, cacheRedis, jwt, storage, realtime, requestId, transaction })` is frozen; a
+  plugin that adds a service sets `fastify.context = createContext({ ...fastify.context, db })`.
 - Each request runs in one; socket-event callbacks (body-parser streams, `onRequestAbort`, `onTimeout`) do not, so
   they log through `request.log`.
 - Outside a request (worker, script, repository test), wrap the work in `runInContext(context, fn)`.
@@ -143,8 +143,8 @@ skipped. `000.error-handler.js` comes first, since a route keeps the error handl
   is a bug.
 - **Fatal errors**: `handleFatalErrors()` turns an uncaught exception or unhandled rejection into a `fatal` log, the
   alert `Process failed` and a graceful exit with code 1, forced after 15 s.
-- **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; running handlers get
-  5 s; then the database and Redis close.
+- **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; open streams end at once
+  ([§15](#live-updates)); running handlers get 5 s; then the database and Redis close.
 - The worker loads no plugins: it builds its context from the same factories.
 
 ### Routes
@@ -158,7 +158,8 @@ routes of the core.
 - **Every `/api` and `/health` route declares `security` ([§11]) and a response schema whose 2xx (but 204) types
   `data`, or the start fails.** Typed means `fast-json-stringify` can filter it at every depth: objects list
   `properties`, arrays type `items`, scalars name a `type`; `{}`, `additionalProperties: true`, an untyped `enum`,
-  `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt.
+  `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt: they declare
+  `.response(200, { mediaType })`.
 - Versions are not inherited: `routes/v2/` holds only the endpoints that change.
 
 ## 6. The database
@@ -319,7 +320,8 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
 ```
 
 - **`.response()`: one list of keys gives the schema of `data` and its example**, and that schema filters what
-  leaves: `fast-json-stringify` drops what it does not name. `codes` names the codes of an error status.
+  leaves: `fast-json-stringify` drops what it does not name. `codes` names the codes of an error status;
+  `{ mediaType }` describes a text of its own type, a page or a stream, with no envelope.
 - `.query()` unfolds filters (`<key>From`, `<key>To`, comma lists; up to 20 ids from the database) and `sort` into an
   `enum` of codes.
 - `.params(['id'])` validates the path: an id that is no UUID is `404`; without it the handler gets any string.
@@ -408,8 +410,8 @@ never the truth ([FRONTEND](FRONTEND.md#the-session)). `GET /api/v1/auth/me` giv
 
 A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth: revoked is
 `401 SESSION_REVOKED`, no answer from Redis or the database is `503`, never 401. A revocation writes `revoked_at`,
-marks Redis and tells every instance. A change of groups reaches a person at their next refresh (within 10 minutes),
-or at once by revoking their sessions.
+marks Redis and tells every instance, which closes the session's streams at once. A change of groups reaches a person
+at their next refresh (within 10 minutes), or at once by revoking their sessions.
 
 ### 9.4 Refresh: theft and races
 
@@ -426,7 +428,7 @@ or at once by revoking their sessions.
 
 `GET /api/v1/sessions` lists them; `DELETE /api/v1/sessions/:id` ends one, `DELETE /api/v1/sessions` with
 `?except=current` or `?scope=all` several, `POST /api/v1/auth/logout` this one. A user keeps at most 5 live sessions;
-a new one ends the one idle longest.
+a new one ends the one idle longest. An open stream is no activity: it ends with its session.
 
 - **Lock order**: `users` rows first (actor and target in key order: `lockUsers()`, `lockActorAndUser()`), then
   `groups`, then the flow's own rows.
@@ -532,7 +534,8 @@ shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-l
 minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
 minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
-cached public `GET`) and `report` (20, or 100 with the key: `POST /api/v1/log/error`).
+cached public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a
+stream, [§15](#live-updates)).
 
 - The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP.
 - One counter per request: `security.rateLimit` replaces the tier.
@@ -606,7 +609,8 @@ await notify({
   email; `sms` rows only when an SMS provider is set and the user has a confirmed phone the app texts ([below](#sms-providers-and-failover));
   `telegram` rows only when the bot is set and the user has a linked chat that has not blocked it ([below](#telegram)).
   A rollback leaves nothing; `dedupKey` makes a repeat a no-op.
-- After the commit `outbox:wake` wakes the worker; it also polls every 15 s.
+- After the commit `outbox:wake` wakes the worker, which also polls every 15 s, and `realtime:wake` the user's
+  streams ([below](#live-updates)).
 - **Templates** (`src/core/notification/templates/`, one file per type): an `example` payload and a function per
   channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email, SMS, Telegram) or read
   (web), so a field an older payload lacks needs a neutral text. An SMS is `{ text }` of at most 70 characters, one
@@ -708,6 +712,28 @@ signs nobody in.
 - `verification_codes` is written by its primary key only (the cleanup locks by another index); `verification_code.cleanup`
   deletes codes older than a day.
 
+### Live updates
+
+`GET /api/v1/notifications/stream` is a stream of server-sent events of the inbox
+([FRONTEND](FRONTEND.md#live-updates)): each new notification is an event whose `id` is the notification's id and
+whose data is the item of the list.
+
+- **The bus is a doorbell**: after the commit of a `web` row, `notify()` publishes the user's id on `realtime:wake`, in
+  the API and the worker. Each stream then reads its own feed from the database (`src/core/realtime`), so nothing
+  personal rides on Redis, and a lost wake delays a row but never loses it.
+- **A cursor with an overlap**: a stream reads rows from the `created_at` of the last one it sent, minus
+  `db.transactionTimeout` + `worker.clockSkew` (35 s), and skips the ids it sent: ids and moments are not the order of
+  commits. A reconnect may repeat a notification; the page drops it by id.
+- **The open reads before the head**, so a database failure is an error envelope, not a `200` that ends. A browser's
+  `Last-Event-ID` replays what came after it; without one, the stream starts now and its first block carries the
+  newest id. An id that is not the user's, too old, or a gap above 100 rows or 256 KiB is `reset`: read the list again.
+- **The session bounds a stream**, not the access token: it is checked before every read, and a revocation closes the
+  stream with `close` (`SESSION_REVOKED`) at once.
+- **Every 30 s a catch-up** reads the rows the streams of the process lack, for wakes that came late or never (Redis
+  down, a publisher that died after its commit); a publish Redis refuses still wakes the streams of its own process.
+- Per process: 10 streams a user (`429`), 5,000 in all (`503`), the reads on 2 connections of the pool, a comment
+  every 25 s, a client that does not read cut past 256 KiB. A close ends each stream with its own `retry` of 3–13 s.
+
 ## 16. Alerts
 
 `alert()` tells the administrators of a failure; any process calls it, in a context.
@@ -808,7 +834,7 @@ A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on
 - **Headers**: in prod a CSP that allows nothing (`default-src 'none'`; none in dev mode, for Swagger UI),
   `X-Frame-Options: DENY`, and helmet's defaults.
 - **CORS** echoes only `config.cors.allowedOrigins`, with credentials.
-- **Compression** applies to answers only; request bodies are never decompressed.
+- **Compression** applies to answers only, never to `text/event-stream`; request bodies are never decompressed.
 - Secrets compare with `timingSafeEqual()`.
 - **Audit**: `writeAudit()` writes an `audit_logs` row inside `withTransaction()` only, so it commits with the action.
   `action` is a constant of `src/enums/audit-action.js`; `meta` is masked. Only real changes are audited, never
@@ -875,7 +901,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | No. | Module | Notes |
 |---|---|---|
 | 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
-| 20 | Realtime: SSE, WebSocket | a bus on Redis pub/sub; the session cookie authorizes, each message rechecks the session; the Origin check on the upgrade |
+| 20 | Realtime: SSE, WebSocket | SSE built: [§15](#live-updates); WebSocket: the same bus and hub, the Origin check on the upgrade |
 | 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
 | 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
@@ -968,6 +994,8 @@ The app speaks plain HTTP behind a reverse proxy; [SECURITY](SECURITY.md#the-edg
   rotation, and the next refresh ends the session) and bodies up to 12 MB.
 - It limits by address what the app does not count (unknown paths, preflights), never retries a request, and leaves
   the app's security and CORS headers alone.
+- **It passes a stream on unbuffered** (the app sends `X-Accel-Buffering: no`) and waits for it longer than the 25 s
+  heartbeat; HTTP/2 to the browser lets one page hold a stream beside its requests.
 
 ```nginx
 location ~ ^/(api|upload)/ {
@@ -976,6 +1004,7 @@ location ~ ^/(api|upload)/ {
   proxy_set_header X-Forwarded-For $remote_addr; # behind another proxy: $proxy_add_x_forwarded_for
   proxy_buffer_size 16k;                         # the refresh headers pass 4 KB
   proxy_buffers 8 16k;                           # must grow with proxy_buffer_size
+  proxy_read_timeout 60s;                        # above the 25 s heartbeat of a stream
   client_max_body_size 12m;                      # nginx defaults to 1 MB
 }
 ```
@@ -986,7 +1015,7 @@ Signal handlers are set only after a successful start; a normal stop never calls
 
 | Process | On `SIGTERM` or `SIGINT` | Grace |
 |---|---|---|
-| API | new requests get `503`; handlers 5 s, the pool 5 s, alerts in flight 10 s; then Redis | 30 s |
+| API | new requests get `503`; streams end with a `retry` of 3–13 s; handlers 5 s, the pool 5 s, alerts in flight 10 s; then Redis | 30 s |
 | worker | scheduler and outbox stop within 40 s (runs end at their next batch, unstarted rows go back); then the rest | 1 minute |
 | `migrate`, `seed` | `KILL QUERY` on the running statement; exit once the server has undone it (a file with DDL stays dirty) | 1 minute |
 
@@ -1065,6 +1094,11 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   keys of a process that dies stay held until their lease ends.
 - The captcha goes through Google's legacy `siteverify` with the legacy secret of a v3 key; a token longer than a
   header line nginx takes by default (8 KB) is refused at the proxy.
+- A stream gets a notification Redis did not announce at the next catch-up, within about 30 s; a revocation Redis did
+  not take lets the streams of other processes deliver until the session's mark ends (up to 10 minutes), as it does
+  for requests, and leaves them open, sending nothing new, until their next read.
+- The stream caps count per process, not per cluster; a bulk `notify()` publishes once per call; a dead TCP client of
+  a stream lives until a heartbeat fills its buffer or the socket fails.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes

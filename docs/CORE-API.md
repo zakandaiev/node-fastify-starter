@@ -92,6 +92,7 @@
 
 ## #core/auth/authenticate.js
 
+- `AUTH_CHALLENGE`
 - `async authenticate(request, reply)`
 - `async authenticateRequest(request)`
 
@@ -152,6 +153,8 @@
 ## #core/auth/registry.js
 
 - `async isSessionAlive(sid)`
+- `isSessionKnownRevoked(services, sid)`
+- `listenToRevokedSessions(services, listener)`
 - `async markSessionAlive(sid, ttlSeconds)`
 - `async markSessionsRevoked(sids)`
 - `watchRevokedSessions({ redis, config, log })`
@@ -231,7 +234,7 @@
 
 ## #core/context/index.js
 
-- `createContext({ config, log, db = null, redis = null, cacheRedis = null, jwt = null, storage = null, requestId = null, transaction = null } = {})`
+- `createContext({ config, log, db = null, redis = null, cacheRedis = null, jwt = null, storage = null, realtime = null, requestId = null, transaction = null } = {})`
 - `findContext()`
 - `getContext()`
 - `runInContext(context, fn)`
@@ -718,6 +721,25 @@
 
 - `createLimitStore(options)`
 
+## #core/realtime/bus.js
+
+- `REALTIME_WAKE_CHANNEL`
+- `readWakeMessage(message)`
+- `async wakeStreams(userId)`
+
+## #core/realtime/event-stream.js
+
+- `async openEventStream(request, reply, { feed, serialize } = {})`
+
+## #core/realtime/hub.js
+
+- `createRealtimeHub({ config, log } = {})`
+
+## #core/realtime/settings.js
+
+- `assertRealtimeConfig(config)`
+- `readReplayOverlapMs(config)`
+
 ## #core/redis/index.js
 
 - `REDIS_FAILURE`
@@ -796,6 +818,7 @@
 - `SCOPES_DECORATOR`
 - `assertRouteContract(routeOptions)`
 - `createRouteHook({ apiPrefix, healthPrefix } = {}, { upload } = {})`
+- `isJsonMediaType(mediaType)`
 
 ## #core/schema/unique.js
 
@@ -893,6 +916,7 @@
 ## #utils/async.js
 
 - `assertSignal(signal, signature)`
+- `createEndGate(endValue)`
 - `createTimeoutError(message)`
 - `isTimeoutError(error)`
 - `async mapSeries(items, fn)`
@@ -1031,6 +1055,7 @@
 ## #utils/random.js
 
 - `ALPHABET`
+- `isSpreadRatio(ratio)`
 - `pick(items)`
 - `randomInt(min, max)`
 - `randomString(length = STRING_LENGTH, alphabet = ALPHABET.ALPHANUMERIC)`
@@ -1063,6 +1088,11 @@
 - `serializeValue(value)`
 - `toJsonTree(value)`
 - `writeValueText(value, format)`
+
+## #utils/sse.js
+
+- `SERVER_EVENT_COMMENT`
+- `formatServerEvent({ id, event, data, retry } = {})`
 
 ## #utils/string.js
 

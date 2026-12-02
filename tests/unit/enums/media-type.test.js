@@ -12,6 +12,7 @@ describe('MEDIA_TYPE', () => {
       FORM_URLENCODED: 'application/x-www-form-urlencoded',
       HTML: 'text/html',
       HTML_UTF8: 'text/html; charset=utf-8',
+      EVENT_STREAM: 'text/event-stream',
     });
     assert.ok(Object.isFrozen(MEDIA_TYPE));
   });

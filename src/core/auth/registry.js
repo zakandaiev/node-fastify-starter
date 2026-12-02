@@ -8,7 +8,7 @@ import { singleFlight } from '#utils/async.js';
 import { convertStringToMs, differenceInSeconds, nowUtc } from '#utils/date.js';
 import { isUuid } from '#utils/id.js';
 import { readLru, writeLru } from '#utils/lru.js';
-import { isArray } from '#utils/type.js';
+import { isArray, isFunction } from '#utils/type.js';
 
 const SESSION_NAMESPACE = 'session:';
 const REVOKE_CHANNEL = 'auth:revoke';
@@ -24,6 +24,7 @@ const ALIVE_FAILED_MESSAGE = 'The mark of a live session could not be written: t
 const REVOKED_FAILED_MESSAGE = 'Redis did not take a mark of a revoked session, or the message about it';
 const UNTOLD_MESSAGE = 'Sessions are revoked, and Redis did not take all it was told: another process may take an old mark for live until the access token ends';
 const UNREADABLE_MESSAGE = 'A message of revoked sessions cannot be read';
+const LISTENER_FAILED_MESSAGE = 'A listener of revoked sessions failed';
 
 const LIVE_SQL = `
   SELECT expires_at
@@ -37,15 +38,26 @@ const states = new WeakMap();
 
 function getState(owner) {
   if (!states.has(owner)) {
-    states.set(owner, { alive: new Map(), revoked: new Map(), flights: singleFlight() });
+    states.set(owner, {
+      alive: new Map(),
+      revoked: new Map(),
+      flights: singleFlight(),
+      listeners: new Set(),
+    });
   }
 
   return states.get(owner);
 }
 
 // Without Redis (a script, a test) the process has its own memory and the database.
-function findState({ redis, db }) {
-  return getState(redis ?? db);
+function findState(services, signature) {
+  const owner = services?.redis ?? services?.db ?? null;
+
+  if (owner === null) {
+    throw new TypeError(`${signature} requires the redis or the db of a context: the registry keeps what it knows for them`);
+  }
+
+  return getState(owner);
 }
 
 function toKey(sid) {
@@ -60,14 +72,28 @@ function isKnownAlive(state, sid) {
   return readLru(state.alive, sid, performance.now()) !== undefined;
 }
 
+// One that throws must not keep the session from being remembered, nor the listeners after it from hearing of it.
+function tellListeners(state, sid) {
+  state.listeners.forEach((entry) => {
+    try {
+      entry.listener(sid);
+    } catch (err) {
+      entry.log.error({ err }, LISTENER_FAILED_MESSAGE);
+    }
+  });
+
+  return true;
+}
+
 // For as long as an access token of it may still be out: after that nobody asks.
 function rememberRevoked(state, sid, authConfig) {
   state.alive.delete(sid);
-
-  return writeLru(state.revoked, sid, true, {
+  writeLru(state.revoked, sid, true, {
     until: performance.now() + convertStringToMs(authConfig.accessTtl),
     maxEntries: authConfig.registryMemoryMaxEntries,
   });
+
+  return tellListeners(state, sid);
 }
 
 // Counted from the moment the check began, not from its answer: what it was told is that old.
@@ -107,7 +133,7 @@ export async function markSessionsRevoked(sids) {
   }
 
   const context = getContext();
-  const state = findState(context);
+  const state = findState(context, 'markSessionsRevoked(sids)');
   const { auth } = context.config;
 
   sids.forEach((sid) => rememberRevoked(state, sid, auth));
@@ -185,7 +211,7 @@ export async function isSessionAlive(sid) {
     throw new Error('isSessionAlive(sid) judges by what is committed: it runs outside withTransaction()');
   }
 
-  const state = findState(getContext());
+  const state = findState(getContext(), 'isSessionAlive(sid)');
 
   if (isKnownRevoked(state, sid)) {
     return false;
@@ -210,6 +236,30 @@ function readSids(message) {
   } catch {
     return [];
   }
+}
+
+// The listener hears every session this process learns is revoked: by a revocation of its own, a message of another
+// process, a mark "0" or a row that is no longer live. It runs where that happens, inside a request or outside any
+// context, and must not throw.
+export function listenToRevokedSessions(services, listener) {
+  const signature = 'listenToRevokedSessions({ redis, db, log }, listener)';
+  const state = findState(services, signature);
+  const log = services?.log;
+
+  if (!isFunction(listener) || !isFunction(log?.error)) {
+    throw new TypeError(`${signature} requires a function and a logger`);
+  }
+
+  const entry = { listener, log };
+
+  state.listeners.add(entry);
+
+  return () => state.listeners.delete(entry);
+}
+
+// What the memory of this process knows, without a question to anybody: a session revoked after its check of a request.
+export function isSessionKnownRevoked(services, sid) {
+  return isKnownRevoked(findState(services, 'isSessionKnownRevoked({ redis, db }, sid)'), sid);
 }
 
 // Every process listens to the revocations of the others. The handler runs outside any context: what it needs is here.

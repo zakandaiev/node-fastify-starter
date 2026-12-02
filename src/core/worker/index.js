@@ -7,19 +7,12 @@ import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { createTaskDrain } from '#core/task/drain.js';
 import { mapSeries } from '#utils/async.js';
 import { assertDurations, convertStringToMs, isPositiveDuration } from '#utils/date.js';
-import {
-  isNonEmptyArray,
-  isNumberInRange,
-  isObject,
-  isPositiveInteger,
-} from '#utils/type.js';
+import { isSpreadRatio } from '#utils/random.js';
+import { isNonEmptyArray, isObject, isPositiveInteger } from '#utils/type.js';
 
 const WORKER_DURATION_KEYS = Object.freeze(['pollInterval', 'lease', 'clockSkew', 'stuckAfter', 'cacheRetryInterval', 'stopTimeout']);
 const NOTIFICATION_DURATION_KEYS = Object.freeze(['channelTimeout']);
 const COUNT_KEYS = Object.freeze(['batchSize', 'maxAttempts']);
-
-const BACKOFF_SPREAD_MIN = 0;
-const BACKOFF_SPREAD_LIMIT = 1;
 
 // The queues in the order of a round: a notification is what a user waits for.
 const QUEUES = Object.freeze([
@@ -50,7 +43,7 @@ export function assertWorkerConfig(config) {
     throw new TypeError('config.worker requires backoff to be a non-empty list of durations above zero');
   }
 
-  if (!isNumberInRange(worker.backoffSpread, BACKOFF_SPREAD_MIN, BACKOFF_SPREAD_LIMIT) || worker.backoffSpread === BACKOFF_SPREAD_LIMIT) {
+  if (!isSpreadRatio(worker.backoffSpread)) {
     throw new TypeError('config.worker requires backoffSpread to be at least 0 and below 1');
   }
 

@@ -1,15 +1,21 @@
+import { openEventStream } from '#core/realtime/event-stream.js';
 import { createSchema } from '#core/schema/create-schema.js';
+import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { REALTIME_EVENT } from '#enums/realtime-event.js';
 import {
   listNotificationChannels,
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  notificationFeed,
 } from '#modules/notifications/notifications.service.js';
 import { enumOf } from '#schemas/common/field.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as notificationSchema from '#schemas/entity/notification.js';
+import { UUID_LENGTH } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
 
 const TAGS = Object.freeze(['Notifications']);
@@ -94,3 +100,46 @@ export const putNotificationsReadSchema = createSchema(notificationSchema)
   .response(HTTP_STATUS.NO_CONTENT)
   .defaultResponses()
   .build();
+
+// An event of the stream is a notification as the list gives it: the schema of the list is its filter.
+const NOTIFICATION_ITEM = freezeDeep({ type: 'object', properties: notificationSchema.properties });
+
+const STREAM_EVENTS = [
+  `${REALTIME_EVENT.NOTIFICATION}: a new notification, its id that of the notification and its data the item of the list`,
+  `${REALTIME_EVENT.RESET}: the stream cannot tell what was missed, read the list again`,
+  `${REALTIME_EVENT.CLOSE}: data { code }, the session has ended and the stream will not come back`,
+].join('; ');
+
+const STREAM_REQUEST_HEADERS = freezeDeep({
+  type: 'object',
+  properties: {
+    [HEADER.LAST_EVENT_ID]: {
+      type: 'string',
+      maxLength: UUID_LENGTH,
+      description: 'The id of the last event the stream gave, which a browser sends when it opens the stream again: what came after it is sent first',
+    },
+  },
+});
+
+export async function getNotificationStream(request, reply) {
+  return openEventStream(request, reply, {
+    feed: notificationFeed,
+    serialize: reply.compileSerializationSchema(NOTIFICATION_ITEM),
+  });
+}
+
+export const getNotificationStreamSchema = freezeDeep({
+  ...createSchema(notificationSchema)
+    .meta({
+      tags: TAGS,
+      summary: 'Stream the new notifications of the user',
+      description: `${INBOX_RULE}. A browser opens it with EventSource and the cookie of its session; every notification made later comes as an event, at least once: a reconnect may repeat one, told by its id`,
+    })
+    .response(HTTP_STATUS.OK, {
+      mediaType: MEDIA_TYPE.EVENT_STREAM,
+      description: `A stream of server-sent events, a comment every config.realtime.heartbeatInterval: ${STREAM_EVENTS}`,
+    })
+    .defaultResponses()
+    .build(),
+  headers: STREAM_REQUEST_HEADERS,
+});

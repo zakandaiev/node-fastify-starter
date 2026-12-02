@@ -27,6 +27,9 @@ export function createRateLimitConfig() {
       // flood. A user who waits as the answers tell never meets them.
       contactCode: Object.freeze({ max: 3, window: '1m' }),
       contactCheck: Object.freeze({ max: 5, window: '1m' }),
+
+      // An open of a stream: a page opens one and keeps it, and a loop of reconnects must not spend the quota of the API.
+      stream: Object.freeze({ max: 30, window: '1m' }),
     }),
 
     // The counters a process keeps while Redis is down.

@@ -70,16 +70,6 @@ const preview = freezeDeep({
   },
 });
 
-// createSchema() builds the envelope of JSON alone: the email is a document of its own, as a mail client shows it.
-const EMAIL_DOCUMENT = freezeDeep({
-  description: 'The part of HTML of the email: a whole document',
-  content: { [MEDIA_TYPE.HTML]: { schema: { type: 'string' } } },
-});
-
-function withDocument(schema) {
-  return freezeDeep({ ...schema, response: { ...schema.response, [HTTP_STATUS.OK]: EMAIL_DOCUMENT } });
-}
-
 function readLocale(request) {
   return resolveLocale(request.query.locale);
 }
@@ -129,7 +119,8 @@ export async function getNotificationEmail(request, reply) {
   return reply.type(MEDIA_TYPE.HTML_UTF8).send(email.html);
 }
 
-export const getNotificationEmailSchema = withDocument(createSchema(preview)
+// The email is a document of its own, as a mail client shows it.
+export const getNotificationEmailSchema = createSchema(preview)
   .meta({
     tags: TAGS,
     summary: 'Show the email of a notification as a browser shows a page',
@@ -137,6 +128,6 @@ export const getNotificationEmailSchema = withDocument(createSchema(preview)
   })
   .params(['type'])
   .query(['locale'])
-  .response(HTTP_STATUS.OK)
+  .response(HTTP_STATUS.OK, { mediaType: MEDIA_TYPE.HTML, description: 'The part of HTML of the email: a whole document' })
   .defaultResponses()
-  .build());
+  .build();

@@ -10,6 +10,7 @@ export function createContext({
   cacheRedis = null,
   jwt = null,
   storage = null,
+  realtime = null,
   requestId = null,
   transaction = null,
 } = {}) {
@@ -29,6 +30,7 @@ export function createContext({
     cacheRedis,
     jwt,
     storage,
+    realtime,
     requestId,
     transaction,
   });

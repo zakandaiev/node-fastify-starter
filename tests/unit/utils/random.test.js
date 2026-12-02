@@ -1,5 +1,6 @@
 import {
   ALPHABET,
+  isSpreadRatio,
   pick,
   randomInt,
   randomString,
@@ -108,6 +109,15 @@ describe('spread', () => {
   test('rejects a ratio below 0, of 1 or more, and one that is not a finite number', () => {
     [-0.1, -1, 1, 1.5, Number.NaN, Infinity, '0.2', null, undefined].forEach((ratio) => {
       assert.throws(() => spread(SPREAD_VALUE, ratio), { name: 'RangeError', message: /^spread\(/ }, inspect(ratio));
+    });
+  });
+});
+
+describe('isSpreadRatio', () => {
+  test('takes what spread() takes for a ratio: at least 0 and below 1', () => {
+    assert.deepEqual([0, 0.2, 0.99, 1 - Number.EPSILON].map((ratio) => isSpreadRatio(ratio)), [true, true, true, true]);
+    [-0.1, 1, 1.5, Number.NaN, Infinity, '0.5', null, undefined].forEach((ratio) => {
+      assert.equal(isSpreadRatio(ratio), false, inspect(ratio));
     });
   });
 });

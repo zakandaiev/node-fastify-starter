@@ -30,6 +30,7 @@ describe('createContext', () => {
     assert.equal(context.cacheRedis, null);
     assert.equal(context.jwt, null);
     assert.equal(context.storage, null);
+    assert.equal(context.realtime, null);
     assert.equal(context.requestId, null);
     assert.equal(context.transaction, null);
   });
@@ -53,6 +54,7 @@ describe('createContext', () => {
     const cacheRedis = {};
     const jwt = {};
     const storage = {};
+    const realtime = {};
     const context = createContext({
       config: {},
       log,
@@ -61,6 +63,7 @@ describe('createContext', () => {
       cacheRedis,
       jwt,
       storage,
+      realtime,
     });
 
     assert.equal(context.db, db);
@@ -68,6 +71,7 @@ describe('createContext', () => {
     assert.equal(context.cacheRedis, cacheRedis);
     assert.equal(context.jwt, jwt);
     assert.equal(context.storage, storage);
+    assert.equal(context.realtime, realtime);
   });
 
   test('keeps the services of the context it is made from: a plugin adds its own to those before it', () => {

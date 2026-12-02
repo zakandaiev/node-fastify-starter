@@ -215,12 +215,40 @@ provider's picture fills an empty avatar a moment after a sign-up, a merge or a 
 - The notices of a new sign-in method, a changed email and a linked or unlinked Telegram chat link to
   `/settings/sessions` (`config.notification.links`): build that page to end a stranger's session. The notice of an
   email that bounces links to `/settings/email`, that of a blocked bot to `/settings/notifications`.
-- Nothing is pushed: read the count again. An email or a Telegram message goes a moment later.
+- A new one comes as an event of the stream ([Live updates](#live-updates)). An email or a Telegram message goes a
+  moment later.
 - `GET /api/v1/notifications/channels` lists the channels the server sends by, for a settings page: `channel` (`web`,
   `email`, `sms`, `telegram`), `isMutable`, `isMuted` and `isReachable` (a notice reaches the user there now: a
   confirmed contact, a linked chat with the bot unblocked). A mutable channel has a switch:
   `PATCH /api/v1/users/me` with `isEmailMuted`, `isSmsMuted` or `isTelegramMuted`, `true` or `false`. A switch silences
   what may be silenced, such as the welcome; security notices and codes still go.
+
+## Live updates
+
+`GET /api/v1/notifications/stream` pushes the new notifications of the user as server-sent events. Open it only with
+`hasSession`, after a refresh when `hasAccess` is missing ([The session](#the-session)), and keep one for the whole
+browser: one tab holds it under a Web Lock and shares its events over a `BroadcastChannel` (a browser opens 6
+connections to a host over HTTP/1.1).
+
+```js
+const stream = new EventSource('/api/v1/notifications/stream'); // a dev origin: { withCredentials: true }
+
+stream.addEventListener('open', () => readBadgeAndList());
+stream.addEventListener('notification', (event) => showOnce(JSON.parse(event.data))); // drop an id already shown
+stream.addEventListener('reset', () => readBadgeAndList());
+stream.addEventListener('close', () => { stream.close(); signOut(); }); // data: {"code":"SESSION_REVOKED"}
+stream.addEventListener('error', () => { if (stream.readyState === EventSource.CLOSED) reopenLater(); });
+```
+
+- An event's `id` is the notification's and its data the item of the list. The browser sends the last id back when it
+  reconnects by itself, and the stream replays what came after it; a reconnect may repeat one, so drop a known id.
+- Read the badge and the list on every `open` and on `reset`: a stream that has just opened sends nothing old, and
+  `reset` means it cannot tell what was missed.
+- **`close` ends the session**: clear both markers and sign in again, without retries.
+- **A refused open is final for `EventSource`** (`401`, `429`, `503`, a deploy): it fires `error` with `readyState`
+  `CLOSED` and never retries. Then refresh if `hasAccess` is gone (`refreshSession()`), and open a new one after a
+  jittered backoff of a few seconds, growing to a minute.
+- A dropped stream comes back by itself after its `retry`; a deploy hands each stream a later one, 3–13 s.
 
 ## Reporting errors
 

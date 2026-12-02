@@ -6,17 +6,18 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { freezeDeep } from '#utils/object.js';
 
-const CHALLENGE = freezeDeep({ headers: { [HEADER.WWW_AUTHENTICATE]: 'Bearer' } });
+// The options of an AppError of a refused token or session.
+export const AUTH_CHALLENGE = freezeDeep({ headers: { [HEADER.WWW_AUTHENTICATE]: 'Bearer' } });
 
 export async function authenticateRequest(request) {
   const claims = verifyAccessToken(readAccessToken(request));
 
   if (claims === null) {
-    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, CHALLENGE);
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, AUTH_CHALLENGE);
   }
 
   if (!(await isSessionAlive(claims.sid))) {
-    throw new AppError(ERROR_CODE.SESSION_REVOKED, CHALLENGE);
+    throw new AppError(ERROR_CODE.SESSION_REVOKED, AUTH_CHALLENGE);
   }
 
   return freezeDeep({

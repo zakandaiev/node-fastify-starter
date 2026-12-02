@@ -390,3 +390,43 @@ export function singleFlight() {
 
   return run;
 }
+
+// What a wait races against to end early, as a stream that closes. Each race waits on a promise of its own, dropped
+// once the race settles: a race against one long-lived promise would leave a reaction on it for every wait until the
+// end. The promise raced stays handled after the end too, so a late rejection of it stops nothing.
+export function createEndGate(endValue) {
+  const waiters = new Set();
+  let isEnded = false;
+
+  async function race(promise) {
+    const waiter = Promise.withResolvers();
+
+    if (isEnded) {
+      waiter.resolve(endValue);
+    } else {
+      waiters.add(waiter.resolve);
+    }
+
+    // The waiter first: after the end it wins over a promise that has settled already.
+    try {
+      return await Promise.race([waiter.promise, promise]);
+    } finally {
+      waiters.delete(waiter.resolve);
+    }
+  }
+
+  function end() {
+    isEnded = true;
+    waiters.forEach((resolve) => resolve(endValue));
+    waiters.clear();
+
+    return true;
+  }
+
+  return Object.freeze({
+    race,
+    end,
+    isEnded: () => isEnded,
+    countWaiters: () => waiters.size,
+  });
+}

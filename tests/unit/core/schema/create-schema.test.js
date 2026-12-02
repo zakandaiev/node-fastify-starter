@@ -5,6 +5,7 @@ import { addErrorCodes, addErrorResponses, createSchema } from '#core/schema/cre
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { FILTER_OPERATOR, FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
 import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
 import { createHoled, isDeepFrozen } from '#root/tests/helper/object.js';
 import {
@@ -881,9 +882,31 @@ describe('createSchema: response', () => {
     assert.deepEqual(readResponse(HTTP_STATUS.NO_CONTENT, { description: 'Signed out' }, userSchema), { type: 'null', description: 'Signed out' });
   });
 
-  test('refuses data or a format on a status without a body', () => {
-    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.NO_CONTENT, { data: ['id'] }), /\.response\(204\) has no body: it takes no "data" or "format"/);
+  test('refuses data, a format or a media type on a status without a body', () => {
+    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.NO_CONTENT, { data: ['id'] }), /\.response\(204\) has no body: it takes no "data", "format" or "mediaType"/);
     assertRefused(() => createSchema(userSchema).response(302, { format: 'object' }), /\.response\(302\) has no body/);
+    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.NO_CONTENT, { mediaType: MEDIA_TYPE.HTML }), /\.response\(204\) has no body/);
+  });
+
+  test('describes a success of a media type of its own as its text, with no envelope: a page or a stream of events', () => {
+    assert.deepEqual(readResponse(HTTP_STATUS.OK, { mediaType: MEDIA_TYPE.HTML }, userSchema), {
+      description: 'OK',
+      content: { [MEDIA_TYPE.HTML]: { schema: { type: 'string' } } },
+    });
+    assert.deepEqual(readResponse(HTTP_STATUS.OK, { mediaType: MEDIA_TYPE.EVENT_STREAM, description: 'Events' }, userSchema), {
+      description: 'Events',
+      content: { [MEDIA_TYPE.EVENT_STREAM]: { schema: { type: 'string' } } },
+    });
+  });
+
+  test('refuses a media type of JSON, which goes in the envelope, and data, a format or codes beside a media type', () => {
+    [MEDIA_TYPE.JSON, MEDIA_TYPE.JSON_UTF8, 'application/problem+json', MEDIA_TYPE.ANY, '', 1].forEach((mediaType) => {
+      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.OK, { mediaType }), /requires a media type other than JSON/, inspect(mediaType));
+    });
+    [{ data: ['id'] }, { format: 'object' }, { codes: [ERROR_CODE.NOT_FOUND_ERROR] }].forEach((options) => {
+      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.OK, { mediaType: MEDIA_TYPE.HTML, ...options }), /is a text of its own: it takes no "data", "format" or "codes"/, inspect(options));
+    });
+    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.NOT_FOUND, { mediaType: MEDIA_TYPE.HTML }), /is an error: its body is the error envelope/);
   });
 
   test('describes an error status by the error envelope, with its codes and an example of the first one', () => {

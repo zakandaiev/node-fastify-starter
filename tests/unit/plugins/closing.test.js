@@ -26,6 +26,9 @@ const UPLOAD_URL = '/uploads';
 const EXPIRED_MESSAGE = 'The close stopped waiting for the handlers still running';
 
 const SHORT_CLOSE_TIMEOUT = '0.5s';
+
+// The streams end before the closing plugin cuts what is left: their wait is below its deadline.
+const SHORT_STREAM_CLOSE_TIMEOUT = '0.2s';
 const SHORT_CLOSE_MS = convertStringToMs(SHORT_CLOSE_TIMEOUT);
 const DEFAULT_CLOSE_MS = convertStringToMs(createTestConfig().app.closeTimeout);
 
@@ -89,7 +92,10 @@ function holdClose(fastify) {
 
 async function buildClosingApp(t, app = {}) {
   const sink = createLogSink();
-  const fastify = await buildTestApp({ app, logger: { level: 'warn', stream: sink.stream } });
+  const realtime = app.closeTimeout === SHORT_CLOSE_TIMEOUT
+    ? { closeTimeout: SHORT_STREAM_CLOSE_TIMEOUT }
+    : {};
+  const fastify = await buildTestApp({ app, realtime, logger: { level: 'warn', stream: sink.stream } });
   const gate = holdClose(fastify);
 
   t.after(() => {

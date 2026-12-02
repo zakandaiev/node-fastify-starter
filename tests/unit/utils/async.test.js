@@ -1,6 +1,7 @@
 import { absPath } from '#config/path.js';
 import {
   assertSignal,
+  createEndGate,
   createTimeoutError,
   isTimeoutError,
   mapSeries,
@@ -1509,5 +1510,66 @@ describe('singleFlight', SUITE, () => {
     await Promise.all(refused);
     assert.equal(await flight, 'rows');
     assert.deepEqual(load.mock.calls.map((call) => call.arguments), [[['first']]]);
+  });
+});
+
+describe('createEndGate', SUITE, () => {
+  const ENDED = Symbol('ended');
+
+  test('gives what the promise settles with while the gate stands, and keeps no waiter after', async () => {
+    const gate = createEndGate(ENDED);
+
+    assert.equal(await gate.race(Promise.resolve('row')), 'row');
+    await assert.rejects(gate.race(Promise.reject(new Error('read failed'))), { message: 'read failed' });
+    assert.equal(gate.countWaiters(), 0);
+    assert.equal(gate.isEnded(), false);
+  });
+
+  test('gives the end value at once to every race under way when it ends, and to every race after', async () => {
+    const gate = createEndGate(ENDED);
+    const held = Promise.withResolvers();
+    const racing = [gate.race(held.promise), gate.race(held.promise)];
+
+    assert.equal(gate.countWaiters(), 2);
+    assert.equal(gate.end(), true);
+    assert.deepEqual(await Promise.all(racing), [ENDED, ENDED]);
+    assert.equal(await gate.race(held.promise), ENDED);
+    assert.equal(gate.countWaiters(), 0);
+    assert.equal(gate.isEnded(), true);
+    held.resolve('late');
+  });
+
+  test('keeps a promise that rejects after the end handled: no unhandled rejection reaches the process', async () => {
+    const gate = createEndGate(ENDED);
+    const held = Promise.withResolvers();
+    const unhandled = [];
+
+    function onUnhandled(reason) {
+      unhandled.push(reason);
+    }
+
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const racing = gate.race(held.promise);
+
+      gate.end();
+      assert.equal(await racing, ENDED);
+      held.reject(new Error('late failure'));
+      assert.equal(await gate.race(Promise.reject(new Error('after the end'))), ENDED);
+      await sleep(10);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    assert.deepEqual(unhandled, []);
+  });
+
+  test('leaves no reaction behind for each race: a thousand races hold no waiter', async () => {
+    const gate = createEndGate(ENDED);
+
+    await mapSeries(Array.from({ length: 1000 }, (unused, index) => index), (index) => gate.race(Promise.resolve(index)));
+
+    assert.equal(gate.countWaiters(), 0);
   });
 });

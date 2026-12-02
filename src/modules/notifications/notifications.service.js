@@ -10,8 +10,13 @@ import {
 import { renderNotification } from '#core/notification/render.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { REALTIME_EVENT } from '#enums/realtime-event.js';
 import {
+  findFeedAnchor,
+  findNewestNotification,
   findNotifications,
+  findNotificationsSince,
+  findRecentNotificationIds,
   hasNotification,
   markAllRead,
   markRead,
@@ -54,6 +59,32 @@ export async function listNotifications(userId, payload) {
 
   return { ...result, data: result.data.map((row) => toNotification(row, user)) };
 }
+
+async function renderNotifications(userId, rows) {
+  const user = await readOwnProfile(userId);
+
+  return rows.map((row) => toNotification(row, user));
+}
+
+// The inbox as the feed of a stream: its rows by the moment they were made, each event a notification as the list gives it.
+export const notificationFeed = Object.freeze({
+  event: REALTIME_EVENT.NOTIFICATION,
+  findAnchor({ userId, cursorId }) {
+    return findFeedAnchor(userId, cursorId);
+  },
+  findNewest({ userId }) {
+    return findNewestNotification(userId);
+  },
+  pull({ userId, since, limit }) {
+    return findNotificationsSince(userId, { since, limit });
+  },
+  render({ userId, rows }) {
+    return renderNotifications(userId, rows);
+  },
+  findRecent({ userIds, since, windowMs }) {
+    return findRecentNotificationIds(userIds, { since, windowMs });
+  },
+});
 
 export async function markNotificationRead({ userId, id } = {}) {
   const signature = 'markNotificationRead({ userId, id })';

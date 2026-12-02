@@ -7,6 +7,7 @@ import {
 } from '#core/db/filter.js';
 import { assertSortEntries, SORT_PARAMETER } from '#core/db/sort.js';
 import { isRedirectStatus } from '#core/http/index.js';
+import { isJsonMediaType } from '#core/schema/route.js';
 import { REQUEST_PARTS } from '#core/schema/walk.js';
 import { ERROR_CATALOG } from '#enums/error-code.js';
 import { FILTER_TYPE } from '#enums/filter-type.js';
@@ -491,9 +492,31 @@ function buildSuccessResponse(statusCode, sources, {
     : response;
 }
 
+// A text of a media type of its own, such as a page or a stream of events: it has no envelope, and no "data" to filter.
+function buildMediaResponse(statusCode, {
+  mediaType,
+  data,
+  format,
+  description,
+  codes,
+}) {
+  if (data !== undefined || format !== undefined || codes !== undefined) {
+    throw new TypeError(`${SIGNATURE}.response(${statusCode}, { mediaType }) is a text of its own: it takes no "data", "format" or "codes"`);
+  }
+
+  if (!isNonEmptyString(mediaType) || isJsonMediaType(mediaType)) {
+    throw new TypeError(`${SIGNATURE}.response(${statusCode}, { mediaType }) requires a media type other than JSON, such as "text/html": JSON goes in the envelope`);
+  }
+
+  return {
+    description: description ?? STATUS_CODES[statusCode],
+    content: { [mediaType]: { schema: { type: 'string' } } },
+  };
+}
+
 function buildEmptyResponse(statusCode, options = {}) {
-  if (options.data !== undefined || options.format !== undefined) {
-    throw new TypeError(`${SIGNATURE}.response(${statusCode}) has no body: it takes no "data" or "format"`);
+  if (options.data !== undefined || options.format !== undefined || options.mediaType !== undefined) {
+    throw new TypeError(`${SIGNATURE}.response(${statusCode}) has no body: it takes no "data", "format" or "mediaType"`);
   }
 
   if (options.codes !== undefined) {
@@ -521,10 +544,12 @@ function buildResponse(statusCode, options, sources) {
   }
 
   if (statusCode < HTTP_STATUS.BAD_REQUEST) {
-    return buildSuccessResponse(statusCode, sources, options);
+    return options?.mediaType === undefined
+      ? buildSuccessResponse(statusCode, sources, options)
+      : buildMediaResponse(statusCode, options);
   }
 
-  if (options?.format !== undefined) {
+  if (options?.format !== undefined || options?.mediaType !== undefined) {
     throw new TypeError(`${SIGNATURE}.response(${statusCode}) is an error: its body is the error envelope, with "data" as an object if any`);
   }
 
