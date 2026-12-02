@@ -250,6 +250,37 @@ stream.addEventListener('error', () => { if (stream.readyState === EventSource.C
   jittered backoff of a few seconds, growing to a minute.
 - A dropped stream comes back by itself after its `retry`; a deploy hands each stream a later one, 3–13 s.
 
+**Sockets**: a route a module adds with `websocket: true` (the core has none) carries messages both ways. Open it as the
+stream, with `hasSession` and after a refresh when `hasAccess` is missing, one for the whole browser in the tab that
+holds the stream. The cookie signs it in: a browser sends no `Authorization` on a socket, and no token goes into its
+URL.
+
+```js
+const socket = new WebSocket(`wss://${location.host}/api/v1/rooms/socket`); // ws:// over http
+
+socket.addEventListener('open', () => {
+  socket.send(JSON.stringify({ type: 'room.join', id: crypto.randomUUID(), data: { roomId } }));
+});
+socket.addEventListener('message', (event) => takeFrame(JSON.parse(event.data))); // an answer by id, a push by type
+socket.addEventListener('close', (event) => reopenLater(event)); // by the codes below
+```
+
+- A message is `{ "type", "id", "data" }`. An `id` of 1 to 36 printable ASCII characters (a UUID fits) asks for an
+  answer: one frame with that `id`, `{ "type", "id", "status": "success", "data" }` or an error. Without an `id` only a
+  failure is answered. A push is `{ "type", "status": "success", "data" }`. Answers come in the order of the messages.
+- An error frame is `{ "type": "error", "id", … }` with the body of an HTTP error ([Answers](#answers)), and the socket
+  stays: show it by `code`. `NOT_FOUND_ERROR` is a type the server does not know yet; `SERVICE_UNAVAILABLE_ERROR`: send
+  again later.
+- A message takes up to 16 KiB; a socket sends up to 60 in 10 s, with up to 60 not yet handled.
+- The server closes with the code of the error as the `reason`, `1009` aside. By the close:
+  - **before `open`** (`1006`): the server refused the handshake (`401`, `403`, `429`, `503`), which a page cannot
+    read: refresh if `hasAccess` is gone, then open a new one after a jittered backoff, growing to a minute;
+  - **`1001`**: a deploy; open a new one after a random 3–13 s;
+  - **`4401`**: the session ended: clear both markers and sign in again, without retries;
+  - **`1003`, `1008`, `1009`**: a bug of the page (binary, a malformed or oversized frame, a flood) or a refusal its
+    `reason` names: no reconnect loop;
+  - **`1011`, or `1006` after `open`**: back off and open a new one.
+
 ## Reporting errors
 
 `POST /api/v1/log/error` alerts the admins to an error of the page: `url`, `error` (`message` required, `name`,
@@ -318,17 +349,17 @@ await fetch('/api/v1/users/me/phone/code', {
 - **Dev sign-in** (`APP_MODE=dev`, this machine only): `POST /api/v1/auth/login-dev` with
   `{ "email": "anna@example.com" }` signs in as that email, making the account if needed; it sets the cookies and gives
   `data.accessToken` for Swagger and curl.
-- **Origin**: a `POST`, `PUT`, `PATCH` or `DELETE` of an unknown origin is `403 ORIGIN_ERROR`, and a proxy passes the
-  page's `Origin` on: add the dev server (`http://localhost:5173`) to `APP_CORS_ORIGINS`, or name it in `APP_HOST`
-  behind a proxy. Without a proxy, fetch the API with `credentials: 'include'`, or no cookie is sent or kept.
+- **Origin**: a `POST`, `PUT`, `PATCH`, `DELETE` or socket upgrade of an unknown origin is `403 ORIGIN_ERROR`, and a
+  proxy passes the page's `Origin` on: add the dev server (`http://localhost:5173`) to `APP_CORS_ORIGINS`, or name it in
+  `APP_HOST` behind a proxy. Without a proxy, fetch the API with `credentials: 'include'`, or no cookie is sent or kept.
 - **Proxy**: forward the address of the browser and keep `Host`, or every device that reaches the dev server counts as
   this machine. `avatarUrl` is built on `APP_PROTOCOL` and `APP_HOST`: when they name the dev server, proxy `/upload`
-  too.
+  too. `ws: true` passes a socket on.
 
 ```js
 // vite.config.js
 export default { server: { proxy: {
-  '/api': { target: 'http://127.0.0.1:4173', xfwd: true, changeOrigin: false },
+  '/api': { target: 'http://127.0.0.1:4173', xfwd: true, changeOrigin: false, ws: true },
   '/upload': 'http://127.0.0.1:4173',
 } } };
 ```

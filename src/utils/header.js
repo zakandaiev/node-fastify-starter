@@ -15,6 +15,10 @@ const UTF8 = 'utf8';
 
 const ORIGIN_HEADER = 'origin';
 const REFERER_HEADER = 'referer';
+const UPGRADE_HEADER = 'upgrade';
+
+const GET_METHOD = 'GET';
+const WEBSOCKET_PROTOCOL = 'websocket';
 
 // What URL gives as the origin of an address it cannot place: file:, data:, a scheme it does not know.
 const OPAQUE_ORIGIN = 'null';
@@ -94,4 +98,12 @@ export function readRequestOrigin(headers) {
   return isString(referer)
     ? readOrigin(referer)
     : null;
+}
+
+// The handshake ws takes: a GET with Upgrade "websocket" in any case. ws answers any other request that asks for an
+// upgrade with a raw 400 or 405.
+export function isWebSocketUpgrade(request) {
+  const upgrade = request?.headers?.[UPGRADE_HEADER];
+
+  return request?.method === GET_METHOD && isString(upgrade) && upgrade.toLowerCase() === WEBSOCKET_PROTOCOL;
 }

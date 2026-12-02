@@ -14,7 +14,8 @@ read. Both are easy to miss in a review.
 - Every route under `/api` and `/health` has `security`: `{ auth: false }` when public, `{ auth: true }` with optional
   `scopes` and `idempotency` when guarded, and an optional `rateLimit` and `captcha` in either.
 - Every such route has a `schema.response` with a typed `data` for each 2xx but `204`; `{}`,
-  `additionalProperties: true` and a `$ref` are not typed, and free JSON is declared with `json()`.
+  `additionalProperties: true` and a `$ref` are not typed, and free JSON is declared with `json()`. A socket route has
+  none: `defineSocket()` requires a typed `200` for each of its messages and events instead.
 - `core/schema/route.js` checks both as the route is declared, and a route that breaks them stops the start. `auth`,
   `scopes` and `captcha` run in `onRequest`, before the body is read.
 

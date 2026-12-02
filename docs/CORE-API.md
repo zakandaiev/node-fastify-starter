@@ -47,6 +47,10 @@
 - `async sendWebhook(body, { channel, settings, config })`
 - `webhookChannel`
 
+## #core/alert/failure.js
+
+- `reportFailure(request, error)`
+
 ## #core/alert/index.js
 
 - `async alert(options)`
@@ -93,6 +97,7 @@
 ## #core/auth/authenticate.js
 
 - `AUTH_CHALLENGE`
+- `assertSessionNotRevoked(services, sid)`
 - `async authenticate(request, reply)`
 - `async authenticateRequest(request)`
 
@@ -397,9 +402,12 @@
 ## #core/error/handler.js
 
 - `assertErrorConfig(appConfig)`
+- `createFailureEnvelope(failure, requestId)`
+- `describeFailure(error, request, appConfig)`
 - `handleClientError(error, socket)`
 - `handleError(error, request, reply)`
 - `handleNotFound(request, reply)`
+- `logFailure(error, failure, request)`
 
 ## #core/error/index.js
 
@@ -740,6 +748,15 @@
 - `assertRealtimeConfig(config)`
 - `readReplayOverlapMs(config)`
 
+## #core/realtime/socket-definition.js
+
+- `prepareSocketDefinition(definition)`
+
+## #core/realtime/socket.js
+
+- `admitSocket(request, reply)`
+- `defineSocket(definition)`
+
 ## #core/redis/index.js
 
 - `REDIS_FAILURE`
@@ -816,8 +833,11 @@
 - `IDEMPOTENCY_DECORATOR`
 - `RATE_LIMIT_DECORATOR`
 - `SCOPES_DECORATOR`
+- `SOCKET_DECORATOR`
+- `SOCKET_HANDLER`
 - `assertRouteContract(routeOptions)`
 - `createRouteHook({ apiPrefix, healthPrefix } = {}, { upload } = {})`
+- `hasTypedData(response)`
 - `isJsonMediaType(mediaType)`
 
 ## #core/schema/unique.js
@@ -1003,6 +1023,7 @@
 - `HEADER_TOKEN_REGEXP`
 - `hasBearerScheme(authorization)`
 - `isHeaderToken(value)`
+- `isWebSocketUpgrade(request)`
 - `readBearerToken(authorization)`
 - `readCookie(header, name)`
 - `readRequestOrigin(headers)`
@@ -1131,7 +1152,7 @@
 - `isString(value)`
 - `isStringBoolean(value)`
 - `isStringValidJson(value)`
-- `parseJsonObject(value)`
+- `parseJsonObject(value, { isPrototypeKeyRefused = false } = {})`
 - `toNumber(value)`
 - `toString(value)`
 
@@ -1159,4 +1180,4 @@
 ## #utils/window.js
 
 - `addWindowCount(windows, key, count)`
-- `takeWindowSlot(windows, key, { windowMs, now } = {})`
+- `takeWindowSlot(windows, key, { windowMs, now, max = 1 } = {})`

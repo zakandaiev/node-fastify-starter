@@ -19,13 +19,22 @@ const PULL_FAILED_MESSAGE = 'A stream could not read its feed: the next wake or 
 const CATCH_UP_FAILED_MESSAGE = 'The catch-up of the streams failed: the next one looks back from where this one began';
 const CAUGHT_UP_MESSAGE = 'The catch-up of the streams found rows they lacked: their wakes were late or lost';
 const WAKE_FAILED_MESSAGE = 'A wake of the streams failed';
-const STREAM_FAILED_MESSAGE = 'A stream failed to write or to end';
-const CLOSE_EXPIRED_MESSAGE = 'The close cut the streams that had not ended in time';
+const CONNECTION_FAILED_MESSAGE = 'A connection failed to write or to end';
+const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
 
 // What a read of the catch-up gives once the close has begun: the catch-up stops, and the read left behind ends unheard.
 const CLOSED = Symbol('closed');
 
 const CONNECTION_METHODS = Object.freeze(['pull', 'beat', 'lacks', 'end', 'destroy']);
+const MEMBER_METHODS = Object.freeze(['beat', 'end', 'destroy']);
+
+function hasFeed(connection) {
+  return connection.feed !== undefined;
+}
+
+function listStreams(state) {
+  return [...state.all].filter(hasFeed);
+}
 
 function assertConnection(connection) {
   const isValid = isObject(connection)
@@ -36,6 +45,18 @@ function assertConnection(connection) {
 
   if (!isValid) {
     throw new TypeError(`A connection of the hub requires a feed, a context, a closed promise and the methods ${CONNECTION_METHODS.join(', ')}`);
+  }
+}
+
+function assertMember(member) {
+  const isValid = isObject(member)
+    && MEMBER_METHODS.every((name) => isFunction(member[name]))
+    && !hasFeed(member)
+    && isObject(member.context)
+    && member.closed instanceof Promise;
+
+  if (!isValid) {
+    throw new TypeError(`A member of the hub requires a context, a closed promise and the methods ${MEMBER_METHODS.join(', ')}, and no feed: a stream opens with hub.open()`);
   }
 }
 
@@ -69,20 +90,22 @@ function readSchedule(state, connection) {
 }
 
 // A process past its caps refuses the newcomer: an eviction of the oldest would let two pages push each other out for good.
-function assertRoom(state, connection) {
+function assertRoom(state, userId) {
   const { realtime } = state.config;
 
   if (state.isClosing || state.all.size >= realtime.maxConnections) {
     throw new AppError(ERROR_CODE.SERVICE_UNAVAILABLE_ERROR);
   }
 
-  if ((state.byUser.get(connection.userId)?.size ?? 0) >= realtime.maxConnectionsPerUser) {
+  if ((state.byUser.get(userId)?.size ?? 0) >= realtime.maxConnectionsPerUser) {
     throw new AppError(ERROR_CODE.RATE_LIMIT_ERROR, { headers: { [HEADER.RETRY_AFTER]: String(convertStringToWholeSeconds(realtime.reconnectDelay)) } });
   }
+
+  return true;
 }
 
 function add(state, connection) {
-  assertRoom(state, connection);
+  assertRoom(state, connection.userId);
   state.all.add(connection);
   addTo(state.byUser, connection.userId, connection);
   addTo(state.bySession, connection.sid, connection);
@@ -90,6 +113,21 @@ function add(state, connection) {
   return true;
 }
 
+// Nothing awaits it: a closed that breaks its contract and rejects is logged here, where it would end the process.
+async function forgetWhenSettled(state, connection) {
+  try {
+    await connection.closed;
+  } catch (err) {
+    connection.context.log.error({ err }, CONNECTION_FAILED_MESSAGE);
+  } finally {
+    state.settling.delete(connection);
+  }
+
+  return true;
+}
+
+// A connection that leaves may still be at work, as a socket whose running message and onClose come after its close:
+// the close of the hub waits for it until its closed settles.
 function remove(state, connection) {
   if (!state.all.delete(connection)) {
     return false;
@@ -97,6 +135,8 @@ function remove(state, connection) {
 
   deleteFrom(state.byUser, connection.userId, connection);
   deleteFrom(state.bySession, connection.sid, connection);
+  state.settling.add(connection);
+  forgetWhenSettled(state, connection);
 
   return true;
 }
@@ -198,10 +238,19 @@ async function open(state, connection, firstPull) {
   }
 }
 
+// A member reads no feed, as a socket. The hub calls its beat, end and destroy synchronously and catches only what they
+// throw: async work they start is the member's to guard, and its closed must never reject, or the close fails before
+// it cuts the rest.
+function join(state, member) {
+  assertMember(member);
+
+  return add(state, member);
+}
+
 // Synchronous and never throws: the bus calls it outside any context, a publish that failed from the stack of a commit.
 function wake(state, userId) {
   try {
-    (state.byUser.get(userId) ?? []).forEach((connection) => requestPull(state, connection));
+    [...(state.byUser.get(userId) ?? [])].filter(hasFeed).forEach((connection) => requestPull(state, connection));
   } catch (err) {
     state.log.error({ err }, WAKE_FAILED_MESSAGE);
   }
@@ -217,7 +266,7 @@ function end(state, connection, options) {
   try {
     connection.end(options);
   } catch (err) {
-    connection.context.log.error({ err }, STREAM_FAILED_MESSAGE);
+    connection.context.log.error({ err }, CONNECTION_FAILED_MESSAGE);
   }
 
   return true;
@@ -235,7 +284,7 @@ function runGuarded(connection, method) {
   try {
     connection[method]();
   } catch (err) {
-    connection.context.log.error({ err }, STREAM_FAILED_MESSAGE);
+    connection.context.log.error({ err }, CONNECTION_FAILED_MESSAGE);
 
     return false;
   }
@@ -305,12 +354,12 @@ function catchUpFeed(state, feed, users, windowMs) {
 // A row a stream lacks at the look is pulled at once. Its wake may only be late, behind the other callbacks of its
 // commit, so the line tells of rows found, not of wakes lost.
 async function catchUp(state, windowMs) {
-  const groups = groupByFeed(state.all);
+  const groups = groupByFeed(listStreams(state));
   const counts = await mapSeries([...groups.entries()], ([feed, users]) => catchUpFeed(state, feed, users, windowMs));
   const rowCount = counts.flat().reduce((sum, count) => sum + count, 0);
 
   if (rowCount > 0) {
-    state.log.info({ realtime: { rowCount, streamCount: state.all.size } }, CAUGHT_UP_MESSAGE);
+    state.log.info({ realtime: { rowCount, streamCount: listStreams(state).length } }, CAUGHT_UP_MESSAGE);
   }
 
   return rowCount;
@@ -394,32 +443,34 @@ async function forgetWhenClosed(unclosed, connection) {
 }
 
 // Every stream gets a hint of its own to come back later than its usual delay: the streams of the process come back
-// spread out, to another process. What has not closed by closeTimeout is cut.
+// spread out, to another process. What left the hub before the close is waited for beside what it ends, and what has
+// not closed by closeTimeout is cut.
 async function closeOnce(state) {
   state.isClosing = true;
   state.ending.end();
   clearInterval(state.heartbeatTimer);
   clearTimeout(state.catchUpTimer);
 
-  const connections = [...state.all];
+  const live = [...state.all];
+  const connections = [...state.settling, ...live];
   const unclosed = new Set(connections);
 
-  connections.forEach((connection) => end(state, connection, { retryMs: readCloseRetryMs(state.config.realtime) }));
+  live.forEach((connection) => end(state, connection, { retryMs: readCloseRetryMs(state.config.realtime) }));
 
-  const settling = [
+  const awaited = [
     ...connections.map((connection) => forgetWhenClosed(unclosed, connection)),
     ...listRunningPulls(state, connections),
     state.catchingUp,
   ];
 
   try {
-    await withTimeout(() => Promise.all(settling), convertStringToMs(state.config.realtime.closeTimeout));
+    await withTimeout(() => Promise.all(awaited), convertStringToMs(state.config.realtime.closeTimeout));
   } catch (error) {
     if (!isTimeoutError(error)) {
       throw error;
     }
 
-    state.log.warn({ realtime: { streamCount: unclosed.size } }, CLOSE_EXPIRED_MESSAGE);
+    state.log.warn({ realtime: { connectionCount: unclosed.size } }, CLOSE_EXPIRED_MESSAGE);
     unclosed.forEach((connection) => runGuarded(connection, 'destroy'));
 
     return false;
@@ -434,8 +485,9 @@ function close(state) {
   return state.closing;
 }
 
-// The streams of a process, whatever feeds they read: their caps, the scheduling of their reads, the limit of those
-// reads on the pool, the heartbeat, the catch-up and the close. What a stream is and how it writes is its own.
+// The streams of a process, whatever feeds they read, and its members, which read none: their caps, the scheduling of
+// their reads, the limit of those reads on the pool, the heartbeat, the catch-up and the close. What a stream is and
+// how it writes is its own.
 export function createRealtimeHub({ config, log } = {}) {
   if (!isObject(config?.realtime) || !isFunction(log?.warn)) {
     throw new TypeError('createRealtimeHub({ config, log }) requires the result of createConfig() and a logger');
@@ -449,6 +501,7 @@ export function createRealtimeHub({ config, log } = {}) {
     all: new Set(),
     byUser: new Map(),
     bySession: new Map(),
+    settling: new Set(),
     schedules: new WeakMap(),
     context: null,
     lastCatchUpAt: 0,
@@ -462,6 +515,8 @@ export function createRealtimeHub({ config, log } = {}) {
 
   return Object.freeze({
     open: open.bind(null, state),
+    join: join.bind(null, state),
+    assertRoom: assertRoom.bind(null, state),
     remove: remove.bind(null, state),
     wake: wake.bind(null, state),
     endSession: endSession.bind(null, state),
@@ -469,6 +524,6 @@ export function createRealtimeHub({ config, log } = {}) {
     start: start.bind(null, state),
     close: close.bind(null, state),
     isClosing: () => state.isClosing,
-    countStreams: () => state.all.size,
+    countConnections: () => state.all.size,
   });
 }

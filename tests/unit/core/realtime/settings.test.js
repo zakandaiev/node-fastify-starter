@@ -9,6 +9,10 @@ function withRealtime(realtime, app = {}) {
   return { ...config, app: { ...config.app, ...app }, realtime: { ...config.realtime, ...realtime } };
 }
 
+function withSocket(socket) {
+  return withRealtime({ socket: { ...createTestConfig().realtime.socket, ...socket } });
+}
+
 function assertRefused(config, message) {
   assert.throws(() => assertRealtimeConfig(config), { name: 'TypeError', message });
 }
@@ -52,5 +56,36 @@ describe('assertRealtimeConfig', () => {
   test('refuses a close of the streams that would not end before the closing plugin cuts them', () => {
     assertRefused(withRealtime({ closeTimeout: '5s' }, { closeTimeout: '5s' }), /closeTimeout to be shorter than config.app.closeTimeout/);
     assertRefused(withRealtime({ closeTimeout: '6s' }, { closeTimeout: '5s' }), /closeTimeout to be shorter/);
+  });
+
+  test('refuses a section of the sockets that is no object', () => {
+    [undefined, null, '16384', [], new Map()].forEach((socket) => {
+      assertRefused(withRealtime({ socket }), /requires socket to be an object/);
+    });
+  });
+
+  test('refuses a size or a count of the messages of a socket that is no positive integer: its bytes, fragments, unparsed chunks and messages', () => {
+    ['maxMessageBytes', 'maxFragments', 'maxBufferedChunks', 'maxMessages'].forEach((key) => {
+      [0, -1, 1.5, '10', undefined].forEach((value) => {
+        assertRefused(withSocket({ [key]: value }), /config.realtime.socket requires maxMessageBytes, maxFragments, maxBufferedChunks, maxMessages to be positive integers/);
+      });
+    });
+  });
+
+  test('refuses a window of the messages of a socket that is not above zero or nobody can read', () => {
+    ['0s', '-1s', '10', 10, undefined].forEach((messageWindow) => {
+      assert.throws(() => assertRealtimeConfig(withSocket({ messageWindow })), { name: 'TypeError' }, String(messageWindow));
+    });
+    assertRefused(withSocket({ messageWindow: '0s' }), /config.realtime.socket requires messageWindow to be above zero/);
+  });
+
+  test('takes a section of the sockets other than the default', () => {
+    assert.equal(assertRealtimeConfig(withSocket({
+      maxMessageBytes: 1,
+      maxFragments: 1,
+      maxBufferedChunks: 1,
+      maxMessages: 1,
+      messageWindow: '1m',
+    })), true);
   });
 });

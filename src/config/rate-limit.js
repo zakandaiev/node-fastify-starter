@@ -28,7 +28,8 @@ export function createRateLimitConfig() {
       contactCode: Object.freeze({ max: 3, window: '1m' }),
       contactCheck: Object.freeze({ max: 5, window: '1m' }),
 
-      // An open of a stream: a page opens one and keeps it, and a loop of reconnects must not spend the quota of the API.
+      // An open of a stream or a socket: a page opens one and keeps it, and a loop of reconnects must not spend the
+      // quota of the API.
       stream: Object.freeze({ max: 30, window: '1m' }),
     }),
 

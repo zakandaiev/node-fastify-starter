@@ -1,6 +1,10 @@
+import { defineSocket } from '#core/realtime/socket.js';
+import { createSchema } from '#core/schema/create-schema.js';
 import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
 import { TEST_ENV } from '#root/tests/helper/config.js';
+import { buildOpenApp, issueFor } from '#root/tests/helper/guard.js';
 import { sendRawRequest } from '#root/tests/helper/socket.js';
+import { upgradeRaw } from '#root/tests/helper/websocket.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -21,6 +25,12 @@ const PROBE_BODY = Object.freeze({ name: 'probe' });
 const LINE_BREAK = '\r\n';
 const HEAD_END = '\r\n\r\n';
 const ANNOUNCED_BYTES = 1000;
+
+const SOCKET_URL = '/api/v1/origin-socket';
+const SWITCHING_PROTOCOLS = 101;
+const SANDBOXED_ORIGIN = 'null';
+
+const ID_SCHEMA = createSchema({ properties: { id: { type: 'integer' } } }).response(200, { data: ['id'] }).build();
 
 async function buildProbeApp(t) {
   const fastify = await buildTestApp({ env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN } });
@@ -84,6 +94,36 @@ function toAnnouncedPost(origin) {
   ];
 
   return `${head.join(LINE_BREAK)}${HEAD_END}`;
+}
+
+function pong() {
+  return { id: 1 };
+}
+
+// A socket route on an app where a token passes and the database is down. Peers are cut before the close of the app,
+// which would wait for them: node:test runs t.after hooks in the order they came.
+async function buildSocketProbe(t) {
+  const peers = new Set();
+
+  t.after(() => peers.forEach((peer) => peer.destroy()));
+
+  const fastify = await buildOpenApp(t, { env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN } });
+  const security = { auth: true, rateLimit: fastify.config.rateLimit.routes.stream };
+
+  fastify.get(SOCKET_URL, { websocket: true, security }, defineSocket({ messages: { ping: { schema: ID_SCHEMA, handler: pong } } }));
+  await fastify.listen({ host: '127.0.0.1', port: 0 });
+
+  async function upgrade(headers) {
+    const answer = await upgradeRaw(fastify.server.address().port, { path: SOCKET_URL, headers: { ...issueFor(fastify).headers, ...headers } });
+
+    if (answer.statusCode === SWITCHING_PROTOCOLS) {
+      peers.add(answer);
+    }
+
+    return answer;
+  }
+
+  return { fastify, upgrade };
 }
 
 describe('origin check plugin: a mutating request', () => {
@@ -189,5 +229,26 @@ describe('origin check plugin: a request that changes nothing', () => {
       responses.map((response) => [response.statusCode, response.headers['access-control-allow-origin']]),
       [[200, undefined], [200, undefined], [204, undefined]],
     );
+  });
+});
+
+// A GET any page may open with the cookies of its user, and the answer of which no CORS rule keeps from that page.
+describe('origin check plugin: a WebSocket upgrade', () => {
+  test('with a foreign Origin, or the Origin "null" of a sandboxed page, is refused with 403 ORIGIN_ERROR before the 101, though its token is valid, and the server ends the connection with a FIN', async (t) => {
+    const { fastify, upgrade } = await buildSocketProbe(t);
+    const answers = await Promise.all([FOREIGN_ORIGIN, SANDBOXED_ORIGIN].map((origin) => upgrade({ origin })));
+
+    answers.forEach((answer) => {
+      assert.deepEqual([answer.statusCode, JSON.parse(answer.body), answer.isEnded], [403, errorBody(answer, 'ORIGIN_ERROR', 'Origin is not allowed'), true]);
+    });
+    assert.equal(fastify.realtime.countConnections(), 0);
+  });
+
+  test('with the origin of the app, an origin of APP_CORS_ORIGINS, or without Origin, as a client that is no browser connects, opens the socket', async (t) => {
+    const { fastify, upgrade } = await buildSocketProbe(t);
+    const answers = await Promise.all([{ origin: APP_ORIGIN }, { origin: FRONTEND_ORIGIN }, {}].map((headers) => upgrade(headers)));
+
+    assert.deepEqual(answers.map((answer) => answer.statusCode), answers.map(() => SWITCHING_PROTOCOLS));
+    assert.equal(fastify.realtime.countConnections(), answers.length);
   });
 });

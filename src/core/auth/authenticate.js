@@ -1,4 +1,4 @@
-import { isSessionAlive } from '#core/auth/registry.js';
+import { isSessionAlive, isSessionKnownRevoked } from '#core/auth/registry.js';
 import { readAccessToken, verifyAccessToken } from '#core/auth/token.js';
 import { AppError } from '#core/error/index.js';
 import { CACHE_CONTROL } from '#enums/cache-control.js';
@@ -24,6 +24,16 @@ export async function authenticateRequest(request) {
     user: { id: claims.userId, scopes: claims.scopes },
     session: { id: claims.sid },
   });
+}
+
+// By the memory of this process alone, for a connection that opens after its request has passed authenticate():
+// a session revoked in between is refused as authenticate() refuses it.
+export function assertSessionNotRevoked(services, sid) {
+  if (isSessionKnownRevoked(services, sid)) {
+    throw new AppError(ERROR_CODE.SESSION_REVOKED, AUTH_CHALLENGE);
+  }
+
+  return true;
 }
 
 // What a user is answered is theirs alone, also in a cache that keeps whatever it is not told not to. A handler may

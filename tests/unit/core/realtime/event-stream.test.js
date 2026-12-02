@@ -97,7 +97,7 @@ const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.001s' });
 // Below the close of the app, far above what a close that waits for nothing takes.
 const STREAM_CLOSE_TIMEOUT = '4s';
 
-const CLOSE_EXPIRED_MESSAGE = 'The close cut the streams that had not ended in time';
+const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
 const HANDLERS_EXPIRED_MESSAGE = 'The close stopped waiting for the handlers still running';
 const SLOW_CLIENT_MESSAGE = 'A stream was cut: its client does not read what it is sent';
 const PULL_FAILED_MESSAGE = 'A stream could not read its feed: the next wake or catch-up tries again';
@@ -384,7 +384,7 @@ function waitForIdleLimiter(fastify) {
 function waitForQueuedRead(fastify) {
   const { realtime } = fastify;
 
-  return waitFor(() => realtime.limit.pendingCount === 1 && realtime.countStreams() === 1, 'the first read to wait in the limiter');
+  return waitFor(() => realtime.limit.pendingCount === 1 && realtime.countConnections() === 1, 'the first read to wait in the limiter');
 }
 
 describe('openEventStream: the head and the first block', () => {
@@ -684,7 +684,7 @@ describe('openEventStream: the session', () => {
 
     assertRefused([response], REVOKED);
     assert.deepEqual(stub.calls, []);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
   });
 
   test('a revocation of the session ends its stream with event close and data {"code":"SESSION_REVOKED"}, while a stream of another session of the user goes on', async (t) => {
@@ -705,7 +705,7 @@ describe('openEventStream: the session', () => {
     assert.deepEqual(closing.reader.events(), [CLOSE_BLOCK]);
     assert.deepEqual(closing.reader.blocks.at(-1), CLOSE_BLOCK);
     assert.deepEqual(going.reader.events(), [eventOf(later)]);
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
   });
 
   test('a pull that finds the session revoked, by a mark "0" in Redis, ends the stream with the same close event', async (t) => {
@@ -721,7 +721,7 @@ describe('openEventStream: the session', () => {
     await reader.waitForEnd('the end of the stream of the revoked session');
 
     assert.deepEqual(reader.events(), [CLOSE_BLOCK]);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
   });
 
   test('a check of the session that answers 503, with no mark in Redis and the database away, keeps the stream and sends nothing: a row made meanwhile comes once a check passes', async (t) => {
@@ -743,7 +743,7 @@ describe('openEventStream: the session', () => {
     await waitFor(() => mark.readCount > readCount + 1, 'the check of the next pull');
 
     assert.deepEqual([reader.events(), stub.calls.includes('pull'), reader.isEnded], [[], false, false]);
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
 
     mark.value = ALIVE_MARK;
     fastify.realtime.wake(device.userId);
@@ -814,10 +814,10 @@ describe('openEventStream: leaving and closing', () => {
 
     await waitForBlocks(reader, 1, 'the first block');
 
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
 
     leave();
-    await waitFor(() => fastify.realtime.countStreams() === 0, 'the stream to leave the hub');
+    await waitFor(() => fastify.realtime.countConnections() === 0, 'the stream to leave the hub');
   });
 
   // Over a socket: inject() has no connection to tear down, and its answer, gone before its head, never tells Fastify it
@@ -831,7 +831,7 @@ describe('openEventStream: leaving and closing', () => {
     await waitForQueuedRead(fastify);
     connection.socket.destroy();
     await connection.closed;
-    await waitFor(() => fastify.realtime.countStreams() === 0, 'the stream to leave the hub');
+    await waitFor(() => fastify.realtime.countConnections() === 0, 'the stream to leave the hub');
     limiter.release();
     await waitForIdleLimiter(fastify);
 

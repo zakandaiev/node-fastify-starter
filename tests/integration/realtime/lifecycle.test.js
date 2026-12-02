@@ -64,7 +64,7 @@ const REVOKE_CHANNEL = 'auth:revoke';
 
 const PULL_FAILED_MESSAGE = 'A stream could not read its feed: the next wake or catch-up tries again';
 const SLOW_CLIENT_MESSAGE = 'A stream was cut: its client does not read what it is sent';
-const STREAMS_CUT_MESSAGE = 'The close cut the streams that had not ended in time';
+const CONNECTIONS_CUT_MESSAGE = 'The close cut the connections that had not ended in time';
 const HANDLERS_CUT_MESSAGE = 'The close stopped waiting for the handlers still running';
 
 const CLOSE_BLOCK = freezeDeep({ comments: [], event: REALTIME_EVENT.CLOSE, data: JSON.stringify({ code: ERROR_CODE.SESSION_REVOKED }) });
@@ -270,7 +270,7 @@ async function notifyLater(fastify, userId, index) {
 }
 
 async function notifyUntilCut(fastify, userId, index = 1) {
-  if (fastify.realtime.countStreams() === 0) {
+  if (fastify.realtime.countConnections() === 0) {
     return index - 1;
   }
 
@@ -293,9 +293,9 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     const ending = await openStream(t, fastify, revoked);
     const going = await openStream(t, fastify, kept);
 
-    assert.equal(fastify.realtime.countStreams(), 2);
+    assert.equal(fastify.realtime.countConnections(), 2);
     assert.equal(await runInApp(fastify, () => revokeSession({ sid: revoked.sid, userId })), true);
-    assert.equal(fastify.realtime.countStreams(), 1, 'The stream leaves the hub with the revocation itself');
+    assert.equal(fastify.realtime.countConnections(), 1, 'The stream leaves the hub with the revocation itself');
 
     await ending.reader.waitForEnd();
     assertClosedAsRevoked(ending.reader);
@@ -323,7 +323,7 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
 
     await ending.reader.waitForEnd();
     assertClosedAsRevoked(ending.reader);
-    assert.equal(second.realtime.countStreams(), 1);
+    assert.equal(second.realtime.countConnections(), 1);
 
     const id = await notifyUser(first, userId);
 
@@ -344,7 +344,7 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     await reader.waitForEnd();
 
     assertClosedAsRevoked(reader);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
   });
 
   test('a revocation that comes while the stream still waits for its first read answers it with 200 and the event close alone, and the hub lets it go', async (t) => {
@@ -355,7 +355,7 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
 
     const opening = openStream(t, fastify, device);
 
-    await waitFor(() => fastify.realtime.countStreams() === 1, 'the stream to wait for its first read');
+    await waitFor(() => fastify.realtime.countConnections() === 1, 'the stream to wait for its first read');
     assert.equal(await runInApp(fastify, () => revokeSession({ sid: device.sid, userId: device.userId })), true);
 
     const { reader } = await opening;
@@ -363,7 +363,7 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     await reader.waitForEnd();
 
     assert.deepEqual(reader.events(), [CLOSE_BLOCK]);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
   });
 
   test('a session that Redis has marked "0" and one whose row is no longer live while Redis holds no mark, neither told by a message, keep their streams until the next wake, which ends both with the event close of SESSION_REVOKED while a live session of the user gets the notification that woke them', async (t) => {
@@ -380,14 +380,14 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     await readAppRows(fastify, REVOKE_ROW_SQL, { sid: unmarked.sid });
     await testRedis.admin.unlink(toRegistryKey(keyPrefix, unmarked.sid));
 
-    assert.equal(fastify.realtime.countStreams(), 3, 'Nothing tells a stream of its session until a pull asks');
+    assert.equal(fastify.realtime.countConnections(), 3, 'Nothing tells a stream of its session until a pull asks');
 
     const id = await notifyUser(fastify, userId);
 
     assertNotification(await waitForNotification(third.reader, id), id);
     await Promise.all([first, second].map(({ reader }) => reader.waitForEnd()));
     [first, second].forEach(({ reader }) => assertClosedAsRevoked(reader));
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
   });
 
   test('a stream whose session neither Redis nor the database can answer for stays open: its pull is skipped, taken neither for a revocation nor for a failure, and once both are back the next one sends what has come', { timeout: HANG_TIMEOUT_MS }, async (t) => {
@@ -417,7 +417,7 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     assert.equal(await runInApp(fastify, () => wakeStreams(device.userId)), false);
     await waitFor(() => fastify.db.getStats().activeCount === 2, 'the check of the next pull to wait for the database');
 
-    assert.deepEqual([fastify.realtime.countStreams(), reader.isEnded, reader.blocks.length], [1, false, 1]);
+    assert.deepEqual([fastify.realtime.countConnections(), reader.isEnded, reader.blocks.length], [1, false, 1]);
 
     databaseProxy.thaw();
     redisProxy.thaw();
@@ -446,14 +446,14 @@ describe('GET /api/v1/notifications/stream: the caps of a process', { skip: test
     const refused = await requestStreams(fastify, [first, second]);
 
     assertRefused(refused, { ...TOO_MANY_STREAMS, retryAfter: String(convertStringToWholeSeconds(fastify.config.realtime.reconnectDelay)) });
-    assert.deepEqual([fastify.realtime.countStreams(), opened.reader.isEnded], [1, false]);
+    assert.deepEqual([fastify.realtime.countConnections(), opened.reader.isEnded], [1, false]);
 
     opened.abort();
-    await waitFor(() => fastify.realtime.countStreams() === 0, 'the hub to let the stream go');
+    await waitFor(() => fastify.realtime.countConnections() === 0, 'the hub to let the stream go');
 
     const reopened = await openStream(t, fastify, second);
 
-    assert.deepEqual([fastify.realtime.countStreams(), reopened.reader.isEnded], [1, false]);
+    assert.deepEqual([fastify.realtime.countConnections(), reopened.reader.isEnded], [1, false]);
   });
 
   test('a stream past maxConnections of the process is refused with 503 SERVICE_UNAVAILABLE_ERROR and its Retry-After, whoever asks for it', async (t) => {
@@ -463,7 +463,7 @@ describe('GET /api/v1/notifications/stream: the caps of a process', { skip: test
     await openStream(t, fastify, owner);
 
     assertRefused(await requestStreams(fastify, [stranger, owner]), UNAVAILABLE);
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
   });
 
   test('a client that stops reading is cut once what its stream holds passes maxBufferedBytes: a warn line tells the bytes, the connection ends without the event close, and the hub gives its place to the next stream of the user', async (t) => {
@@ -500,7 +500,7 @@ describe('GET /api/v1/notifications/stream: the caps of a process', { skip: test
 
     const reopened = await openStream(t, fastify, device);
 
-    assert.deepEqual([fastify.realtime.countStreams(), reopened.reader.isEnded], [1, false]);
+    assert.deepEqual([fastify.realtime.countConnections(), reopened.reader.isEnded], [1, false]);
   });
 });
 
@@ -532,8 +532,8 @@ describe('GET /api/v1/notifications/stream: the close of the app', { skip: testR
     assert.ok(durationMs < CLOSE_LIMIT_MS, `the close took ${durationMs} ms`);
     assert.ok(new Set(retries).size > 1, `one retry for every stream: ${retries}`);
     assert.deepEqual(readers.map((reader) => reader.blocks.length), [2, 2, 2]);
-    assert.deepEqual([...findLogLines(sink, HANDLERS_CUT_MESSAGE), ...findLogLines(sink, STREAMS_CUT_MESSAGE)], []);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.deepEqual([...findLogLines(sink, HANDLERS_CUT_MESSAGE), ...findLogLines(sink, CONNECTIONS_CUT_MESSAGE)], []);
+    assert.equal(fastify.realtime.countConnections(), 0);
     await waitFor(async () => (await countListeners(fastify, REALTIME_WAKE_CHANNEL)) === 0, 'the subscription to the wakes to go');
   });
 
@@ -546,7 +546,7 @@ describe('GET /api/v1/notifications/stream: the close of the app', { skip: testR
 
     const opening = fetchStream(t, port, device);
 
-    await waitFor(() => fastify.realtime.countStreams() === 1, 'the stream to wait for its first read');
+    await waitFor(() => fastify.realtime.countConnections() === 1, 'the stream to wait for its first read');
     forgetLines(sink);
 
     const { durationMs } = await timeIt(() => fastify.close());
@@ -587,9 +587,9 @@ describe('GET /api/v1/notifications/stream: the close of the app', { skip: testR
     const closeTimeoutMs = convertStringToMs(SHORT_STREAM_CLOSE_TIMEOUT);
 
     assert.ok(durationMs >= closeTimeoutMs - EARLY_MS && durationMs < CLOSE_LIMIT_MS, `the close took ${durationMs} ms`);
-    assert.deepEqual(findLogLines(sink, STREAMS_CUT_MESSAGE).map((line) => [line.level, line.realtime]), [[LOG_LEVEL.WARN, { streamCount: 1 }]]);
+    assert.deepEqual(findLogLines(sink, CONNECTIONS_CUT_MESSAGE).map((line) => [line.level, line.realtime]), [[LOG_LEVEL.WARN, { connectionCount: 1 }]]);
     assert.deepEqual(findLogLines(sink, HANDLERS_CUT_MESSAGE), []);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
   });
 
   test('a client that leaves while its stream waits for the first read is let go at once: the hub no longer counts it, its handler ends, and the close that follows waits for nothing and writes no line above info', async (t) => {
@@ -602,12 +602,12 @@ describe('GET /api/v1/notifications/stream: the close of the app', { skip: testR
     const connection = await openRawConnection(port);
 
     await connection.write(toRawStreamRequest(device));
-    await waitFor(() => fastify.realtime.countStreams() === 1, 'the stream to wait for its first read');
+    await waitFor(() => fastify.realtime.countConnections() === 1, 'the stream to wait for its first read');
     forgetLines(sink);
     connection.socket.destroy();
 
     assert.equal(await connection.closed, '');
-    await waitFor(() => fastify.realtime.countStreams() === 0, 'the hub to let the stream go');
+    await waitFor(() => fastify.realtime.countConnections() === 0, 'the hub to let the stream go');
 
     const { durationMs } = await timeIt(() => fastify.close());
 

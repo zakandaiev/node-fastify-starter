@@ -167,7 +167,7 @@ function describeDetails(error, request, classification) {
     : describeForeignError(error, classification);
 }
 
-function describeFailure(error, request, appConfig) {
+export function describeFailure(error, request, appConfig) {
   const { code, statusCode } = classifyError(error);
 
   return {
@@ -252,17 +252,26 @@ function resetReply(request, reply) {
   reply.header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE);
 }
 
-// The body goes out as a string: serialized here, a failure lands in the catch of handleError,
-// and a response schema the route declares for this status can neither cut the envelope nor break it.
-function sendFailure(failure, request, reply, appConfig) {
-  const body = JSON.stringify(createEnvelope({
+// Without a code createEnvelope() builds a success.
+export function createFailureEnvelope(failure, requestId) {
+  if (!Object.hasOwn(ERROR_CATALOG, failure?.code)) {
+    throw new TypeError('createFailureEnvelope(failure, requestId) requires a failure of describeFailure(): a code of the catalog');
+  }
+
+  return createEnvelope({
     code: failure.code,
     message: failure.message,
     data: failure.data,
     validation: failure.validation,
-    requestId: request.id,
+    requestId,
     stack: failure.stack,
-  }));
+  });
+}
+
+// The body goes out as a string: serialized here, a failure lands in the catch of handleError,
+// and a response schema the route declares for this status can neither cut the envelope nor break it.
+function sendFailure(failure, request, reply, appConfig) {
+  const body = JSON.stringify(createFailureEnvelope(failure, request.id));
 
   resetReply(request, reply);
   copyHeaders(failure.headers, reply);
@@ -312,7 +321,7 @@ function sendFailureRedirect(location, request, reply) {
     .send();
 }
 
-function logFailure(error, failure, request) {
+export function logFailure(error, failure, request) {
   const validation = isNonEmptyArray(failure.validation)
     ? failure.validation.map((entry) => omit(entry, VALIDATION_LOG_OMITTED_KEYS))
     : undefined;

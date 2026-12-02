@@ -1,5 +1,5 @@
-import { AUTH_CHALLENGE } from '#core/auth/authenticate.js';
-import { isSessionAlive, isSessionKnownRevoked } from '#core/auth/registry.js';
+import { assertSessionNotRevoked } from '#core/auth/authenticate.js';
+import { isSessionAlive } from '#core/auth/registry.js';
 import { getContext } from '#core/context/index.js';
 import { AppError } from '#core/error/index.js';
 import { readReplayOverlapMs } from '#core/realtime/settings.js';
@@ -415,9 +415,7 @@ export async function openEventStream(request, reply, { feed, serialize } = {}) 
     throw new Error(`${SIGNATURE} requires the realtime plugin: the context has no hub of streams`);
   }
 
-  if (isSessionKnownRevoked(context, request.session.id)) {
-    throw new AppError(ERROR_CODE.SESSION_REVOKED, AUTH_CHALLENGE);
-  }
+  assertSessionNotRevoked(context, request.session.id);
 
   const state = createState({
     request,

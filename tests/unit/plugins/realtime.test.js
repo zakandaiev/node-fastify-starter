@@ -23,7 +23,7 @@ const REVOKE_CHANNEL = 'auth:revoke';
 
 const UNREADABLE_MESSAGE = 'A wake of the streams cannot be read';
 const HANDLER_FAILED_MESSAGE = 'A Redis message handler failed';
-const CLOSE_EXPIRED_MESSAGE = 'The close cut the streams that had not ended in time';
+const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
 
 // What another process, or an older version of this one, might put on the channel instead of the id of a user.
 const UNREADABLE_WAKES = Object.freeze(['not-a-user-id', JSON.stringify({ userId: uuidv7() })]);
@@ -191,7 +191,7 @@ describe('realtime plugin', () => {
     assert.ok(Object.isFrozen(fastify.context));
     assert.ok(Object.isFrozen(fastify.realtime));
     assert.deepEqual(response.json(), { hasHub: true });
-    assert.deepEqual([fastify.realtime.countStreams(), fastify.realtime.isClosing()], [0, false]);
+    assert.deepEqual([fastify.realtime.countConnections(), fastify.realtime.isClosing()], [0, false]);
   });
 
   test('opens no connection while the app is built and while it serves requests: the entrypoint connects', async (t) => {
@@ -249,7 +249,7 @@ describe('realtime plugin', () => {
     await runInApp(fastify, () => markSessionsRevoked([own.connection.sid]));
 
     assert.deepEqual([own, told, kept].map(({ calls }) => calls.ends), [[revoked], [revoked], []]);
-    assert.equal(fastify.realtime.countStreams(), 1);
+    assert.equal(fastify.realtime.countConnections(), 1);
   });
 
   test('starts the heartbeat and the catch-up of the hub once the app is ready, the catch-up in the context of the app with the hub in it', async (t) => {
@@ -298,7 +298,7 @@ describe('realtime plugin: the close of the app', () => {
     assert.deepEqual(streams.map(({ calls }) => calls.endStates), streams.map(() => [{ isListening: true, isRedisReady: true, isClosing: true }]));
     assert.ok(hints.every((retryMs) => Number.isInteger(retryMs) && retryMs >= min && retryMs <= max), `the hints ${hints} are not within ${min}..${max} ms`);
     assert.ok(new Set(hints).size > 1, `one hint for every stream: ${hints}`);
-    assert.equal(fastify.realtime.countStreams(), 0);
+    assert.equal(fastify.realtime.countConnections(), 0);
     assert.ok(findCommand(fake, UNSUBSCRIBE, wakeChannel));
   });
 
@@ -313,6 +313,6 @@ describe('realtime plugin: the close of the app', () => {
 
     assert.deepEqual([stuck.calls.destroys, done.calls.destroys], [1, 0]);
     assert.ok(durationMs >= SHORT_STREAM_CLOSE_MS - EARLY_MS && durationMs < SHORT_STREAM_CLOSE_MS + LATE_MS, `the close took ${durationMs} ms`);
-    assert.deepEqual(findLogLines(sink, CLOSE_EXPIRED_MESSAGE).map((line) => [line.level, line.realtime]), [[LOG_LEVEL.WARN, { streamCount: 1 }]]);
+    assert.deepEqual(findLogLines(sink, CLOSE_EXPIRED_MESSAGE).map((line) => [line.level, line.realtime]), [[LOG_LEVEL.WARN, { connectionCount: 1 }]]);
   });
 });

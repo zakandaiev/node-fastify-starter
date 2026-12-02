@@ -4,8 +4,8 @@ A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 
 with no build step. People sign in through OIDC providers such as Google and Telegram, without passwords. Included:
 cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and inbox notifications with a user's
 switches, emails and phones confirmed by a one-time code, SMS providers with failover and delivery reports, the inbox
-pushed live over SSE on a Redis bus, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled
-jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
+pushed live over SSE on a Redis bus, a WebSocket kit, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker
+with scheduled jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
@@ -168,7 +168,8 @@ A new module copies from existing ones: [RECIPES.md](docs/RECIPES.md#add-a-modul
 ## Docs
 
 - [GUIDE.md](docs/GUIDE.md): how the core works, its conventions and why, production, optional modules.
-- [RECIPES.md](docs/RECIPES.md): a module, a file field, a notification, a job, a provider, an alert channel, a backup.
+- [RECIPES.md](docs/RECIPES.md): a module, a file field, a WebSocket route, a notification, a job, a provider, an alert
+  channel, a backup.
 - [SECURITY.md](docs/SECURITY.md): what is protected, what is not, what the proxy in front must do.
 - [FRONTEND.md](docs/FRONTEND.md): the contract for a browser frontend.
 - [CORE-API.md](docs/CORE-API.md): the exports of `src/core` and `src/utils`.

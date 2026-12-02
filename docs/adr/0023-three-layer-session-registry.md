@@ -19,7 +19,8 @@ every process, also while Redis is down, without a query to the database on ever
 
 ## Consequences
 
-- Every process refuses a revoked session at once, or within the 2 seconds of its memory, and closes its streams.
+- Every process refuses a revoked session at once, or within the 2 seconds of its memory, and closes its streams and
+  sockets.
 - Block or delete a user only through the API, which revokes the sessions: a change in SQL leaves live marks in Redis
   until they end, up to the 10 minutes of an access token.
 - A revocation made while Redis is away may leave an old mark `1` there, which other processes trust until it ends.

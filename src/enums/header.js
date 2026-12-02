@@ -19,6 +19,7 @@ export const HEADER = Object.freeze({
   LOCATION: 'location',
   REQUEST_ID: 'x-request-id',
   RETRY_AFTER: 'retry-after',
+  SEC_WEBSOCKET_PROTOCOL: 'sec-websocket-protocol',
   SET_COOKIE: 'set-cookie',
   TRAILER: 'trailer',
   TRANSFER_ENCODING: 'transfer-encoding',

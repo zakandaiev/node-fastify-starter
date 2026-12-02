@@ -1,4 +1,5 @@
-import { authenticate } from '#core/auth/authenticate.js';
+import { assertSessionNotRevoked, authenticate } from '#core/auth/authenticate.js';
+import { markSessionsRevoked } from '#core/auth/registry.js';
 import { COOKIE } from '#enums/cookie.js';
 import { HEADER } from '#enums/header.js';
 import { SCOPE } from '#enums/scope.js';
@@ -10,12 +11,24 @@ import {
   NO_STORE,
 } from '#root/tests/helper/guard.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
-import { REVOKED_MARK, toBearer } from '#root/tests/helper/session.js';
+import {
+  isAliveIn,
+  REVOKED_MARK,
+  runInApp,
+  toBearer,
+} from '#root/tests/helper/session.js';
 import { uuidv7 } from '#utils/id.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const CHALLENGE = Object.freeze({ [HEADER.WWW_AUTHENTICATE]: BEARER });
+
+const REVOKED_SESSION = Object.freeze({
+  name: 'AppError',
+  code: 'SESSION_REVOKED',
+  statusCode: 401,
+  headers: CHALLENGE,
+});
 
 // Outside the contract and without security, so the auth plugin leaves its requests alone: only the call signs them in.
 const PROBE_URL = '/authenticate-probe';
@@ -110,5 +123,32 @@ describe('authenticate', () => {
     const responses = await Promise.all([{ cookies }, { headers }].map((request) => fastify.inject({ url: PROBE_URL, ...request })));
 
     assert.deepEqual(responses.map((response) => response.json()), responses.map(() => rejectedWith('SESSION_REVOKED')));
+  });
+});
+
+describe('assertSessionNotRevoked', () => {
+  test('refuses a session this process knows is revoked with SESSION_REVOKED that names the Bearer scheme, as authenticate() does, and passes another one with true', async (t) => {
+    const fastify = await buildOpenApp(t);
+    const [revokedSid, liveSid] = [uuidv7(), uuidv7()];
+
+    await runInApp(fastify, () => markSessionsRevoked([revokedSid]));
+
+    assert.throws(() => assertSessionNotRevoked(fastify.context, revokedSid), REVOKED_SESSION);
+    assert.equal(assertSessionNotRevoked(fastify.context, liveSid), true);
+  });
+
+  test('asks nobody: a mark "0" Redis holds counts only once a check of the session has read it', async (t) => {
+    const endedSid = uuidv7();
+    const fastify = await buildOpenApp(t, { marks: { [endedSid]: REVOKED_MARK } });
+
+    assert.equal(assertSessionNotRevoked(fastify.context, endedSid), true);
+    assert.equal(await isAliveIn(fastify, endedSid), false);
+    assert.throws(() => assertSessionNotRevoked(fastify.context, endedSid), REVOKED_SESSION);
+  });
+
+  test('requires the redis or the db of a context: what the process knows is kept for them', () => {
+    [undefined, {}].forEach((services) => {
+      assert.throws(() => assertSessionNotRevoked(services, uuidv7()), TypeError);
+    });
   });
 });

@@ -17,14 +17,15 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 - **[Tokens](GUIDE.md#91-tokens-and-their-transport):** httpOnly, host-only, `SameSite=Lax` cookies, `Secure` with
   `APP_PROTOCOL=https`: access for 10 minutes on `/api`, refresh for 30 days on its route; HS256; only a hash of the
   refresh token is stored.
-- **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH` or `DELETE` from an `Origin` outside
-  the app's and `APP_CORS_ORIGINS` is `403`; CORS serves that list alone: only origins you serve, never a dev server in
-  production. Keep every `GET` but a sign-in free of writes.
+- **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH`, `DELETE` or WebSocket upgrade from an
+  `Origin` outside the app's and `APP_CORS_ORIGINS` is `403`; CORS serves that list alone: only origins you serve, never
+  a dev server in production. Keep every `GET` but a sign-in free of writes; a socket's messages may write, as its
+  upgrade is checked.
 - **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
   as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
 - **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request and closes
-  the session's streams at once; Redis and the database both down give `503`. Block and delete through the API: SQL by
-  hand leaves sessions alive up to 10 minutes.
+  the session's streams and sockets at once; Redis and the database both down give `503`. Block and delete through the
+  API: SQL by hand leaves sessions alive up to 10 minutes.
 - **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
   link to its session, the landing page to this site. An email joins an account only when a provider confirmed it, and
   `APP_ADMIN_EMAILS` grants admin then alone. A user confirms their own email by a code mailed there; an address of the
@@ -32,11 +33,12 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
   Reads trust the token up to 10 minutes: block a user to cut access at once. A
-  [stream](GUIDE.md#live-updates) trusts the session, checked before every read, not the token.
+  [stream](GUIDE.md#live-updates) trusts the session, checked before every read, not the token. A socket trusts the
+  session, checked at each message and at the beat after a push; its scopes are those of its upgrade.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
   or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20,
-  an open of a stream 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps in the
-  database. A process holds 10 streams a user and 5,000 in all.
+  an open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps
+  in the database. A process holds 10 streams and sockets a user and 5,000 in all.
 - **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
   request only with an unused reCAPTCHA v3 token of its action, solved on a host of the allowed origins; it is checked
   after the limiter, auth and scopes, before the body. `POST /api/v1/users/me/phone/code` has one.
@@ -51,8 +53,8 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   leaves is told; the chat id is never answered or logged. A user's switches never silence a security notice or a code.
 - **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
   typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
-  `pattern` and `format` need `maxLength`; the response schema filters what leaves; a `5xx` in production hides its
-  error.
+  `pattern` and `format` need `maxLength`; the response schema filters what leaves, the `200` of each message and event
+  what a socket sends; a `5xx` in production hides its error.
 - **[SQL](GUIDE.md#63-the-lexer-and-the-operations-on-sql):** values bind by name, columns come from code; no `?`,
   executable comments, second statement or `LOAD DATA LOCAL`; an unsafe `sql_mode` stops the start.
 - **[Outbound calls](GUIDE.md#13-http-in-and-out):** a URL from outside goes through `fetchExternal()`: allowed hosts,
@@ -209,9 +211,11 @@ The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx ex
 - [ ] **Pass 12 MB bodies** to routes with files; buffer requests and cut slow clients: the app gives a request 2
   minutes.
 - [ ] **Limit requests and connections by address:** unknown paths, `OPTIONS`, foreign writes, `/upload/` and
-  `/api/v1/webhooks/` are limited nowhere else; a stream holds its connection for hours.
-- [ ] **Pass a stream unbuffered and wait for it longer than its 25 s heartbeat** (nginx honours the app's
-  `X-Accel-Buffering: no`; `proxy_read_timeout` 60 s).
+  `/api/v1/webhooks/` are limited nowhere else; a stream or a socket holds its connection for hours.
+- [ ] **Pass a stream unbuffered, and wait for a stream or a socket longer than its 25 s heartbeat** (nginx honours
+  the app's `X-Accel-Buffering: no`; `proxy_read_timeout` 60 s).
+- [ ] **Forward a WebSocket upgrade** with `Upgrade` and `Connection` over HTTP/1.1: the app takes no WebSocket over
+  HTTP/2 (RFC 8441).
 - [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` ends the session as a theft (nginx: no
   `proxy_next_upstream non_idempotent`).
 - [ ] **Leave the app's security and CORS headers alone:** a second `Access-Control-Allow-Origin` fails in the browser.

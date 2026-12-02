@@ -1,8 +1,10 @@
 import { TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
+import { parseRawResponse, sendRawRequest } from '#root/tests/helper/socket.js';
 import { decodeFormValue } from '#utils/encoding.js';
 import {
   hasBearerScheme,
   isHeaderToken,
+  isWebSocketUpgrade,
   readBearerToken,
   readCookie,
   readRequestOrigin,
@@ -297,5 +299,64 @@ describe('readRequestOrigin', () => {
     assert.equal(readRequestOrigin({ authorization: `Bearer ${TOKEN}` }), null);
     assert.equal(readRequestOrigin({ origin: undefined, referer: undefined }), null);
     assert.equal(readRequestOrigin(undefined), null);
+  });
+});
+
+describe('isWebSocketUpgrade', () => {
+  const RAW_REQUESTS = [
+    ['GET', 'Upgrade: websocket', true],
+    ['GET', 'UPGRADE: WebSocket', true],
+    ['GET', 'Upgrade: h2c', false],
+    ['POST', 'Upgrade: websocket', false],
+    ['GET', 'Accept: */*', false],
+  ];
+
+  function toRawRequest(method, header) {
+    return `${method} / HTTP/1.1\r\nHost: 127.0.0.1\r\n${header}\r\nConnection: close\r\n\r\n`;
+  }
+
+  test('takes a GET with Upgrade "websocket" in any case, as ws takes a handshake', () => {
+    ['websocket', 'WebSocket', 'WEBSOCKET'].forEach((upgrade) => {
+      assert.equal(isWebSocketUpgrade({ method: 'GET', headers: { upgrade } }), true, upgrade);
+    });
+  });
+
+  test('refuses another method, another protocol or a list of them, and a request without Upgrade or without a method', () => {
+    [
+      { method: 'POST', headers: { upgrade: 'websocket' } },
+      { method: 'HEAD', headers: { upgrade: 'websocket' } },
+      { method: 'get', headers: { upgrade: 'websocket' } },
+      { method: 'GET', headers: { upgrade: 'h2c' } },
+      { method: 'GET', headers: { upgrade: 'websocket, h2c' } },
+      { method: 'GET', headers: { upgrade: '' } },
+      { method: 'GET', headers: { upgrade: ['websocket'] } },
+      { method: 'GET', headers: { connection: 'upgrade' } },
+      { method: 'GET' },
+      { headers: { upgrade: 'websocket' } },
+      {},
+      null,
+      undefined,
+    ].forEach((request) => assert.equal(isWebSocketUpgrade(request), false, inspect(request)));
+  });
+
+  test('reads a request of Fastify and the request of Node under it alike', async (t) => {
+    const fastify = createFastify();
+
+    t.after(() => fastify.close());
+    fastify.route({
+      method: ['GET', 'POST'],
+      url: '/',
+      handler: async (request) => [isWebSocketUpgrade(request), isWebSocketUpgrade(request.raw)],
+    });
+    await fastify.listen({ host: '127.0.0.1', port: 0 });
+
+    const { port } = fastify.server.address();
+    const answers = await Promise.all(RAW_REQUESTS.map(([method, header]) => sendRawRequest(port, toRawRequest(method, header))));
+
+    answers.forEach((answer, index) => {
+      const [method, header, expected] = RAW_REQUESTS[index];
+
+      assert.deepEqual(JSON.parse(parseRawResponse(answer).body), [expected, expected], `${method} ${header}`);
+    });
   });
 });

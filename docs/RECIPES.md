@@ -175,6 +175,88 @@ the client side: [FRONTEND](FRONTEND.md#files).
    storage root of its own. Prove JSON and form alike, `null` and a missing field, the replaced and deleted files gone,
    no EXIF, and no file left by a refusal.
 
+## Add a WebSocket route
+
+A socket carries messages both ways: the page asks, the server answers and pushes ([GUIDE](GUIDE.md#live-updates)).
+What a page must not miss is a feed over SSE, as the inbox is. The core has no socket route: this one is the chat of a
+`rooms` module made by [Add a module](#add-a-module), whose entity `roomMessage` has `id`, `roomId`, `userId`, `text`
+and `createdAt`. The page side: [FRONTEND](FRONTEND.md#live-updates).
+
+1. **The names**: the types of `src/enums/room.js`; `error` is taken by the frames of a failure.
+
+   ```js
+   export const ROOM_MESSAGE = Object.freeze({ JOIN: 'room.join', SAY: 'room.say' });
+   export const ROOM_EVENT = Object.freeze({ MESSAGE: 'room.message' });
+   ```
+
+2. **The service** keeps the sockets of its process by room, in a `Map`. `enterRoom({ socket, roomId })` reads the last
+   messages of a room the user is in (`user_id` in the `WHERE`, `404` otherwise) and adds the socket;
+   `addRoomMessage({ userId, roomId, text })` inserts the row and, in `afterCommit()`, pushes it to the sockets of the
+   room: `socket.send(ROOM_EVENT.MESSAGE, message)`; `leaveRooms(socket)` drops the socket. That reaches one process:
+   with replicas, publish the room id after the commit on a channel of the module, and let each process read the new
+   rows and push them, as `wakeStreams()` of `src/core/realtime/bus.js` does for the streams.
+3. **`controller.js`** holds each handler with its schema right below, then the socket:
+
+   ```js
+   const MESSAGE_FIELDS = Object.keys(roomMessageSchema.properties);
+
+   export function joinRoom(socket, { roomId }) {
+     return enterRoom({ socket, roomId });
+   }
+
+   export const joinRoomSchema = createSchema(roomMessageSchema)
+     .body(['roomId'], { required: ['roomId'] })
+     .response(HTTP_STATUS.OK, { data: MESSAGE_FIELDS, format: 'array' })
+     .build();
+
+   export function sayInRoom(socket, { roomId, text }) {
+     return addRoomMessage({ userId: socket.user.id, roomId, text });
+   }
+
+   export const sayInRoomSchema = createSchema(roomMessageSchema)
+     .body(['roomId', 'text'], { required: ['roomId', 'text'] })
+     .response(HTTP_STATUS.OK, { data: ['id', 'createdAt'] })
+     .build();
+
+   export const roomMessageEventSchema = createSchema(roomMessageSchema)
+     .response(HTTP_STATUS.OK, { data: MESSAGE_FIELDS })
+     .build();
+
+   export const roomSocket = defineSocket({
+     messages: {
+       [ROOM_MESSAGE.JOIN]: { schema: joinRoomSchema, handler: joinRoom },
+       [ROOM_MESSAGE.SAY]: { schema: sayInRoomSchema, handler: sayInRoom },
+     },
+     events: { [ROOM_EVENT.MESSAGE]: roomMessageEventSchema },
+     onClose: leaveRooms,
+   });
+   ```
+
+   - A handler gets the `socket`, `{ user: { id }, params, query, send }`, and the `data` its `body` checked
+     (`undefined` without a `body`). What it returns answers a message with an `id`, cut by the `200`
+     (`.response(200)` alone answers `data: null`); what it throws is an error frame, and the socket stays.
+   - It runs in the context of the upgrade, outside any transaction, one message of the socket at a time. The socket
+     has no scopes: judge rights by the database.
+   - `onOpen(socket)` runs before the first message and may send; `onClose(socket)` runs once, after every message
+     that still runs, and sends nothing. `defineSocket()` checks the definition when the module loads.
+4. **`index.js`** declares a `GET`, here `/api/v1/rooms/socket`:
+
+   ```js
+   export default async function useRoomRoutes(fastify) {
+     fastify.get('/socket', {
+       websocket: true,
+       security: { auth: true, rateLimit: fastify.config.rateLimit.routes.stream },
+     }, roomSocket);
+   }
+   ```
+
+   It needs `auth: true` and a limit of its own. `scopes` and a schema of `params`, `query` or `headers` are checked at
+   the upgrade; a body or response schema stops the start.
+5. **The tests** declare the route on the built app before `listen()` and talk to it through `openSocket()` and
+   `upgradeRaw()` of `tests/helper/websocket.js`: copy `tests/unit/core/realtime/socket.test.js`, and
+   `tests/integration/realtime/socket.test.js` for a handler that writes. Prove an answer cut by its `200`, the push to
+   another socket of the room, an error frame for invalid `data`, and `404` for a room the user is not in.
+
 ## Add a notification type
 
 A notification is a row of `notifications` per channel: `web` is the inbox, `email`, `sms` and `telegram` go through the worker
@@ -412,13 +494,20 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `isClientErrorStatus()` of `src/core/http/index.js`, `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`,
   `IDEMPOTENCY_KEY`, the `idempotency` of `POST /api/v1/groups`, the idempotency keys in the eviction advice of
   `src/core/health/index.js`, `tests/helper/idempotency.js` and the tests that name them.
-- **The live stream** of the inbox costs one Redis publish per inbox notification until a page opens it. Gone:
-  `src/plugins/220.realtime.js`, `src/core/realtime/`, `src/config/realtime.js`, `src/enums/realtime-event.js`,
-  `src/utils/sse.js`, `createEndGate()` of `src/utils/async.js`, `realtime` of the context, the `stream` preset, the
-  wake in `notify()`, `listenToRevokedSessions()` with the listeners it fills and `tellListeners()`, and
-  `isSessionKnownRevoked()` of `src/core/auth/registry.js`, `notificationFeed` with the four reads under it,
-  `GET /api/v1/notifications/stream`, `LAST_EVENT_ID`, `X_ACCEL_BUFFERING`, `ACCEL_BUFFERING_OFF`, `EVENT_STREAM`,
-  `NO_STORE_NO_TRANSFORM`, `tests/helper/sse.js` and the tests that name them.
+- **The live stream** of the inbox costs one Redis publish per inbox notification until a page opens it. The WebSocket
+  kit, which uses its hub, goes first. Gone: `src/plugins/220.realtime.js`, `src/core/realtime/`,
+  `src/config/realtime.js`, `src/enums/realtime-event.js`, `src/utils/sse.js`, `createEndGate()` of
+  `src/utils/async.js`, `realtime` of the context, the `stream` preset, the wake in `notify()`,
+  `listenToRevokedSessions()` with the listeners it fills and `tellListeners()`, and `isSessionKnownRevoked()` of
+  `src/core/auth/registry.js` with `assertSessionNotRevoked()` of `src/core/auth/authenticate.js`, `notificationFeed`
+  with the four reads under it, `GET /api/v1/notifications/stream`, `LAST_EVENT_ID`, `X_ACCEL_BUFFERING`,
+  `ACCEL_BUFFERING_OFF`, `EVENT_STREAM`, `NO_STORE_NO_TRANSFORM`, `tests/helper/sse.js` and the tests that name them.
+- **The WebSocket kit** serves only routes with `websocket: true`, and the core has none. Gone:
+  `src/plugins/015.websocket.js`, `socket.js` and `socket-definition.js` of `src/core/realtime/`, `src/enums/socket.js`,
+  `socket` of `src/config/realtime.js` with its check in `settings.js`, the members of the hub (`join()`, the exported
+  `assertRoom()`), `SOCKET_DECORATOR`, `SOCKET_HANDLER` and `assertSocketRoute()` with the other `websocket` cases of
+  `src/core/schema/route.js`, `isWebSocketUpgrade()` with its condition in `src/plugins/110.origin-check.js`,
+  `SEC_WEBSOCKET_PROTOCOL`, `@fastify/websocket`, `tests/helper/websocket.js` and the tests that name them.
 - **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
   its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
   and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone

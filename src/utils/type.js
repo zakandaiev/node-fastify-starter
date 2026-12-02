@@ -1,5 +1,10 @@
 const NUMERIC_REGEXP = /^-?\d+(\.\d+)?$/;
 
+const PROTO_KEY = '__proto__';
+const CONSTRUCTOR_KEY = 'constructor';
+const PROTOTYPE_KEY = 'prototype';
+const PROTOTYPE_KEY_MESSAGE = 'The JSON holds a key that names a prototype';
+
 export function isArray(value) {
   return Array.isArray(value);
 }
@@ -99,15 +104,25 @@ export function isStringValidJson(value) {
   }
 }
 
+// The keys the JSON body parser of a route refuses: Object.assign() or a merge of the result would take them for the
+// prototype. A reviver sees each key decoded, "\u005f_proto__" as "__proto__", and its throw ends the parse.
+function refusePrototypeKey(key, value) {
+  if (key === PROTO_KEY || (key === CONSTRUCTOR_KEY && isObject(value) && Object.hasOwn(value, PROTOTYPE_KEY))) {
+    throw new SyntaxError(PROTOTYPE_KEY_MESSAGE);
+  }
+
+  return value;
+}
+
 // The object a JSON text holds, or null: for an answer that may be anything. The error of the parse is not passed on:
 // it quotes the text around the place it failed.
-export function parseJsonObject(value) {
+export function parseJsonObject(value, { isPrototypeKeyRefused = false } = {}) {
   if (!isString(value)) {
     return null;
   }
 
   try {
-    const parsed = JSON.parse(value);
+    const parsed = JSON.parse(value, isPrototypeKeyRefused ? refusePrototypeKey : undefined);
 
     return isObject(parsed)
       ? parsed

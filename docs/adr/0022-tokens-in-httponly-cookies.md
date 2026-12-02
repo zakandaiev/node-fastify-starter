@@ -16,6 +16,8 @@ A token the page can read, any script on the page can send away; curl, Swagger a
   its last use and 90 days from the sign-in at most, and is replaced at every use; the database keeps only its SHA-256.
 - Cookies are `SameSite=Lax`, as a sign-in comes back from its provider by a navigation, and `Secure` with `https`.
   `plugins/110.origin-check.js` closes CSRF: a write with an `Origin` (or `Referer`) not allowed is `403 ORIGIN_ERROR`.
+- A WebSocket upgrade passes the same Origin check, and a socket signs in as a request does, by the cookie of its
+  upgrade (a server by `Authorization`), never by a token in its URL or a subprotocol.
 
 ## Consequences
 

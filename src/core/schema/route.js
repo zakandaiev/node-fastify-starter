@@ -6,7 +6,7 @@ import { isJsonField, rememberSourceSchema } from '#core/schema/docs.js';
 import { withFileFields } from '#core/schema/files.js';
 import { guardRouteSchema } from '#core/schema/finite.js';
 import { gateRouteSchema } from '#core/schema/gate.js';
-import { REQUEST_PARTS } from '#core/schema/walk.js';
+import { BODY_PART, REQUEST_PARTS } from '#core/schema/walk.js';
 import { FILE_OPTIONS, readFileOptions } from '#core/upload/options.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_METHOD, MUTATING_METHODS } from '#enums/http-method.js';
@@ -62,16 +62,22 @@ const ROUTE_HOOK_NAMES = Object.freeze([
   'onRequestAbort',
 ]);
 
-// Put on requests by the auth plugin, the guard of scopes, the limiter, the captcha, idempotency and multipart plugins
-// alone. A scope opened before such a plugin has none, whatever it decorates itself.
+// Put on requests by the auth plugin, the guard of scopes, the limiter, the captcha, idempotency, multipart and websocket
+// plugins alone. A scope opened before such a plugin has none, whatever it decorates itself.
 export const AUTH_DECORATOR = Symbol('auth');
 export const SCOPES_DECORATOR = Symbol('scopes');
 export const RATE_LIMIT_DECORATOR = Symbol('rate limit');
 export const CAPTCHA_DECORATOR = Symbol('captcha');
 export const IDEMPOTENCY_DECORATOR = Symbol('idempotency');
 export const FILES_DECORATOR = Symbol('files');
+export const SOCKET_DECORATOR = Symbol('socket');
+
+// The mark defineSocket() puts on the handler it builds.
+export const SOCKET_HANDLER = Symbol('socket handler');
 
 const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METHOD.PATCH]);
+
+const SOCKET_REFUSED_PARTS = Object.freeze([BODY_PART, 'response']);
 
 // A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
 const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency']);
@@ -226,7 +232,7 @@ function findJsonMedia(content) {
 }
 
 // A response described by media type carries "data" only when it is JSON: a file or a stream has none.
-function hasTypedData(response) {
+export function hasTypedData(response) {
   if (!isObject(response) || !isObject(response.content)) {
     return isFilter(readEnvelopeData(response));
   }
@@ -275,7 +281,10 @@ export function assertRouteContract(routeOptions) {
   }
 
   assertSecurity(routeOptions);
-  assertResponse(routeOptions);
+
+  if (routeOptions.websocket !== true) {
+    assertResponse(routeOptions);
+  }
 }
 
 function readPartSchemas(part) {
@@ -526,6 +535,61 @@ function assertGuard(fastify, routeOptions) {
   }
 }
 
+// The plugin makes a socket route of any truthy websocket, and of a route with wsHandler whatever its websocket.
+function assertSocketForm(routeOptions) {
+  const { websocket, wsHandler, handler } = routeOptions;
+  const isSocketHandler = handler?.[SOCKET_HANDLER] === true;
+
+  if (wsHandler !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} names wsHandler, which skips defineSocket(): declare a socket route with websocket: true and the handler of defineSocket()`);
+  }
+
+  if (websocket !== undefined && websocket !== true) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket other than true, the one form it takes`);
+  }
+
+  if (websocket === true && !isSocketHandler) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket: true and a handler defineSocket() did not build: the plugin would hand it a raw socket, outside the limits, the session checks and the hub of the kit`);
+  }
+
+  if (websocket !== true && isSocketHandler) {
+    throw new Error(`${formatRoute(routeOptions)} has a handler of defineSocket() without websocket: true: Fastify would call it with (request, reply)`);
+  }
+
+  return true;
+}
+
+// No method check: the plugin refuses all but GET, and a rule of GET alone would refuse the HEAD twin, which keeps
+// websocket: true.
+function assertSocketRoute(fastify, routeOptions) {
+  assertSocketForm(routeOptions);
+
+  if (routeOptions.websocket !== true) {
+    return false;
+  }
+
+  const { auth, rateLimit } = routeOptions.security ?? {};
+  const part = SOCKET_REFUSED_PARTS.find((name) => routeOptions.schema?.[name] !== undefined);
+
+  if (auth !== true) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket: true without auth: true: the hub keeps a socket by its user and session`);
+  }
+
+  if (!isObject(rateLimit)) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket: true without a limit of its own in security.rateLimit: the tier would count a loop of reconnects against the rest of the API, and false would count nothing; config.rateLimit.routes.stream fits`);
+  }
+
+  if (part !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket: true and a "${part}" schema: an upgrade has no body and answers no JSON, and defineSocket() checks and filters each message by schemas of its own`);
+  }
+
+  if (fastify?.hasRequestDecorator(SOCKET_DECORATOR) === false) {
+    throw new Error(`${formatRoute(routeOptions)} has websocket: true and is out of reach of the websocket plugin, which serves the sockets of what is declared after it, in scopes opened after it`);
+  }
+
+  return true;
+}
+
 // Plugins push hooks of their own into the lists of a route (compress, the limiter): a list its author shares between
 // routes would collect those of every route, and a frozen one would fail the start. Each route gets lists of its own.
 function copyRouteHooks(routeOptions) {
@@ -581,6 +645,15 @@ function expandFiles(fastify, routeOptions, upload) {
   return source;
 }
 
+// The docs show the source, and the websocket plugin hides a socket route by a flag on the route schema alone.
+function readSourceSchema(routeOptions, fileSource) {
+  const source = fileSource ?? routeOptions.schema;
+
+  return routeOptions.websocket === true
+    ? { ...source, hide: true }
+    : source;
+}
+
 // Synchronous: Fastify ignores the promise of an async onRoute hook, and the route would go live unchecked.
 // The schema is replaced, never changed in place: the HEAD twin of a GET route gets the original options again.
 export function createRouteHook({ apiPrefix, healthPrefix } = {}, { upload } = {}) {
@@ -593,11 +666,12 @@ export function createRouteHook({ apiPrefix, healthPrefix } = {}, { upload } = {
   function checkRoute(routeOptions) {
     copyRouteHooks(routeOptions);
     assertGuard(this, routeOptions);
+    assertSocketRoute(this, routeOptions);
 
     const fileSource = expandFiles(this, routeOptions, upload);
 
     if (isObject(routeOptions.schema)) {
-      const source = fileSource ?? routeOptions.schema;
+      const source = readSourceSchema(routeOptions, fileSource);
 
       assertSynchronous(routeOptions);
       routeOptions.schema = rememberSourceSchema(prepareRouteSchema(routeOptions), source);

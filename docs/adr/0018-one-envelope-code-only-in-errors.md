@@ -16,7 +16,8 @@ field, whatever route or layer made the answer.
 - `code` is in errors only, from the catalog `src/enums/error-code.js`. A general code ends with `_ERROR`; a state or a
   business conflict does not (`SESSION_REVOKED`, `CONTACT_TAKEN`).
 - A route answers through `reply.ok()`, `reply.list()`, `reply.created()`, `reply.noContent()` or `reply.fail()`, never
-  a `reply.send({ … })` of its own; a redirect, a stream and a file are the exceptions.
+  a `reply.send({ … })` of its own; a redirect, a stream, a file and a socket's frames (the envelope plus `type` and
+  `id`) are the exceptions.
 
 ## Consequences
 

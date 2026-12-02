@@ -6,24 +6,30 @@ function assertWindows(windows, signature) {
   }
 }
 
-// A fixed window for each key: the first event of a window passes and takes the count of those held back since
-// the last one that passed; the rest of the window is counted. The caller owns the map, its keys and its clock.
-export function takeWindowSlot(windows, key, { windowMs, now } = {}) {
-  assertWindows(windows, 'takeWindowSlot(windows, key, { windowMs, now })');
+// A fixed window for each key: the first max events of a window pass, and the rest of it is counted. An event that
+// passes takes the count of those held back since the last one that passed. The caller owns the map, its keys and its
+// clock.
+export function takeWindowSlot(windows, key, { windowMs, now, max = 1 } = {}) {
+  assertWindows(windows, 'takeWindowSlot(windows, key, { windowMs, now, max })');
 
-  if (!isPositiveInteger(windowMs) || !isNumber(now)) {
-    throw new TypeError('takeWindowSlot(windows, key, { windowMs, now }) requires a window of whole milliseconds above zero and the time now');
+  if (!isPositiveInteger(windowMs) || !isNumber(now) || !isPositiveInteger(max)) {
+    throw new TypeError('takeWindowSlot(windows, key, { windowMs, now, max }) requires a window of whole milliseconds above zero, the time now and a whole max above zero');
   }
 
   const entry = windows.get(key);
+  const isOpen = entry !== undefined && now < entry.until;
 
-  if (entry !== undefined && now < entry.until) {
+  if (isOpen && entry.passedCount >= max) {
     entry.suppressedCount += 1;
 
     return { isAllowed: false, suppressedCount: 0 };
   }
 
-  windows.set(key, { until: now + windowMs, suppressedCount: 0 });
+  const nextEntry = isOpen
+    ? { until: entry.until, suppressedCount: 0, passedCount: entry.passedCount + 1 }
+    : { until: now + windowMs, suppressedCount: 0, passedCount: 1 };
+
+  windows.set(key, nextEntry);
 
   return { isAllowed: true, suppressedCount: entry?.suppressedCount ?? 0 };
 }
@@ -38,7 +44,11 @@ export function addWindowCount(windows, key, count) {
 
   const entry = windows.get(key);
 
-  windows.set(key, { until: entry?.until ?? 0, suppressedCount: (entry?.suppressedCount ?? 0) + count });
+  windows.set(key, {
+    until: entry?.until ?? 0,
+    suppressedCount: (entry?.suppressedCount ?? 0) + count,
+    passedCount: entry?.passedCount ?? 0,
+  });
 
   return true;
 }

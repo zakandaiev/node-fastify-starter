@@ -137,14 +137,16 @@ function (a synchronous throw is an `uncaughtException`, not a failed start) exp
 with a unique `name` (autoload silently merges duplicates). A plugin that brings a service decorates `fastify`, adds
 the service to the context and closes it in `onClose`. A folder loads after every file; a name starting with `_` is
 skipped. `000.error-handler.js` comes first, since a route keeps the error handler its scope had when it loaded.
+`015.websocket.js` comes before any plugin that may refuse a request, or the socket of a refused upgrade outlives its
+client and holds the close.
 
 - **Hook returns**: `onError`, `onSend` and `preSerialization` return only a new payload, `preParsing` the stream it
   got, `onReady` and `preClose` nothing. Fastify takes any returned value for a body or an error: `return false` there
   is a bug.
 - **Fatal errors**: `handleFatalErrors()` turns an uncaught exception or unhandled rejection into a `fatal` log, the
   alert `Process failed` and a graceful exit with code 1, forced after 15 s.
-- **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; open streams end at once
-  ([§15](#live-updates)); running handlers get 5 s; then the database and Redis close.
+- **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; open streams and sockets
+  end at once ([§15](#live-updates)); running handlers get 5 s; then the database and Redis close.
 - The worker loads no plugins: it builds its context from the same factories.
 
 ### Routes
@@ -159,7 +161,8 @@ routes of the core.
   `data`, or the start fails.** Typed means `fast-json-stringify` can filter it at every depth: objects list
   `properties`, arrays type `items`, scalars name a `type`; `{}`, `additionalProperties: true`, an untyped `enum`,
   `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt: they declare
-  `.response(200, { mediaType })`.
+  `.response(200, { mediaType })`. A socket route declares none: each message has its own
+  ([§15](#live-updates)).
 - Versions are not inherited: `routes/v2/` holds only the endpoints that change.
 
 ## 6. The database
@@ -362,9 +365,9 @@ mode a 5xx but 503 carries `meta.stack`.
 - **A success has no `code`.** General codes end in `_ERROR`; states and conflicts (`SESSION_REVOKED`,
   `NO_CHANGES`) do not. A frontend shows text by `code`, never `message`.
 - **JSON goes out only through `reply.ok()`, `reply.list(query.getAll())`, `reply.created()`, `reply.noContent()` and
-  `reply.fail()`**; redirects, streams and files are the exceptions, and a replay of an idempotent request ([§11])
-  sends the envelope it keeps with the id of the retry. `ok`, `created` and `list` throw when the response schema lacks
-  their status.
+  `reply.fail()`**; redirects, streams, files and socket frames ([§15](#live-updates)) are the exceptions, and a replay
+  of an idempotent request ([§11]) sends the envelope it keeps with the id of the retry. `ok`, `created` and `list`
+  throw when the response schema lacks their status.
 - **`reply.fail()` throws**: on the stack of a handler or hook only. In a stream, timer or emitter callback the throw
   kills the process; use `reply.send(error)` there.
 - A route reached by browser navigation names its failure page in `config.failureLocation(code, request)`: an error
@@ -410,8 +413,8 @@ never the truth ([FRONTEND](FRONTEND.md#the-session)). `GET /api/v1/auth/me` giv
 
 A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth: revoked is
 `401 SESSION_REVOKED`, no answer from Redis or the database is `503`, never 401. A revocation writes `revoked_at`,
-marks Redis and tells every instance, which closes the session's streams at once. A change of groups reaches a person
-at their next refresh (within 10 minutes), or at once by revoking their sessions.
+marks Redis and tells every instance, which closes the session's streams and sockets at once. A change of groups
+reaches a person at their next refresh (within 10 minutes), or at once by revoking their sessions.
 
 ### 9.4 Refresh: theft and races
 
@@ -428,7 +431,7 @@ at their next refresh (within 10 minutes), or at once by revoking their sessions
 
 `GET /api/v1/sessions` lists them; `DELETE /api/v1/sessions/:id` ends one, `DELETE /api/v1/sessions` with
 `?except=current` or `?scope=all` several, `POST /api/v1/auth/logout` this one. A user keeps at most 5 live sessions;
-a new one ends the one idle longest. An open stream is no activity: it ends with its session.
+a new one ends the one idle longest. An open stream or socket is no activity: it ends with its session.
 
 - **Lock order**: `users` rows first (actor and target in key order: `lockUsers()`, `lockActorAndUser()`), then
   `groups`, then the flow's own rows.
@@ -519,13 +522,18 @@ fastify.patch('/:id', {
   `409 REQUEST_IN_PROGRESS` with `Retry-After`, another request under the key `409 IDEMPOTENCY_KEY_REUSED`, a
   malformed key `400`. The records live in the main Redis, and each process keeps its own in memory too, for the time
   Redis is away. Not for an answer with a countdown or a one-time link.
+- `websocket: true` makes a socket route ([§15](#live-updates)): a `GET` whose handler `defineSocket()` builds (no
+  other route takes one), with `auth: true` and a `rateLimit` of its own (`config.rateLimit.routes.stream` fits),
+  without a body or response schema or `wsHandler`. `scopes` and the schemas of params, query and headers are checked
+  at the upgrade; Swagger leaves the route out.
 - `auth`, `scopes`, the idempotency key and `captcha` run in `onRequest` in that order, before the body is parsed or
   files stored; the key is claimed once the body is valid. A route outside the contract adds `fastify.guard.auth` and
   `fastify.guard.scope(…)` as hooks.
 
-**The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` (or else `Referer`) is not in
-`config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a browser, and browsers
-send `Origin`. Nothing proves a request comes from your frontend ([SECURITY](SECURITY.md#what-is-not-protected)).
+**The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE`, and a WebSocket upgrade, whose `Origin` (or else
+`Referer`) is not in `config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a
+browser, and browsers send `Origin`. Nothing proves a request comes from your frontend
+([SECURITY](SECURITY.md#what-is-not-protected)).
 
 ## 12. Rate limit
 
@@ -535,7 +543,7 @@ minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
 minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
 cached public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a
-stream, [§15](#live-updates)).
+stream or a socket, [§15](#live-updates)).
 
 - The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP.
 - One counter per request: `security.rateLimit` replaces the tier.
@@ -734,6 +742,41 @@ whose data is the item of the list.
 - Per process: 10 streams a user (`429`), 5,000 in all (`503`), the reads on 2 connections of the pool, a comment
   every 25 s, a client that does not read cut past 256 KiB. A close ends each stream with its own `retry` of 3–13 s.
 
+**WebSocket**: a module adds a route of messages both ways with `defineSocket()` of `src/core/realtime/socket.js`
+([RECIPES](RECIPES.md#add-a-websocket-route)); the core has none. An event a page must not miss goes through a feed
+over SSE instead.
+
+- **Declared**: a `GET` with `websocket: true` ([§11]) whose handler is
+  `defineSocket({ messages, events, onOpen, onClose })`. A message type maps to `{ schema, handler }`: the `body` of a
+  `createSchema()` result checks its `data` (without a `body` the handler gets `undefined`), its `200` cuts the answer.
+  An event type maps to a schema whose `200` cuts each push. `handler(socket, data)` runs in the context of the
+  upgrade, outside any transaction; `socket` is `{ user: { id }, params, query, send }`.
+- **Frames** are text JSON. In: `{ type, id, data }`, other keys ignored; `id` is 1 to 36 printable ASCII characters
+  without spaces. An answer is `{ type, id, status, data }`, the envelope of [§8] without `meta`; a push has no `id`. A
+  message with `id` gets exactly one answer, what its handler returns or an error; one without is answered only when it
+  fails. The messages of a socket run one at a time, in order; pushes go out between them. Those the page sent before
+  its close still run, unanswered, and `onClose` runs once after them; once the server closes or cuts the socket, those
+  still waiting are dropped.
+- **A failure is an error frame**, and the socket stays: `type: "error"` with the `id` and the body an HTTP error would
+  have (`validation[]` for invalid `data`, `NOT_FOUND_ERROR` for an unknown type, `meta.requestId` of the upgrade),
+  logged and alerted as the failure of a request. A throw of `onOpen` closes the socket, the code as its reason: `4401`
+  for a 401, `1011` for a 5xx, `1008` for the rest.
+- **Limits**: past 16 KiB a message the socket closes with `1009`; past 60 messages in 10 s or 60 in progress, `1008`
+  (`RATE_LIMIT_ERROR`); on binary, `1003`; on a malformed frame (no JSON object, no string `type`, a bad `id`, a
+  `__proto__` or `constructor.prototype` key at any depth), `1008` (`BAD_REQUEST_ERROR`). A client that reads nothing
+  is cut past 256 KiB, one that missed the pong of a beat (25 s) at the next. Sockets count in the caps of streams. A
+  refused handshake gets an HTTP answer before the `101`: `403` (Origin), `401` (auth, a known revoked session), `429`
+  (the limiter, the cap of a user), `503` (the cap of the process, pressure, the close), `400` (a subprotocol). A close
+  sends `1001` and cuts what is still open 1 s later.
+- **The session** is checked before each message and at the beat after a push: a revoked one closes the socket with
+  `4401` (`SESSION_REVOKED`), and a revocation does so at once. With Redis and the database both away a message gets an
+  error frame `503`, and the socket stays. The scopes are those of the upgrade for the life of the socket, so a handler
+  judges rights by the database.
+- **Pushes**: `socket.send(type, data)` from a handler, or from module state that `onOpen` fills and `onClose` empties;
+  it returns `false` once the socket is closing, and throws for a type `events` lacks or data its `200` cannot
+  serialize: in a timer or emitter callback, catch it, or the throw kills the process. It reaches the sockets of its
+  process: another process needs a doorbell of the module, as `realtime:wake` is for the streams.
+
 ## 16. Alerts
 
 `alert()` tells the administrators of a failure; any process calls it, in a context.
@@ -834,7 +877,8 @@ A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on
 - **Headers**: in prod a CSP that allows nothing (`default-src 'none'`; none in dev mode, for Swagger UI),
   `X-Frame-Options: DENY`, and helmet's defaults.
 - **CORS** echoes only `config.cors.allowedOrigins`, with credentials.
-- **Compression** applies to answers only, never to `text/event-stream`; request bodies are never decompressed.
+- **Compression** applies to answers only, never to `text/event-stream` or WebSocket frames; request bodies are never
+  decompressed.
 - Secrets compare with `timingSafeEqual()`.
 - **Audit**: `writeAudit()` writes an `audit_logs` row inside `withTransaction()` only, so it commits with the action.
   `action` is a constant of `src/enums/audit-action.js`; `meta` is masked. Only real changes are audited, never
@@ -901,7 +945,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | No. | Module | Notes |
 |---|---|---|
 | 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
-| 20 | Realtime: SSE, WebSocket | SSE built: [§15](#live-updates); WebSocket: the same bus and hub, the Origin check on the upgrade |
+| 20 | Realtime: SSE, WebSocket | built: [§15](#live-updates) |
 | 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
 | 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
@@ -996,15 +1040,25 @@ The app speaks plain HTTP behind a reverse proxy; [SECURITY](SECURITY.md#the-edg
   the app's security and CORS headers alone.
 - **It passes a stream on unbuffered** (the app sends `X-Accel-Buffering: no`) and waits for it longer than the 25 s
   heartbeat; HTTP/2 to the browser lets one page hold a stream beside its requests.
+- **It forwards a WebSocket upgrade** with `Upgrade` and `Connection` over HTTP/1.1: the app takes no WebSocket over
+  HTTP/2 (RFC 8441).
 
 ```nginx
+map $http_upgrade $connection_upgrade {         # in the http block
+  default upgrade;
+  ''      close;
+}
+
 location ~ ^/(api|upload)/ {
   proxy_pass http://127.0.0.1:4173;
+  proxy_http_version 1.1;                        # an upgrade needs HTTP/1.1
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;
   proxy_set_header Host $host;
   proxy_set_header X-Forwarded-For $remote_addr; # behind another proxy: $proxy_add_x_forwarded_for
   proxy_buffer_size 16k;                         # the refresh headers pass 4 KB
   proxy_buffers 8 16k;                           # must grow with proxy_buffer_size
-  proxy_read_timeout 60s;                        # above the 25 s heartbeat of a stream
+  proxy_read_timeout 60s;                        # above the 25 s heartbeat of a stream or a socket
   client_max_body_size 12m;                      # nginx defaults to 1 MB
 }
 ```
@@ -1015,7 +1069,7 @@ Signal handlers are set only after a successful start; a normal stop never calls
 
 | Process | On `SIGTERM` or `SIGINT` | Grace |
 |---|---|---|
-| API | new requests get `503`; streams end with a `retry` of 3–13 s; handlers 5 s, the pool 5 s, alerts in flight 10 s; then Redis | 30 s |
+| API | new requests get `503`; streams end with a `retry` of 3–13 s, sockets close with `1001`; handlers 5 s, the pool 5 s, alerts in flight 10 s; then Redis | 30 s |
 | worker | scheduler and outbox stop within 40 s (runs end at their next batch, unstarted rows go back); then the rest | 1 minute |
 | `migrate`, `seed` | `KILL QUERY` on the running statement; exit once the server has undone it (a file with DDL stays dirty) | 1 minute |
 
@@ -1051,6 +1105,7 @@ Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-a
 | `@fastify/helmet`, `@fastify/cors` | 13.2.0, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
 | `@fastify/compress`, `@fastify/rate-limit` | 9.3.1, 11.3.0 | br, gzip, deflate; an atomic Redis script with a memory fallback |
 | `@fastify/multipart`, `@fastify/static` | 10.1.9, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
+| `@fastify/websocket`, `ws` through it | 11.3.8, 8.23.1 | Node has no WebSocket server; the upgrade runs through Fastify's hooks; `ws` 8.23.0 or newer for the ping-flood fix |
 | `sharp` | 0.35.6 | JPEG, PNG and WebP under a pixel cap |
 | `nodemailer` | 10.6.2 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
 | `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.16.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
@@ -1097,8 +1152,10 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A stream gets a notification Redis did not announce at the next catch-up, within about 30 s; a revocation Redis did
   not take lets the streams of other processes deliver until the session's mark ends (up to 10 minutes), as it does
   for requests, and leaves them open, sending nothing new, until their next read.
-- The stream caps count per process, not per cluster; a bulk `notify()` publishes once per call; a dead TCP client of
-  a stream lives until a heartbeat fills its buffer or the socket fails.
+- The caps of streams and sockets count per process, not per cluster; a bulk `notify()` publishes once per call; a dead
+  TCP client of a stream lives until a heartbeat fills its buffer or the socket fails.
+- A socket keeps the scopes of its upgrade for its life: a handler judges rights by the database. At a shutdown a
+  message still running has 1 s (`realtime.closeTimeout`), not the 5 s of a request, before the pool may close.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes

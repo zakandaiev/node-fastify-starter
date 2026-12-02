@@ -27,6 +27,11 @@ class Sample {}
 
 const NOT_OBJECTS = [null, undefined, 0, 1, '', 'text', true, Symbol('sample'), 10n, () => {}];
 
+const PROTO_KEY = '__proto__';
+
+// The key with its first character escaped, as a page may send it: JSON.parse decodes it to the same key.
+const ESCAPED_PROTO_KEY = `\\u${PROTO_KEY.charCodeAt(0).toString(16).padStart(4, '0')}${PROTO_KEY.slice(1)}`;
+
 describe('isArray', () => {
   test('accepts arrays only', () => {
     assert.equal(isArray([]), true);
@@ -354,6 +359,33 @@ describe('parseJsonObject', () => {
       assert.equal(parseJsonObject(value), null, value);
     });
     [null, undefined, 1, {}, []].forEach((value) => assert.equal(parseJsonObject(value), null));
+  });
+
+  test('keeps by default a "__proto__" key as an own key of the object, as JSON.parse does', () => {
+    const parsed = parseJsonObject('{"__proto__":{"isAdmin":true}}');
+
+    assert.deepEqual(Object.keys(parsed), [PROTO_KEY]);
+    assert.equal(parsed.isAdmin, undefined);
+  });
+
+  test('with isPrototypeKeyRefused, gives null for a "__proto__" key at any depth and in either spelling, and for a "constructor" key whose object holds "prototype"', () => {
+    [
+      '{"__proto__":{"isAdmin":true}}',
+      `{"${ESCAPED_PROTO_KEY}":{"isAdmin":true}}`,
+      '{"note":{"list":[{"__proto__":null}]}}',
+      `{"note":{"${ESCAPED_PROTO_KEY}":1}}`,
+      '{"constructor":{"prototype":{"isAdmin":true}}}',
+      '{"note":{"constructor":{"prototype":1}}}',
+    ].forEach((text) => {
+      assert.equal(parseJsonObject(text, { isPrototypeKeyRefused: true }), null, text);
+    });
+  });
+
+  test('with isPrototypeKeyRefused, keeps a "constructor" that holds no "prototype", and those names as values', () => {
+    const text = '{"constructor":"note","item":{"constructor":{"name":"note"}},"list":[{"prototype":1}],"name":"__proto__"}';
+
+    assert.deepEqual(parseJsonObject(text, { isPrototypeKeyRefused: true }), JSON.parse(text));
+    assert.equal(parseJsonObject('[{"__proto__":1}]', { isPrototypeKeyRefused: true }), null);
   });
 });
 
