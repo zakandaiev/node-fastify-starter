@@ -1099,7 +1099,7 @@ Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-a
 | `pino`, `pino-pretty` | 10.4.0, 13.2.0 | logs; pretty in dev mode, which the image may run |
 | `ajv`, `ajv-formats` | 8.20.0, 3.0.1 | env validation before Fastify starts; route validators |
 | `mysql2` | 3.26.0 | the MariaDB driver |
-| `ioredis` | 6.1.0 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
+| `ioredis` | 6.1.1 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
 | `@fastify/swagger`, `@fastify/swagger-ui` | 9.9.5, 6.1.5 | OpenAPI 3.1 and its UI, dev mode only |
 | `@fastify/cookie`, `@fastify/jwt` | 11.1.5, 10.2.9 | `Set-Cookie` with `SameSite`; HS256 with a pinned algorithm |
 | `@fastify/helmet`, `@fastify/cors` | 13.2.0, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
@@ -1107,9 +1107,9 @@ Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-a
 | `@fastify/multipart`, `@fastify/static` | 10.1.9, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
 | `@fastify/websocket`, `ws` through it | 11.3.8, 8.23.1 | Node has no WebSocket server; the upgrade runs through Fastify's hooks; `ws` 8.23.0 or newer for the ping-flood fix |
 | `sharp` | 0.35.6 | JPEG, PNG and WebP under a pixel cap |
-| `nodemailer` | 10.6.2 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
+| `nodemailer` | 10.6.3 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
 | `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.16.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
-| `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.14.0 | import rules, the `#…` aliases, Node globals (dev) |
+| `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.15.0 | import rules, the `#…` aliases, Node globals (dev) |
 
 ## 28. Known limits
 
