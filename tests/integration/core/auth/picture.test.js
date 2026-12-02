@@ -44,6 +44,7 @@ import {
   TEST_REQUEST,
   verifiedProfileOf,
 } from '#root/tests/helper/session.js';
+import { createBotApiReceiver, readTelegramSection, TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { mapSeries, sleep } from '#utils/async.js';
 import { convertStringToMs, nowUtc } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
@@ -75,9 +76,11 @@ const PLAIN_PROVIDER_ID = 'plain';
 const GONE_PROVIDER_ID = 'gone';
 const SERVICE = `picture-${PROVIDER_ID}`;
 
+const OAUTH_DEFAULTS = createOauthConfig({});
+
 // The record of Google, its rule for the size of a picture included, with this machine for the host of its pictures and
 // credentials: the task copies the picture of a provider that is on.
-const GOOGLE = createOauthConfig({}).providers[0];
+const GOOGLE = OAUTH_DEFAULTS.providers[0];
 const PROVIDER = freezeDeep({
   ...GOOGLE,
   id: PROVIDER_ID,
@@ -105,6 +108,15 @@ const PLAIN_PROVIDER = freezeDeep({
   pictureHosts: undefined,
   pictureSize: undefined,
 });
+
+// The record the Mini App signs in through, without credentials, as env leaves its sign-in through OIDC off: the bot of
+// the Telegram channel alone turns it on. This machine is the host of its pictures.
+const MINI_APP_PROVIDER_ID = OAUTH_DEFAULTS.miniApp.providerId;
+const MINI_APP_PROVIDER = freezeDeep({
+  ...OAUTH_DEFAULTS.providers.find((provider) => provider.id === MINI_APP_PROVIDER_ID),
+  pictureHosts: [LOOPBACK],
+});
+const MINI_APP_SERVICE = `picture-${MINI_APP_PROVIDER_ID}`;
 
 const PICTURE_TIMEOUT = '1s';
 const PICTURE_TIMEOUT_MS = 1000;
@@ -224,12 +236,13 @@ const sink = createLogSink();
 let fastify = null;
 let root = null;
 
-function buildPictureApp(env = {}) {
+function buildPictureApp({ env = {}, oauth = {}, ...sections } = {}) {
   return testDb.buildApp({
+    ...sections,
     env,
     db: SMALL_POOL,
     logger: { level: 'info', stream: sink.stream },
-    oauth: { providers: [PROVIDER, OFF_PROVIDER, PLAIN_PROVIDER], pictureTimeout: PICTURE_TIMEOUT },
+    oauth: { providers: [PROVIDER, OFF_PROVIDER, PLAIN_PROVIDER, MINI_APP_PROVIDER], pictureTimeout: PICTURE_TIMEOUT, ...oauth },
     http: { external: { ...HTTP_DEFAULTS.external, allowedPrivateNetworks: [LOOPBACK_NETWORK], maxBytes: MAX_BYTES } },
     upload: createUploadSection(),
   });
@@ -237,7 +250,7 @@ function buildPictureApp(env = {}) {
 
 async function openProxiedApp(t) {
   const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
-  const app = await buildPictureApp(proxy.databaseEnv);
+  const app = await buildPictureApp({ env: proxy.databaseEnv });
 
   t.after(() => app.close());
   await connectAppRedis(app);
@@ -245,13 +258,24 @@ async function openProxiedApp(t) {
   return { app, proxy };
 }
 
-function signIn(profile, app = fastify) {
-  return signInByProvider(app, PROVIDER_ID, profile);
+// The bot of the Telegram channel set, at a receiver of the test: the Mini App is on unless "oauth" turns it off.
+async function openBotApp(t, oauth = {}) {
+  const receiver = await createBotApiReceiver(t);
+  const app = await buildPictureApp({ env: TELEGRAM_BOT_ENV, oauth, notification: { telegram: readTelegramSection(receiver) } });
+
+  t.after(() => app.close());
+  await connectAppRedis(app);
+
+  return app;
+}
+
+function signIn(profile, app = fastify, providerId = PROVIDER_ID) {
+  return signInByProvider(app, providerId, profile);
 }
 
 // The user of a first sign-in through the provider, with a profile that has this picture.
-async function signInWithPicture(pictureUrl, app = fastify) {
-  const { userId } = await signIn(profileOf({ pictureUrl }), app);
+async function signInWithPicture(pictureUrl, app = fastify, providerId = PROVIDER_ID) {
+  const { userId } = await signIn(profileOf({ pictureUrl }), app, providerId);
 
   return userId;
 }
@@ -797,6 +821,42 @@ describe('the picture of a provider', { skip: testRedis.skip || testDb.skip }, (
     });
   });
 
+  describe('a copy of a sign-in through the Mini App', () => {
+    test('copies the picture of the record of Telegram, which has no credentials, while the bot of the Telegram channel turns the Mini App on', async (t) => {
+      const watch = watchLog();
+      const app = await openBotApp(t);
+      const server = await createPictureServer(t, answerPicture);
+      const userId = await signInWithPicture(toPictureUrl(server), app, MINI_APP_PROVIDER_ID);
+      const drained = await drainTasks(app);
+      const key = await readAvatarKey(userId);
+
+      assert.deepEqual(drained, { ...NOTHING_DRAINED, processedCount: 1 });
+      assert.deepEqual(await readOutcomes(userId), [[OUTBOX_STATUS.DONE, 1, null]]);
+      assert.ok(isStorageKey(key), String(key));
+      assert.deepEqual(await listStored(app.config.upload.storage.root), [key]);
+      assert.deepEqual(readPaths(server), [PICTURE_PATH]);
+      assert.deepEqual(watch(REQUEST_MESSAGE).map((line) => line.upstream.service), [MINI_APP_SERVICE]);
+      assert.deepEqual(watch(NOT_COPIED_MESSAGE), []);
+    });
+
+    test('cancels the task of the record of Telegram with "provider-off" and fetches nothing once a worker finds the Mini App off: config.oauth.miniApp null, or no bot of the Telegram channel', async (t) => {
+      const watch = watchLog();
+      const server = await createPictureServer(t, answerPicture);
+      const [onApp, offApp] = await mapSeries([{}, { miniApp: null }], (oauth) => openBotApp(t, oauth));
+      const offId = await signInWithPicture(toPictureUrl(server), onApp, MINI_APP_PROVIDER_ID);
+      const offDrained = await drainTasks(offApp);
+      const botlessId = await signInWithPicture(toPictureUrl(server), onApp, MINI_APP_PROVIDER_ID);
+      const botlessDrained = await drainTasks(fastify);
+      const userIds = [offId, botlessId];
+
+      assert.deepEqual([offDrained, botlessDrained], userIds.map(() => ({ ...NOTHING_DRAINED, processedCount: 1 })));
+      assert.deepEqual(await mapSeries(userIds, (userId) => readOutcomes(userId)), userIds.map(() => [[OUTBOX_STATUS.CANCELLED, 1, 'provider-off']]));
+      assert.deepEqual(readWarnings(watch(NOT_COPIED_MESSAGE)), userIds.map((userId) => [LOG_LEVEL.WARN, userId, MINI_APP_PROVIDER_ID, 'provider-off']));
+      assert.deepEqual(server.requests, []);
+      assert.deepEqual(await mapSeries(userIds, (userId) => readAvatarKey(userId)), [null, null]);
+    });
+  });
+
   describe('a task cancelled by a change of the avatar', () => {
     test('is cancelled with "avatar-changed" while it waits for its next attempt once the user sets an avatar, and stays so when they remove it again: its retry never brings the picture back', async (t) => {
       const upstream = { isUp: false };
@@ -883,7 +943,11 @@ describe('the picture of a provider', { skip: testRedis.skip || testDb.skip }, (
       assert.deepEqual(await mapSeries(userIds, (userId) => readOutcomes(userId)), [[[OUTBOX_STATUS.DONE, 2, null]], [[OUTBOX_STATUS.DONE, 2, null]]]);
       keys.forEach((key) => assert.ok(isStorageKey(key), String(key)));
       assert.deepEqual((await listAdded()).toSorted(), keys.toSorted());
-      assert.deepEqual(readPaths(server), [UNAVAILABLE_PATH, CUT_PATH, UNAVAILABLE_PATH, CUT_PATH]);
+      // Each drain claims both tasks by next_attempt_at, a time of the database clock, which steps back now and then.
+      assert.deepEqual([readPaths(server).slice(0, 2).toSorted(), readPaths(server).slice(2).toSorted()], [
+        [CUT_PATH, UNAVAILABLE_PATH].toSorted(),
+        [CUT_PATH, UNAVAILABLE_PATH].toSorted(),
+      ]);
       assert.deepEqual(watch(NOT_COPIED_MESSAGE), []);
     });
 

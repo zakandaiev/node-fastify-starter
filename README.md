@@ -1,16 +1,17 @@
 # node-fastify-starter
 
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
-with no build step. People sign in through OIDC providers such as Google and Telegram, without passwords. Included:
-cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and inbox notifications with a user's
-switches, emails and phones confirmed by a one-time code, SMS providers with failover and delivery reports, the inbox
-pushed live over SSE on a Redis bus, a WebSocket kit, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker
-with scheduled jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
+with no build step. People sign in through OIDC providers such as Google and Telegram, or from a Telegram Mini App,
+without passwords. Included: cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and
+inbox notifications with a user's switches, emails and phones confirmed by a one-time code, SMS providers with failover
+and delivery reports, the inbox pushed live over SSE on a Redis bus, a WebSocket kit, reCAPTCHA v3 and
+`Idempotency-Key` on chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks, migrations,
+Swagger, Docker, CI.
 
 ## Who it is for
 
 - A browser frontend on the origin of the API (`/api/v1`).
-- Sign-in through Google, Telegram or another OIDC provider.
+- Sign-in through Google, Telegram or another OIDC provider, or from a Mini App of your Telegram bot.
 - Data in MariaDB 12.3 or newer. Redis only speeds things up: the app keeps working without it.
 - Code to read end to end: SQL by hand, JSON Schema in `.js` files, no generated code.
 

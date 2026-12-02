@@ -1,6 +1,10 @@
+import { AppError } from '#core/error/index.js';
+import { readPersonLimitKey } from '#core/rate-limit/index.js';
 import { RATE_LIMIT_DECORATOR } from '#core/schema/route.js';
 import { COOKIE } from '#enums/cookie.js';
+import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
 import {
   accept,
   createAlertReceiver,
@@ -9,13 +13,16 @@ import {
 } from '#root/tests/helper/alert.js';
 import { errorBody, readRequestId, successBody } from '#root/tests/helper/app.js';
 import { waitFor } from '#root/tests/helper/async.js';
-import { issueFor, NO_STORE } from '#root/tests/helper/guard.js';
+import { issueFor, listBadBodies, NO_STORE } from '#root/tests/helper/guard.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
+import { textPart, withForm } from '#root/tests/helper/multipart.js';
 import { buildDownApp, toBearer } from '#root/tests/helper/session.js';
 import { sortBy } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
+import { freezeDeep } from '#utils/object.js';
+import { isNonEmptyString } from '#utils/type.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -68,6 +75,30 @@ const LIMIT_HEADER_REGEXP = /^(x-)?ratelimit/;
 const KEY_FIELD_REGEXP = /key/i;
 
 const TOKEN_SEPARATOR = '.';
+
+const PERSON_URL = '/people';
+const DECLARED_URL = '/people/declared';
+const PERSON_MAX = 2;
+const PERSON_MAX_LENGTH = 64;
+const MAX_AGE = 150;
+
+const ANNA = Object.freeze({ person: 'anna' });
+const OLHA = Object.freeze({ person: 'olha' });
+const STRANGER = Object.freeze({ person: 'stranger' });
+
+const PERSON_BODY = freezeDeep({
+  type: 'object',
+  required: ['person'],
+  properties: {
+    person: { type: 'string', minLength: 1, maxLength: PERSON_MAX_LENGTH },
+    age: { type: 'integer', minimum: 0, maximum: MAX_AGE },
+  },
+  additionalProperties: false,
+});
+
+const TEXT_TYPE = 'text/plain';
+const XML_TYPE = 'application/xml';
+const JSON_NULL = Object.freeze({ headers: { [HEADER.CONTENT_TYPE]: MEDIA_TYPE.JSON }, payload: 'null' });
 
 function answerDone() {
   return { isDone: true };
@@ -178,6 +209,39 @@ function listForgeries({ victim, intruder, other }) {
 
 function forgerAddress(index) {
   return `9.9.${index}.1`;
+}
+
+// As readMiniAppLimitKey reads initData: the person a body names, and the address alone for a body of any other shape.
+function readBodyPersonKey(request) {
+  const person = request.body?.person;
+
+  return readPersonLimitKey(request, isNonEmptyString(person) ? `person:${person}` : null);
+}
+
+function keyRouteByBody(fastify, url, { schema = { body: PERSON_BODY }, rateLimit = {}, ...options } = {}) {
+  fastify.post(url, {
+    ...options,
+    schema,
+    security: {
+      auth: false,
+      rateLimit: {
+        max: PERSON_MAX,
+        window: WINDOW,
+        bodyKey: readBodyPersonKey,
+        ...rateLimit,
+      },
+    },
+  }, answerDone);
+}
+
+function postFrom(address, request = {}) {
+  return fromAddress(address, { method: 'POST', url: PERSON_URL, ...request });
+}
+
+function readSteps(events, response) {
+  const requestId = readRequestId(response);
+
+  return events.filter(([id]) => id === requestId).map(([, step]) => step);
 }
 
 describe('rate-limit plugin', () => {
@@ -601,5 +665,134 @@ describe('rate-limit plugin: security.rateLimit of a route', () => {
     assert.deepEqual(readStatuses(responses), [200, 429]);
     assert.equal(callCount, 2);
     assert.deepEqual(readReports(sink), [reportOf('GET /stored', `ip:${CLIENT}`, { max: 1 })]);
+  });
+});
+
+describe('rate-limit plugin: security.rateLimit.bodyKey', () => {
+  test('counts each person a body names apart, by the key read from the parsed body: two persons behind one address have a bucket each, and one person has a bucket at each address', async (t) => {
+    const { fastify, sink } = await buildLimitedApp(t);
+
+    keyRouteByBody(fastify, PERSON_URL);
+
+    const ofAnna = await sendInTurn(fastify, repeat(PERSON_MAX + 1, postFrom(CLIENT, { payload: ANNA })));
+    const ofOlha = await sendInTurn(fastify, repeat(PERSON_MAX + 1, postFrom(CLIENT, { payload: OLHA })));
+    const ofAnnaElsewhere = await fastify.inject(postFrom(NEIGHBOUR, { payload: ANNA }));
+
+    assert.deepEqual([readStatuses(ofAnna), readStatuses(ofOlha), ofAnnaElsewhere.statusCode], [[200, 200, 429], [200, 200, 429], 200]);
+    [ofAnna.at(-1), ofOlha.at(-1)].forEach((refusal) => assertLimited(refusal));
+    assert.deepEqual(readReports(sink), [
+      reportOf(`POST ${PERSON_URL}`, `person:${ANNA.person}:${CLIENT}`, { max: PERSON_MAX }),
+      reportOf(`POST ${PERSON_URL}`, `person:${OLHA.person}:${CLIENT}`, { max: PERSON_MAX }),
+    ]);
+  });
+
+  test('counts in preValidation, behind the global hooks of that step and the own hooks of the route: a request one of them refuses is never counted', async (t) => {
+    const { fastify } = await buildLimitedApp(t);
+    const events = [];
+
+    async function markGlobal(request) {
+      events.push([request.id, 'global']);
+    }
+
+    async function refuseStranger(request) {
+      events.push([request.id, 'own']);
+
+      if (request.body?.person === STRANGER.person) {
+        throw new AppError(ERROR_CODE.AUTHORIZATION_ERROR);
+      }
+    }
+
+    function readKeyInTurn(request) {
+      events.push([request.id, 'count']);
+
+      return readBodyPersonKey(request);
+    }
+
+    fastify.addHook('preValidation', markGlobal);
+    keyRouteByBody(fastify, PERSON_URL, { preValidation: refuseStranger, rateLimit: { bodyKey: readKeyInTurn } });
+
+    const ofStranger = await sendInTurn(fastify, repeat(PERSON_MAX + 1, postFrom(CLIENT, { payload: STRANGER })));
+    const ofAnna = await sendInTurn(fastify, repeat(PERSON_MAX + 1, postFrom(CLIENT, { payload: ANNA })));
+
+    assert.deepEqual([readStatuses(ofStranger), readStatuses(ofAnna)], [repeat(PERSON_MAX + 1, 403), [200, 200, 429]]);
+    assert.deepEqual(ofStranger.map((response) => readSteps(events, response)), repeat(PERSON_MAX + 1, ['global', 'own']));
+    assert.deepEqual(ofAnna.map((response) => readSteps(events, response)), repeat(PERSON_MAX + 1, ['global', 'own', 'count']));
+  });
+
+  test('counts a body the schema refuses: its 422 takes the quota of the person it names, and the next body of that person is refused 429 with Retry-After', async (t) => {
+    const { fastify, sink } = await buildLimitedApp(t);
+
+    keyRouteByBody(fastify, PERSON_URL);
+
+    const refused = await sendInTurn(fastify, repeat(PERSON_MAX, postFrom(CLIENT, { payload: { ...ANNA, age: MAX_AGE + 1 } })));
+    const next = await fastify.inject(postFrom(CLIENT, { payload: ANNA }));
+
+    assert.deepEqual(refused.map((response) => [response.statusCode, response.json().code]), repeat(PERSON_MAX, [422, 'VALIDATION_ERROR']));
+    assertLimited(next);
+    assert.deepEqual(readReports(sink), [reportOf(`POST ${PERSON_URL}`, `person:${ANNA.person}:${CLIENT}`, { max: PERSON_MAX })]);
+  });
+
+  test('reads no person from a body of another shape and counts it in the bucket of its address, answered 422 and never 500: JSON null, a text body, no body, the person as a number and as an object', async (t) => {
+    const { fastify, sink } = await buildLimitedApp(t);
+    const shapes = [
+      ['JSON null', JSON_NULL],
+      ['a text body', { headers: { [HEADER.CONTENT_TYPE]: TEXT_TYPE }, payload: ANNA.person }],
+      ['no body', {}],
+      ['the person as a number', { payload: { person: 5 } }],
+      ['the person as an object', { payload: { person: ANNA } }],
+    ];
+
+    keyRouteByBody(fastify, PERSON_URL, { rateLimit: { max: shapes.length } });
+
+    const responses = await sendInTurn(fastify, shapes.map(([, request]) => postFrom(CLIENT, request)));
+    const [ofAnna, next] = await sendInTurn(fastify, [postFrom(CLIENT, { payload: ANNA }), postFrom(CLIENT, JSON_NULL)]);
+
+    assert.deepEqual(
+      responses.map((response, index) => [shapes[index][0], response.statusCode, response.json().code]),
+      shapes.map(([name]) => [name, 422, 'VALIDATION_ERROR']),
+    );
+    assert.equal(ofAnna.statusCode, 200);
+    assertLimited(next);
+    assert.deepEqual(readReports(sink), [reportOf(`POST ${PERSON_URL}`, `ip:${CLIENT}`, { max: shapes.length })]);
+  });
+
+  test('never counts nor reads the key of a request refused before the count: invalid JSON, a body over bodyLimit, a media type the app does not parse, a form to a route without files and a media type the route does not declare', async (t) => {
+    const { fastify } = await buildLimitedApp(t);
+    const asked = [];
+
+    function readAskedKey(request) {
+      asked.push(request.id);
+
+      return readBodyPersonKey(request);
+    }
+
+    keyRouteByBody(fastify, PERSON_URL, { rateLimit: { bodyKey: readAskedKey } });
+    keyRouteByBody(fastify, DECLARED_URL, {
+      schema: { body: { content: { [MEDIA_TYPE.JSON]: { schema: PERSON_BODY } } } },
+      rateLimit: { bodyKey: readAskedKey },
+    });
+
+    const unread = [
+      ...listBadBodies(fastify, [[`POST ${PERSON_URL}`, postFrom(CLIENT)]], 'person').map(([name, request, refusal]) => [name, request, refusal.statusCode]),
+      ['a media type the app does not parse', postFrom(CLIENT, { headers: { [HEADER.CONTENT_TYPE]: XML_TYPE }, payload: '<person>anna</person>' }), 415],
+      ['a form to a route without files', withForm(postFrom(CLIENT), [textPart('person', ANNA.person)]), 415],
+      ['a text body to a route that declares JSON alone', postFrom(CLIENT, { url: DECLARED_URL, headers: { [HEADER.CONTENT_TYPE]: TEXT_TYPE }, payload: ANNA.person }), 415],
+    ];
+    const refusals = await mapSeries(unread, ([, request]) => sendInTurn(fastify, repeat(PERSON_MAX + 1, request)));
+    const counted = [
+      ['JSON null', postFrom(CLIENT, JSON_NULL)],
+      ['JSON null to the route that declares JSON', postFrom(CLIENT, { ...JSON_NULL, url: DECLARED_URL })],
+    ];
+    const afterwards = await mapSeries(counted, ([, request]) => sendInTurn(fastify, repeat(PERSON_MAX + 1, request)));
+
+    assert.deepEqual(
+      refusals.map((responses, index) => [unread[index][0], readStatuses(responses)]),
+      unread.map(([name, , status]) => [name, repeat(PERSON_MAX + 1, status)]),
+    );
+    assert.deepEqual(refusals.flat().filter((response) => asked.includes(readRequestId(response))).map((response) => response.statusCode), []);
+    assert.deepEqual(
+      afterwards.map((responses, index) => [counted[index][0], readStatuses(responses)]),
+      counted.map(([name]) => [name, [422, 422, 429]]),
+    );
   });
 });

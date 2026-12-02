@@ -8,6 +8,7 @@ import { cancelUserTasks, enqueueTask, isTaskClaimed } from '#core/task/index.js
 import { TASK_TYPE } from '#enums/task-type.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { uuidv7 } from '#utils/id.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import assert from 'node:assert/strict';
@@ -22,7 +23,15 @@ const REASON = 'avatar-changed';
 const NOT_COPIED_MESSAGE = 'The picture of a provider is not copied to the avatar';
 const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
 
-const [GOOGLE] = createOauthConfig({}).providers;
+const [GOOGLE, TELEGRAM] = createOauthConfig({}).providers;
+
+// PICTURE_URL is on a host the record of telegram does not name: a copy that starts refuses it before any lookup, and
+// the test fetches nothing.
+const TELEGRAM_CASES = Object.freeze([
+  ['neither the bot nor credentials', {}, 'provider-off'],
+  ['the bot with config.oauth.miniApp null', { env: TELEGRAM_BOT_ENV, oauth: { miniApp: null } }, 'provider-off'],
+  ['the bot of the Mini App and no credentials', { env: TELEGRAM_BOT_ENV }, 'fetch'],
+]);
 
 // A record that is on and reads no picture of a profile: it names no hosts of pictures.
 const PLAIN_PROVIDER = freezeDeep({
@@ -141,5 +150,24 @@ describe('runPictureTask: a provider that is off', () => {
       findLogLines(sink, NOT_COPIED_MESSAGE).map((line) => [line.level, line.userId, line.providerId, line.reason]),
       providerIds.map((providerId) => [LOG_LEVEL.WARN, userId, providerId, 'provider-off']),
     );
+  });
+
+  test('takes the record of telegram while the Mini App is on, without credentials too, and goes on to the copy; cancels the task with "provider-off" without the bot, and with the bot while config.oauth.miniApp is null', async () => {
+    const userId = uuidv7();
+    const row = { id: uuidv7(), claimToken: uuidv7() };
+    const runs = await Promise.all(TELEGRAM_CASES.map(async ([name, sections]) => {
+      const sink = createLogSink();
+      const context = openContext({ ...sections, logger: { level: 'warn', stream: sink.stream } });
+      const outcome = await runInContext(context, () => runPictureTask({ userId, providerId: TELEGRAM.id, pictureUrl: PICTURE_URL }, row));
+      const lines = findLogLines(sink, NOT_COPIED_MESSAGE).map((line) => [line.level, line.userId, line.providerId, line.reason]);
+
+      return [name, outcome, lines];
+    }));
+
+    assert.deepEqual(runs, TELEGRAM_CASES.map(([name, , reason]) => [
+      name,
+      { status: 'cancelled', reason },
+      [[LOG_LEVEL.WARN, userId, TELEGRAM.id, reason]],
+    ]));
   });
 });

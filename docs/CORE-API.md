@@ -119,6 +119,13 @@
 
 - `async signInForDev({ email, client, request } = {})`
 
+## #core/auth/mini-app.js
+
+- `findSignInProvider(config, providerId)`
+- `readMiniAppLimitKey(request)`
+- `readMiniAppProfile(settings, initData)`
+- `readMiniAppSettings(config)`
+
 ## #core/auth/oauth/flow.js
 
 - `isAllowedTarget(target, config)`
@@ -135,6 +142,7 @@
 - `createAuthorization(provider, { redirectUri } = {})`
 - `async exchangeCode(provider, { code, verifier, redirectUri } = {})`
 - `findEnabledProvider(oauthConfig, id)`
+- `findProvider(oauthConfig, id)`
 - `listEnabledProviders(oauthConfig)`
 - `listPictureUrls(provider, { pictureUrl, size } = {})`
 - `readProviderProfile(provider, claims)`
@@ -721,6 +729,7 @@
 - `readAddressKey(request)`
 - `readLimitKey(request)`
 - `readLimitTier(rateLimitConfig, key)`
+- `readPersonLimitKey(request, person)`
 - `readRefreshLimitKey(request)`
 - `toPluginBan(ban)`
 - `toRouteLimit(limit, rateLimitConfig)`
@@ -894,6 +903,10 @@
 - `deriveWebhookSecret(botToken)`
 - `isBotApiSuccess(status, answer)`
 - `readBotApiRefusal(status, answer)`
+
+## #core/telegram/init-data.js
+
+- `readInitData(initData, { botToken, maxAge, clockSkew } = {})`
 
 ## #core/upload/index.js
 

@@ -23,7 +23,7 @@ headings Status, Context, Decision and Consequences, and a line here.
 - [18. One envelope, with code in errors only](0018-one-envelope-code-only-in-errors.md)
 - [19. Offset pagination by default](0019-offset-pagination-by-default.md)
 - [20. Files travel in the form with the other fields](0020-files-travel-in-the-form.md)
-- [21. Sign-in through OIDC providers only](0021-sign-in-through-oidc-only.md)
+- [21. Sign-in without passwords: OIDC providers and the Telegram Mini App](0021-sign-in-through-oidc-only.md)
 - [22. Tokens in httpOnly cookies, Bearer for access](0022-tokens-in-httponly-cookies.md)
 - [23. A registry of live sessions in three layers](0023-three-layer-session-registry.md)
 - [24. Refresh without a grace window](0024-refresh-without-a-grace-window.md)

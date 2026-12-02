@@ -4,6 +4,7 @@ import { authenticateRequest } from '#core/auth/authenticate.js';
 import { isLoopbackOnlyRequest, readClient } from '#core/auth/client.js';
 import { clearAuthCookies, endAuthCookies, setAuthCookies } from '#core/auth/cookie.js';
 import { signInForDev } from '#core/auth/dev-login.js';
+import { readMiniAppProfile, readMiniAppSettings } from '#core/auth/mini-app.js';
 import { setFlowCookies, takeFlowCookies, toSuccessLocation } from '#core/auth/oauth/flow.js';
 import {
   createAuthorization,
@@ -31,6 +32,9 @@ import { REDIRECT_PATH_MAX_LENGTH } from '#utils/validate.js';
 // and the provider there.
 export const CALLBACK_PATH = '/callback';
 
+// The sign-in of a Telegram Mini App: under the path of the provider whose identities it signs in to.
+export const MINI_APP_PATH = '/mini-app';
+
 const STATE_KEYS = Object.freeze(['id', 'scopes']);
 const DEV_SIGN_IN_KEYS = Object.freeze([...STATE_KEYS, 'accessToken']);
 
@@ -52,6 +56,17 @@ const devSignIn = freezeDeep({
   },
   example: {
     email: 'anna@example.com',
+  },
+});
+
+const miniAppSignIn = freezeDeep({
+  properties: {
+    initData: text('The value of tgWebAppData in the hash of the address the Mini App was opened at, as it is', {
+      maxLength: SCHEMA_LIMITS.initDataMaxLength,
+    }),
+  },
+  example: {
+    initData: 'user=%7B%22id%22%3A777000%2C%22first_name%22%3A%22Anna%22%7D&auth_date=1767225600&hash=5f2b9c4e0d7a1b3c6e8f0a2d4b6c8e0f1a3b5d7f9e1c3a5b7d9f1e3c5a7b9d1f',
   },
 });
 
@@ -315,5 +330,31 @@ export const postLoginDevSchema = createSchema(authState, devSignIn)
   })
   .body(['email'], { required: ['email'] })
   .response(HTTP_STATUS.OK, { data: DEV_SIGN_IN_KEYS })
+  .defaultResponses()
+  .build();
+
+export async function postMiniApp(request, reply) {
+  const settings = readMiniAppSettings(request.server.config);
+  const issued = await signInWithProvider({
+    providerId: settings.provider.id,
+    profile: readMiniAppProfile(settings, request.body.initData),
+    client: readClient(request),
+    request,
+  });
+
+  setAuthCookies(reply, issued);
+  reply.header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE);
+
+  return reply.ok({ id: issued.userId, scopes: issued.scopes });
+}
+
+export const postMiniAppSchema = createSchema(authState, miniAppSignIn)
+  .meta({
+    tags: ['Auth'],
+    summary: 'Sign in by the initData of a Telegram Mini App',
+    description: 'There while the bot of Telegram is set and config.oauth.miniApp is on. Signs in to the user of the Telegram identity, the same one the sign-in through Telegram finds, and makes a user for an identity nobody holds; sets the cookies of the session. AUTHENTICATION_ERROR: initData is not signed by the bot, is older than config.oauth.miniApp.maxAge, or names no user: open the Mini App again',
+  })
+  .body(['initData'], { required: ['initData'] })
+  .response(HTTP_STATUS.OK, { data: STATE_KEYS })
   .defaultResponses()
   .build();

@@ -63,7 +63,7 @@ const LIMIT = Object.freeze({ max: 10, window: '1m' });
 const LIMITED = Object.freeze({ auth: false, rateLimit: LIMIT });
 const LIMIT_OUT_OF_REACH = 'has security.rateLimit and is out of reach of the rate-limit plugin, which limits what is declared after it, in scopes opened after it';
 const HAND_WRITTEN_LIMIT = 'names config.rateLimit: declare the limit of a route as security.rateLimit';
-const LIMIT_FORM_MESSAGE = 'security.rateLimit requires false, or { max, window } with an optional ban and key';
+const LIMIT_FORM_MESSAGE = 'security.rateLimit requires false, or { max, window } with an optional ban, and key or bodyKey';
 const LIMIT_COUNT_MESSAGE = 'security.rateLimit requires max, a positive integer or a function (request, key) that gives one, and window, a duration above zero such as "1m"';
 
 const CAPTCHA = Object.freeze({ auth: false, captcha: CAPTCHA_ACTION.PHONE_CODE });
@@ -71,7 +71,13 @@ const CAPTCHA_ACTION_MESSAGE = `security.captcha requires an action of src/enums
 const CAPTCHA_METHOD = 'has security.captcha and a method that may be sent again: a token is good for one check, so a captcha guards POST, PUT, PATCH, DELETE';
 const CAPTCHA_UNLIMITED = 'has security.captcha and security.rateLimit: false: every check spends the Google quota of the key, which only a limit bounds';
 const CAPTCHA_OUT_OF_REACH = 'has security.captcha and is out of reach of the captcha plugin, which guards what is declared after it, in scopes opened after it';
-const LIMIT_OPTION_MESSAGE = 'security.rateLimit requires ban to be null or an integer not below zero, and key a function (request) that gives the key';
+const LIMIT_OPTION_MESSAGE = 'security.rateLimit requires ban to be null or an integer not below zero, and key and bodyKey functions (request) that give the key';
+
+const BODY_KEYED = Object.freeze({ auth: false, rateLimit: Object.freeze({ ...LIMIT, bodyKey: readKey }) });
+const KEY_AND_BODY_KEY_MESSAGE = 'security.rateLimit names key and bodyKey: a route is counted once, before its body is read by key, or after it by bodyKey';
+const BODY_KEY_GUARDS = 'has security.rateLimit.bodyKey, which counts once the body is read: it takes auth: false, no captcha and no "files", whose checks would come before the count';
+const BODY_KEY_METHOD = 'has security.rateLimit.bodyKey and a method that may carry no body: the key is read from the body of POST, PUT, PATCH, DELETE';
+const BODY_KEY_LIMIT = 'has security.rateLimit.bodyKey and a bodyLimit above that of the app: a body is read whole before it is counted';
 
 const IDEMPOTENT = Object.freeze({ auth: true, idempotency: true });
 const IDEMPOTENCY_FORM = 'has security.idempotency other than true, the one form it takes';
@@ -133,6 +139,9 @@ const MALFORMED_LIMITS = Object.freeze([
   ['ban: false', { ...LIMIT, ban: false }, LIMIT_OPTION_MESSAGE],
   ['a key that is a text', { ...LIMIT, key: 'user' }, LIMIT_OPTION_MESSAGE],
   ['key: null', { ...LIMIT, key: null }, LIMIT_OPTION_MESSAGE],
+  ['a bodyKey that is a text', { ...LIMIT, bodyKey: 'initData' }, LIMIT_OPTION_MESSAGE],
+  ['bodyKey: null', { ...LIMIT, bodyKey: null }, LIMIT_OPTION_MESSAGE],
+  ['key and bodyKey', { ...LIMIT, key: readKey, bodyKey: readKey }, KEY_AND_BODY_KEY_MESSAGE],
 ]);
 
 const ROUTE_HOOK_NAMES = Object.freeze([
@@ -295,7 +304,7 @@ function unreadKeyMessage(key) {
 }
 
 function unreadLimitKeyMessage(key) {
-  return `security.rateLimit names "${key}", which no limiter reads: it takes max, window, ban, key`;
+  return `security.rateLimit names "${key}", which no limiter reads: it takes max, window, ban, key, bodyKey`;
 }
 
 function readMax() {
@@ -1013,6 +1022,157 @@ describe('createRouteHook: security.rateLimit', () => {
     assert.throws(() => early.get('/items', { security: LIMITED }, readRow), { message: `Route GET /early/items ${LIMIT_OUT_OF_REACH}` });
     early.get('/open', { security: PUBLIC }, readRow);
     assert.deepEqual(['/items', '/early/items', '/early/open'].map((url) => fastify.hasRoute({ method: 'GET', url })), [true, false, true]);
+  });
+});
+
+describe('createRouteHook: security.rateLimit.bodyKey', () => {
+  const WRITES = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
+  const FILES = freezeDeep({ fields: { avatar: { maxSize: '5MB', mime: ['image/png'], image: 'avatar' } } });
+
+  function listMethods(method) {
+    return [method].flat();
+  }
+
+  function routeBodyKeyed(fastify, url, overrides = {}) {
+    const { schema } = createRoute();
+
+    return fastify.route({
+      method: 'POST',
+      url,
+      ...(url.startsWith(PREFIXES.apiPrefix) && { schema }),
+      security: BODY_KEYED,
+      handler: readRow,
+      ...overrides,
+    });
+  }
+
+  test('the hook takes a bodyKey on a public route of each method that writes and of several, beside max as a function, a ban and a preset, with no bodyLimit or one up to that of the app, under a prefix or not, behind the limiter', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const appLimit = fastify.initialConfig.bodyLimit;
+    const variants = [
+      ...WRITES.map((method) => ({ method })),
+      { method: [...WRITES] },
+      { bodyLimit: appLimit },
+      { bodyLimit: 1 },
+      { security: { auth: false, rateLimit: { ...PRESETS.auth, bodyKey: readKey } } },
+      {
+        security: {
+          auth: false,
+          rateLimit: {
+            max: readMax, window: '1d', ban: 5, bodyKey: readKey,
+          },
+        },
+      },
+    ];
+    const routes = variants.flatMap((overrides, index) => [`/api/v1/items/${index}`, `/items/${index}`].map((url) => {
+      routeBodyKeyed(fastify, url, overrides);
+
+      return [url, listMethods(overrides.method ?? 'POST')];
+    }));
+
+    assert.deepEqual(
+      routes.filter(([url, methods]) => methods.every((method) => fastify.hasRoute({ method, url }))),
+      routes,
+    );
+  });
+
+  test('the hook refuses a bodyKey on a route behind auth, with a captcha or with "files", under a prefix or not, names the route with every method, and registers none of them', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const refusals = [
+      { security: { ...BODY_KEYED, auth: true } },
+      { security: { ...BODY_KEYED, auth: true, scopes: [GROUPS_READ] } },
+      { security: { ...BODY_KEYED, captcha: CAPTCHA_ACTION.PHONE_CODE } },
+      { files: FILES },
+      { method: ['PUT', 'PATCH'], files: FILES },
+    ];
+    const routes = refusals.flatMap((overrides, index) => [`/api/v1/items/${index}`, `/items/${index}`].map((url) => {
+      const methods = listMethods(overrides.method ?? 'POST');
+
+      assert.throws(
+        () => routeBodyKeyed(fastify, url, overrides),
+        { name: 'Error', message: `Route ${methods.join(',')} ${url} ${BODY_KEY_GUARDS}` },
+        `${url} ${inspect(overrides)}`,
+      );
+
+      return [url, methods];
+    }));
+
+    assert.deepEqual(routes.filter(([url, methods]) => methods.some((method) => fastify.hasRoute({ method, url }))), []);
+  });
+
+  test('the hook refuses a bodyKey on a method that may carry no body, alone or among those that write, names the route with every method, and registers neither a GET nor its HEAD twin', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const methods = ['GET', 'HEAD', 'OPTIONS', ['GET', 'POST'], ['POST', 'GET'], ['PUT', 'PATCH', 'OPTIONS']];
+    const urls = methods.flatMap((method, index) => [`/api/v1/items/${index}`, `/items/${index}`].map((url) => {
+      assert.throws(
+        () => routeBodyKeyed(fastify, url, { method }),
+        { name: 'Error', message: `Route ${listMethods(method).join(',')} ${url} ${BODY_KEY_METHOD}` },
+        `${url} ${inspect(method)}`,
+      );
+
+      return url;
+    }));
+
+    assert.deepEqual(urls.filter((url) => ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS'].some((method) => fastify.hasRoute({ method, url }))), []);
+  });
+
+  test('the hook refuses a bodyKey on a route whose bodyLimit is above that of the app, whatever its methods, and leaves that bodyLimit to a route counted before its body', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const bodyLimit = fastify.initialConfig.bodyLimit + 1;
+
+    assert.throws(
+      () => routeBodyKeyed(fastify, '/api/v1/items', { bodyLimit }),
+      { name: 'Error', message: `Route POST /api/v1/items ${BODY_KEY_LIMIT}` },
+    );
+    assert.throws(
+      () => routeBodyKeyed(fastify, '/items/:id', { method: ['PUT', 'PATCH'], bodyLimit }),
+      { name: 'Error', message: `Route PUT,PATCH /items/:id ${BODY_KEY_LIMIT}` },
+    );
+    fastify.post('/items/keyed', { security: { auth: false, rateLimit: { ...LIMIT, key: readKey } }, bodyLimit }, readRow);
+    fastify.post('/items/limited', { security: LIMITED, bodyLimit }, readRow);
+
+    assert.deepEqual(
+      ['/api/v1/items', '/items/:id', '/items/keyed', '/items/limited'].map((url) => ['POST', 'PUT'].some((method) => fastify.hasRoute({ method, url }))),
+      [false, false, true, true],
+    );
+  });
+
+  test('the hook refuses key beside bodyKey in the check of the form, keeps the TypeError as the cause, and looks at nothing else first', (t) => {
+    const fastify = createAppBehindLimiter(t);
+    const rateLimit = { ...LIMIT, key: readKey, bodyKey: readKey };
+    const routes = [
+      ['/api/v1/items', { security: { auth: false, rateLimit } }],
+      ['/items', { method: 'GET', security: { auth: true, captcha: CAPTCHA_ACTION.PHONE_CODE, rateLimit }, files: FILES }],
+    ];
+
+    routes.forEach(([url, overrides]) => {
+      assert.throws(() => routeBodyKeyed(fastify, url, overrides), (error) => {
+        assert.equal(error.name, 'Error', url);
+        assert.equal(error.message, `Route ${overrides.method ?? 'POST'} ${url}: ${KEY_AND_BODY_KEY_MESSAGE}`, url);
+        assert.equal(error.cause.name, 'TypeError', url);
+        assert.equal(error.cause.message, KEY_AND_BODY_KEY_MESSAGE, url);
+
+        return true;
+      }, url);
+    });
+  });
+
+  test('the hook called without an instance looks for no limiter and no bodyLimit of an app: it still checks auth, the captcha, the files and the method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: 'POST', security: BODY_KEYED, bodyLimit: Number.MAX_SAFE_INTEGER })));
+    [
+      { security: { ...BODY_KEYED, auth: true } },
+      { security: { ...BODY_KEYED, captcha: CAPTCHA_ACTION.PHONE_CODE } },
+      { security: BODY_KEYED, files: FILES },
+    ].forEach((options) => assert.throws(
+      () => checkRoute(createRoute({ method: 'POST', ...options })),
+      { name: 'Error', message: `Route POST /api/v1/items ${BODY_KEY_GUARDS}` },
+    ));
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', url: '/items', security: BODY_KEYED })),
+      { name: 'Error', message: `Route GET /items ${BODY_KEY_METHOD}` },
+    );
   });
 });
 
@@ -2709,6 +2869,20 @@ describe('route contract in the app: security.rateLimit', () => {
       [200, undefined],
       [404, 'NOT_FOUND_ERROR'],
     ]);
+  });
+
+  test('a route with security.rateLimit.bodyKey is held to config.app.bodyLimit, the bodyLimit of the app: it takes that one and refuses one above it', async (t) => {
+    const fastify = await createApp(t);
+    const { schema } = createRoute();
+    const { bodyLimit } = fastify.config.app;
+
+    assert.throws(
+      () => fastify.post('/api/v1/items/above', { schema, security: BODY_KEYED, bodyLimit: bodyLimit + 1 }, readRow),
+      { name: 'Error', message: `Route POST /api/v1/items/above ${BODY_KEY_LIMIT}` },
+    );
+    fastify.post('/api/v1/items/equal', { schema, security: BODY_KEYED, bodyLimit }, readRow);
+
+    assert.deepEqual(['above', 'equal'].map((name) => fastify.hasRoute({ method: 'POST', url: `/api/v1/items/${name}` })), [false, true]);
   });
 
   test('a route with security.rateLimit of a wrong form or with config.rateLimit written by hand inside an async plugin under /api makes ready() reject with the route in the message', async (t) => {

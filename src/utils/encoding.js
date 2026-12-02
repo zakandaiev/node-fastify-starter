@@ -1,4 +1,4 @@
-import { isString } from '#utils/type.js';
+import { isArray, isString } from '#utils/type.js';
 import { isUint8Array } from 'node:util/types';
 
 const BASE64URL = 'base64url';
@@ -9,6 +9,10 @@ const BASE64URL_OPTIONS = Object.freeze({ alphabet: BASE64URL, omitPadding: true
 const HEX_REGEXP = /^(?:[0-9A-Fa-f]{2})*$/;
 const PLUS_REGEXP = /\+/g;
 const SPACE = ' ';
+
+const QUERY_MARK = '?';
+const PAIR_SEPARATOR = '&';
+const VALUE_SEPARATOR = '=';
 
 // Only the path of it is ever written: any http address would do.
 const URL_PATH_BASE = 'http://path.invalid';
@@ -113,6 +117,24 @@ export function decodeFormValue(text) {
     : null;
 }
 
+function writeEmptyValue(pair) {
+  return pair.includes(VALUE_SEPARATOR)
+    ? pair
+    : `${pair}${VALUE_SEPARATOR}`;
+}
+
+// URLSearchParams of Node looks for the "=" of a pair past its "&": a body of many pairs without one would take
+// quadratic time, and a limiter keyed by the body reads it before it counts. Such a pair gets its empty value written
+// out, and an empty pair, which URLSearchParams skips, goes.
+function toLinearForm(text) {
+  const body = text.startsWith(QUERY_MARK)
+    ? text.slice(QUERY_MARK.length)
+    : text;
+  const pairs = body.split(PAIR_SEPARATOR).filter((pair) => pair !== '').map((pair) => writeEmptyValue(pair));
+
+  return `${QUERY_MARK}${pairs.join(PAIR_SEPARATOR)}`;
+}
+
 // A body of application/x-www-form-urlencoded as Fastify gives a query: an object without a prototype, so "__proto__" is
 // one more name, and a name given twice holds the list of its values.
 export function parseFormText(text) {
@@ -122,10 +144,17 @@ export function parseFormText(text) {
 
   const params = Object.create(null);
 
-  new URLSearchParams(text).forEach((value, name) => {
-    params[name] = Object.hasOwn(params, name)
-      ? [params[name], value].flat()
-      : value;
+  // The list grows in place: a copy of it for each value would take quadratic time too.
+  new URLSearchParams(toLinearForm(text)).forEach((value, name) => {
+    const held = params[name];
+
+    if (isArray(held)) {
+      held.push(value);
+    } else {
+      params[name] = held === undefined
+        ? value
+        : [held, value];
+    }
   });
 
   return params;

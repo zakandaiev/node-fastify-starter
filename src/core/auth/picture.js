@@ -1,4 +1,5 @@
-import { findEnabledProvider, listPictureUrls, toValidPictureUrl } from '#core/auth/oauth/provider.js';
+import { findSignInProvider } from '#core/auth/mini-app.js';
+import { listPictureUrls, toValidPictureUrl } from '#core/auth/oauth/provider.js';
 import { SESSION_TRANSACTION } from '#core/auth/session.js';
 import { lockUsers } from '#core/auth/user.js';
 import { getContext } from '#core/context/index.js';
@@ -238,9 +239,9 @@ export async function copyProviderPicture({
 }
 
 // The task a new identity sets, payload { userId, providerId, pictureUrl }: by the time a worker takes it, the provider
-// may be off or name no hosts of pictures any more.
+// may be off, through OIDC and the Mini App alike, or name no hosts of pictures any more.
 export async function runPictureTask(payload, row) {
-  const provider = findEnabledProvider(getContext().config.oauth, payload.providerId);
+  const provider = findSignInProvider(getContext().config, payload.providerId);
 
   if (provider === null || provider.pictureHosts === undefined) {
     return cancelCopy(payload, REASON.PROVIDER_OFF);

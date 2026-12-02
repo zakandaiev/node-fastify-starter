@@ -328,7 +328,8 @@ function authorize(mock, location, { claims = {}, answer = null, error = null } 
 }
 
 // A provider on 127.0.0.1:0 for the token endpoint, and its record with credentials: createTestConfig({ oauth:
-// { providers: [mock.record] } }) is the third provider of the config. The options name fields of the record.
+// { providers: [...createTestConfig().oauth.providers, mock.record] } }) makes it the third provider of the config. The
+// options name fields of the record.
 export async function createMockProvider(t, fields = {}) {
   const mock = { requests: [], grants: new Map() };
 

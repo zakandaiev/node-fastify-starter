@@ -10,6 +10,7 @@ import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.j
 import { createMockProvider, signInThroughProvider } from '#root/tests/helper/oauth.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
+import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { encodeBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
 import { REDIRECT_PATH_MAX_LENGTH } from '#utils/validate.js';
@@ -37,7 +38,7 @@ const LOOPBACK = '127.0.0.1';
 const FOREIGN_IP = '203.0.113.7';
 
 const SIGN_IN_MESSAGE = 'Sign-in is set up';
-const NOBODY_MESSAGE = 'Nobody can sign in: no provider has both of its credentials (APP_OAUTH_<ID>_CLIENT_ID, APP_OAUTH_<ID>_CLIENT_SECRET), and the dev sign-in is there in dev mode alone';
+const NOBODY_MESSAGE = 'Nobody can sign in: no provider has both of its credentials (APP_OAUTH_<ID>_CLIENT_ID, APP_OAUTH_<ID>_CLIENT_SECRET), the Mini App has no bot (APP_TELEGRAM_BOT_TOKEN, APP_TELEGRAM_BOT_USERNAME) or is off in config.oauth.miniApp, and the dev sign-in is there in dev mode alone';
 
 const PROXY_HEADERS = Object.freeze(CLIENT_ADDRESS_HEADERS.filter((name) => name !== HEADER.X_FORWARDED_FOR));
 
@@ -366,12 +367,13 @@ describe('POST /api/v1/auth/login-dev without a database', () => {
 });
 
 describe('routes of signing in at the start and in the docs', () => {
-  test('say in one info line which providers sign in and whether the dev sign-in is on, and warn in prod when nobody can sign in', async (t) => {
+  test('say in one info line which providers sign in and whether the Mini App and the dev sign-in are on, and warn in prod when nobody can sign in', async (t) => {
     const mock = await createMockProvider(t);
     const runs = [
       ['prod, no provider', {}],
       ['dev, no provider', { env: DEV_ENV }],
       ['prod, google and the mock', { mock, env: GOOGLE_ENV }],
+      ['prod, the bot of the Mini App alone', { env: TELEGRAM_BOT_ENV }],
     ];
     const sinks = await Promise.all(runs.map(async ([, options]) => {
       const sink = createLogSink();
@@ -382,11 +384,12 @@ describe('routes of signing in at the start and in the docs', () => {
     }));
 
     assert.deepEqual(sinks.map((sink) => findLogLines(sink, SIGN_IN_MESSAGE).map((line) => [line.level, line.signIn])), [
-      [[LOG_LEVEL.INFO, { providers: [], isDevSignInOn: false }]],
-      [[LOG_LEVEL.INFO, { providers: [], isDevSignInOn: true }]],
-      [[LOG_LEVEL.INFO, { providers: ['google', 'mock'], isDevSignInOn: false }]],
+      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: false, isDevSignInOn: false }]],
+      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: false, isDevSignInOn: true }]],
+      [[LOG_LEVEL.INFO, { providers: ['google', 'mock'], isMiniAppOn: false, isDevSignInOn: false }]],
+      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: true, isDevSignInOn: false }]],
     ]);
-    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], []]);
+    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], [], []]);
   });
 
   test('are in the docs of dev mode: the start and the callback of a provider with credentials by their query and one redirect, without HEAD, and the dev sign-in by its body', async (t) => {

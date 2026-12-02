@@ -129,7 +129,8 @@ function limitRoute(routeOptions, rateLimitConfig) {
 }
 
 // The hook of the plugin is put on each route, behind its own onRequest hooks and before those of auth and the guard: a
-// request without a token is counted too. The limiter of a route replaces the global one, never adds to it. A store that
+// request without a token is counted too. A route keyed by its body is counted in preValidation instead, behind the
+// global hooks of that step and its own. The limiter of a route replaces the global one, never adds to it. A store that
 // fails lets the request through.
 async function useRateLimit(fastify) {
   const rateLimitConfig = fastify.config.rateLimit;

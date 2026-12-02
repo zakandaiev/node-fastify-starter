@@ -29,15 +29,18 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 - **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
   link to its session, the landing page to this site. An email joins an account only when a provider confirmed it, and
   `APP_ADMIN_EMAILS` grants admin then alone. A user confirms their own email by a code mailed there; an address of the
-  admin list also needs a provider that confirms it.
+  admin list also needs a provider that confirms it. A [Telegram Mini App](GUIDE.md#98-telegram-mini-app) signs in by
+  `initData` whose HMAC, keyed through the bot token, is compared in constant time and whose `auth_date` is under an
+  hour old; it brings no email, so it merges nothing.
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
   Reads trust the token up to 10 minutes: block a user to cut access at once. A
   [stream](GUIDE.md#live-updates) trusts the session, checked before every read, not the token. A socket trusts the
   session, checked at each message and at the beat after a push; its scopes are those of its upgrade.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
-  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10, `POST /api/v1/log/error` 20,
-  an open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps
+  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10 (the Mini App sign-in by the
+  Telegram user of a checked `initData` and the address, once its body is parsed), `POST /api/v1/log/error` 20, an
+  open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps
   in the database. A process holds 10 streams and sockets a user and 5,000 in all.
 - **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
   request only with an unused reCAPTCHA v3 token of its action, solved on a host of the allowed origins; it is checked
@@ -84,6 +87,21 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
 A sibling subdomain or a forged HTTP answer can plant the attacker's `oauthState`, or `accessToken` on a longer path
 such as `/api/v1`, and sign the victim into the attacker's account. **Do:** keep content you do not control off the
 parent domain and its subdomains; send HSTS with `includeSubDomains` from the parent domain; show who is signed in.
+
+### Login CSRF through the Mini App of another bot
+
+The Mini App of any bot can open any address of the site with the attacker's `initData` planted in its hash, and it
+runs in Telegram, so the bridge answers: a page that signs a guest in by it puts them into the attacker's account.
+Telegram's webview shares its cookie jar with the Mini Apps of other bots and its in-app browser, so that session is
+still there at the next launch. The [frontend contract](FRONTEND.md#telegram-mini-app) never replaces or ends a session
+with `initData`, which leaves only a guest exposed. **Do:** keep to that contract; show who is signed in.
+
+### initData signs in whoever holds it, for an hour
+
+Nothing spends `initData` or binds it to a browser: until an hour after the opening (`config.oauth.miniApp.maxAge`), it
+signs whoever sends it in as its Telegram user, within the limit of the route. The launch address holds it, so a script
+of the page that sends `location.href` on (an error or analytics SDK) leaks it. **Do:** take `tgWebAppData` out of the
+address once read and scrub it in such SDKs; keep `maxAge` short.
 
 ### No nonce: PKCE alone binds the code
 
@@ -143,9 +161,10 @@ at once; never log or share it.
 The limiter checks the signature, not the session: a thief spends the user's quota until the token ends, 10 minutes
 at most. **Do:** if abused, put the session id into the key.
 
-### Unknown paths, preflights, foreign writes, files and webhooks are not limited
+### Unknown paths, preflights, foreign writes, unparsed bodies, files and webhooks are not limited
 
-A `404`, an `OPTIONS` and a write from a foreign `Origin` are answered before the limiter; `GET /upload/<key>` and
+A `404`, an `OPTIONS`, a write from a foreign `Origin` and a Mini App sign-in whose body fails as `400`, `413` or `415`
+(that route counts once the body is parsed) are answered before the limiter; `GET /upload/<key>` and
 `POST /api/v1/webhooks/*` skip it. **Do:** limit them at the [proxy](#what-it-must-do).
 
 ### The image decoder runs in the process
@@ -229,10 +248,10 @@ Only `APP_*` variables, read by `initEnv()` of `src/config/env.js` from the proc
 Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_REDIS_PASSWORD`,
 `APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
 SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and
-the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot and derives the
-secret of its webhook: a new token needs `npm run telegram:webhook`), `APP_RECAPTCHA_SECRET` (spends the Google quota),
-`APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL` (posting to the alert channels) and `APP_LOG_API_KEY` (100 reports a
-minute instead of 20).
+the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot, derives the
+secret of its webhook, so a new token needs `npm run telegram:webhook`, and [signs people in](#the-telegram-bot-token)),
+`APP_RECAPTCHA_SECRET` (spends the Google quota), `APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL` (posting to the
+alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
 
 ### JWT keys
 
@@ -242,6 +261,16 @@ like an admin account. A `*_PREVIOUS` key only checks tokens.
 To rotate, put the new key into `*_PREVIOUS` on every replica and roll out, then swap the two and roll out again; one
 instance swaps at once. Drop `*_PREVIOUS` once the old tokens end: 10 minutes for the access key, 30 days for the
 refresh key. Replace a leaked key without `*_PREVIOUS`: a new refresh key signs everyone out.
+
+### The Telegram bot token
+
+While the [Mini App sign-in](GUIDE.md#98-telegram-mini-app) is on, whoever holds `APP_TELEGRAM_BOT_TOKEN`, or the
+Telegram account that owns the bot, forges `initData` for any Telegram id and signs in as anyone with a Telegram
+identity, admins included; so does `APP_ALERT_TELEGRAM_BOT_TOKEN` when it is the same bot. Guard the token like the
+`APP_JWT_*` keys, share it with no other tool, give alerts a bot of their own; `config.oauth.miniApp: null` keeps the
+bot for notifications alone. After a leak, `/revoke` the token in @BotFather, set the new one, restart and run
+`npm run telegram:webhook`; a session signed in with a forged `initData` outlives the token, so replace the refresh key
+too ([JWT keys](#jwt-keys)).
 
 ### What never reaches the logs
 
@@ -254,7 +283,7 @@ Logs and alerts never carry:
 - SQL values at `info`;
 - the credentials, query values and named `secrets` of an upstream address;
 - a phone number, a chat id of Telegram or the text of a message: a provider's error names its HTTP status and code
-  alone, a report its row.
+  alone, a report its row, the limiter a Telegram user by an HMAC of their id.
 
 Alerts carry a request's method, path, address, user agent and ids.
 

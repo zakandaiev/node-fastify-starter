@@ -90,5 +90,19 @@ export function createOauthConfig(env) {
 
     // The pages of signing in and out: a target inside them is refused, since after the sign-in it would end it or loop.
     signInSection: '/auth',
+
+    // The sign-in of a Telegram Mini App by its initData, on while the bot of the Telegram channel is set; null turns it
+    // off and keeps the bot for notifications alone. The token of that bot signs every initData.
+    miniApp: {
+      // The record whose identities it signs in to: its subject is the Telegram id, which is all initData proves.
+      providerId: 'telegram',
+
+      // The oldest auth_date taken, which is when the Mini App was opened: a longer window only lengthens the replay of
+      // an initData that has leaked.
+      maxAge: '1h',
+
+      // How far ahead of this clock an auth_date may be: it is set by the clock of Telegram.
+      clockSkew: '1m',
+    },
   });
 }

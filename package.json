@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": false,
   "author": "Oleksandr Zakandaiev",
-  "description": "A backend starter for web applications with a frontend of their own: Node.js, Fastify, MariaDB, Redis, plain JavaScript, sign-in through OIDC",
+  "description": "A backend starter for web applications with a frontend of their own: Node.js, Fastify, MariaDB, Redis, plain JavaScript, sign-in through OIDC or a Telegram Mini App",
   "keywords": [
     "nodejs",
     "fastify",

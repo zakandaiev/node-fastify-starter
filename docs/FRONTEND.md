@@ -43,7 +43,8 @@ The paged lists (users, groups, members, notifications) take `limit`, `offset`, 
 ## Signing in
 
 1. `GET /api/v1/auth/providers` gives `data: [{ "id": "google", "name": "Google" }]`: a button each (Google and
-   Telegram built in, [more](RECIPES.md#add-an-oidc-provider)).
+   Telegram built in, [more](RECIPES.md#add-an-oidc-provider)). It never lists the
+   [Telegram Mini App](#telegram-mini-app).
 2. A button navigates the page (a link or `location.assign`, never `fetch`) to `/api/v1/auth/<id>?redirect=<path>`.
 3. The API ends with a redirect: to `redirect` (or `/`) with the session cookies, or to `/auth/login?authError=<code>`.
 4. `GET /api/v1/auth/me` gives the state: `id` and `scopes`.
@@ -108,6 +109,46 @@ use reads as theft and ends the session.
 live sessions (`isCurrent` marks this one). `DELETE /api/v1/sessions/:id` ends one, `DELETE /api/v1/sessions` with
 `?except=current` all others or with `?scope=all` all; ending the current one clears its cookies.
 
+## Telegram Mini App
+
+While the server has a bot and the Mini App sign-in is on, the page the bot opens as its Mini App signs in by the
+`initData` of its launch; otherwise the route answers `404`.
+
+1. **Read `initData` at launch**, before a router touches the hash, and keep a copy in `sessionStorage` for a reload of
+   the webview:
+
+   ```js
+   const hash = location.hash.slice(1); // past a "path?" prefix, as telegram-web-app.js reads it
+   const values = new URLSearchParams(hash.slice(hash.indexOf('?') + 1)).getAll('tgWebAppData');
+   const initData = values.length === 1 ? values[0] : null; // several values: none
+   ```
+
+   Send the value as it is. Not `Telegram.WebApp.initData`: it keeps the last of several values and refills from its
+   own copy in `sessionStorage`.
+2. **Sign in a guest alone** (no `hasSession`), and only once the container answers the page's own
+   `web_app_request_theme` with `theme_changed` within a few seconds: Telegram's in-app browser has the bridge but stays
+   silent. **Never replace or end a session with `initData`**: the Mini App of another bot can open any address of the
+   site with `initData` planted in its hash, and its bridge answers too.
+3. **Sign out on an action inside the app alone**, never when a page opens: a foreign launch of the sign-out page would
+   end the session, and the planted `initData` would then sign the guest into the attacker's account.
+4. **Once per launch, at launch**: `POST /api/v1/auth/telegram/mini-app` with `{ "initData": "…" }` sets the session
+   cookies and answers `data: { id, scopes }`. `auth_date` is the moment of the opening, and the server takes it for an
+   hour: `401 AUTHENTICATION_ERROR` asks to open the Mini App again, never to retry. After a sign-out or
+   `SESSION_REVOKED`, the page stays a guest for the rest of the launch.
+5. **The launch hash is a live sign-in ticket**: once read, take `tgWebAppData` out of the address
+   (`history.replaceState`, the other `tgWebApp*` parameters kept), or scrub it in error and analytics SDKs
+   (`beforeSend`). Send `initData` nowhere but this route.
+6. **No sign-in in a frame** (`window.top !== window`, `Telegram.WebView.isIframe`): Telegram Web runs the app in a
+   cross-site iframe, where the `Lax` cookies are not set.
+7. **Serve the page on the domain the bot opens**, with no redirect to another one: the bridge answers that origin
+   alone, so after a redirect no guest would sign in.
+
+- Other refusals: `403 AUTHORIZATION_ERROR` (blocked), `422` (`initData` missing, empty or over 8,192 characters).
+- The first Mini App sign-in of someone who signed up another way makes a second account, unless that account linked
+  Telegram first ([linking another provider](#signing-in)).
+- A Mini App sign-in links no chat for notifications ([Linking Telegram](#linking-telegram)); its session shows the
+  webview's User-Agent in `GET /api/v1/sessions`.
+
 ## Rights
 
 `scopes` are codes such as `groups:read`. A code is granted by itself, by `*` (full access) or by `<resource>:*`
@@ -170,7 +211,8 @@ as `phone`, with `phoneVerifiedAt`; `DELETE /api/v1/users/me/phone` removes it a
 
 ## Linking Telegram
 
-While the server has a bot, a user links a Telegram chat; without it, the link route answers `404`.
+While the server has a bot, a user links a Telegram chat; without it, the link route answers `404`. A
+[Mini App](#telegram-mini-app) sign-in links no chat: only this link does.
 
 1. `POST /api/v1/users/me/telegram/link` answers `{ url, expiresIn }`: open `url` (`https://t.me/<bot>?start=…`) at
    once, as a link or a QR code, and show it to nobody else: whoever presses Start in it first gets the notices of the

@@ -8,6 +8,7 @@ import { convertStringToMs, isPositiveDuration } from '#utils/date.js';
 import { findUnknownKey } from '#utils/object.js';
 import {
   isFunction,
+  isNonEmptyString,
   isNonNegativeInteger,
   isObject,
   isPositiveInteger,
@@ -25,7 +26,7 @@ const UNKNOWN_ADDRESS = 'unknown';
 // What @fastify/rate-limit reads as no ban.
 const NO_BAN = -1;
 
-const ROUTE_LIMIT_KEYS = Object.freeze(['max', 'window', 'ban', 'key']);
+const ROUTE_LIMIT_KEYS = Object.freeze(['max', 'window', 'ban', 'key', 'bodyKey']);
 const TIER_NAMES = Object.freeze(['guest', 'user']);
 const COUNT_KEYS = Object.freeze(['memoryMaxEntries', 'reportMaxEntries']);
 
@@ -35,7 +36,10 @@ const TIER_KEYS = Object.freeze(['max', WINDOW_KEY]);
 const REPORT_ROUTE = 'report';
 const REPORT_KEYS = Object.freeze(['max', 'maxWithKey', WINDOW_KEY]);
 
-const ROUTE_LIMIT_FORM = 'false, or { max, window } with an optional ban and key';
+const ROUTE_LIMIT_FORM = 'false, or { max, window } with an optional ban, and key or bodyKey';
+
+// A key read from the body counts once the body is parsed, and before the schema: a body it refuses is counted too.
+const BODY_KEY_HOOK = 'preValidation';
 
 // IPv6 by its /64: a network gets a subnet as one address, and a key of each address would give it no limit at all.
 function readAddress(request) {
@@ -61,15 +65,26 @@ export function readLimitKey(request) {
     : `${USER_PREFIX}${claims.userId}`;
 }
 
-// For the refresh route alone, where the access token has mostly run out: by its address, the people behind one would
-// share the limit of a guest. The address stays in the key, so a stolen token used from another one cannot hold its
-// owner in 429.
+// A person a route reads from a checked credential, null for none: by its address alone, the people behind one would
+// share the limit of a guest. The address stays in the key, so a stolen credential used from another one cannot hold
+// its owner in 429.
+export function readPersonLimitKey(request, person) {
+  if (person !== null && !isNonEmptyString(person)) {
+    throw new TypeError('readPersonLimitKey(request, person) requires the person as a non-empty string, or null for none');
+  }
+
+  return person === null
+    ? readAddressKey(request)
+    : `${person}${KEY_SEPARATOR}${readAddress(request)}`;
+}
+
+// For the refresh route alone, where the access token has mostly run out.
 export function readRefreshLimitKey(request) {
   const claims = verifyRefreshToken(readRefreshToken(request));
 
-  return claims === null
-    ? readAddressKey(request)
-    : `${USER_PREFIX}${claims.userId}${KEY_SEPARATOR}${readAddress(request)}`;
+  return readPersonLimitKey(request, claims === null
+    ? null
+    : `${USER_PREFIX}${claims.userId}`);
 }
 
 export function readLimitTier(rateLimitConfig, key) {
@@ -102,8 +117,12 @@ export function assertRouteLimit(limit, name = 'security.rateLimit') {
     throw new TypeError(`${name} requires max, a positive integer or a function (request, key) that gives one, and window, a duration above zero such as "1m"`);
   }
 
-  if (!isBan(limit.ban) || !(limit.key === undefined || isFunction(limit.key))) {
-    throw new TypeError(`${name} requires ban to be null or an integer not below zero, and key a function (request) that gives the key`);
+  if (!isBan(limit.ban) || ![limit.key, limit.bodyKey].every((key) => key === undefined || isFunction(key))) {
+    throw new TypeError(`${name} requires ban to be null or an integer not below zero, and key and bodyKey functions (request) that give the key`);
+  }
+
+  if (limit.key !== undefined && limit.bodyKey !== undefined) {
+    throw new TypeError(`${name} names key and bodyKey: a route is counted once, before its body is read by key, or after it by bodyKey`);
   }
 
   return true;
@@ -176,5 +195,6 @@ export function toRouteLimit(limit, rateLimitConfig) {
       ? rateLimitConfig.ban
       : limit.ban),
     ...(limit.key !== undefined && { keyGenerator: limit.key }),
+    ...(limit.bodyKey !== undefined && { keyGenerator: limit.bodyKey, hook: BODY_KEY_HOOK }),
   };
 }

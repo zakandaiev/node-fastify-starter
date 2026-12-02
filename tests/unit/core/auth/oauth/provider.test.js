@@ -4,6 +4,7 @@ import {
   createAuthorization,
   exchangeCode,
   findEnabledProvider,
+  findProvider,
   listEnabledProviders,
   listPictureUrls,
   readProviderProfile,
@@ -88,8 +89,24 @@ const PICTURE_HOSTS = Object.freeze(['cdn.corp.example.com']);
 const PICTURE_CLAIMS = Object.freeze({ subject: 'sub', picture: 'picture' });
 const SIZE_RULE = Object.freeze({ pattern: 'size-\\d+', replacement: 'size-{size}' });
 
+const MINI_APP = Object.freeze({ providerId: 'telegram', maxAge: '1h', clockSkew: '1m' });
+const MINI_APP_FORM_MESSAGE = 'config.oauth requires miniApp to be null or { providerId, maxAge, clockSkew }';
+const MINI_APP_DURATIONS_MESSAGE = 'config.oauth.miniApp requires maxAge, clockSkew to be above zero';
+
 function withProviders(...providers) {
-  return { ...createTestConfig().oauth, providers };
+  return { ...createTestConfig().oauth, miniApp: null, providers };
+}
+
+function withMiniApp(miniApp, oauthConfig = createTestConfig().oauth) {
+  return { ...oauthConfig, miniApp };
+}
+
+function noRecordMessage(id) {
+  return `config.oauth.miniApp requires providerId to name a provider of config.oauth, got "${id}"`;
+}
+
+function emailRecordMessage(id) {
+  return `config.oauth.miniApp names the provider "${id}", whose claims read an email: a sign-in through the Mini App carries none, and would clear the email of the identity both share`;
 }
 
 function withRecord(overrides) {
@@ -411,6 +428,81 @@ describe('assertOauthConfig: the section', () => {
     [undefined, null, {}, { providers: {} }].forEach((oauthConfig) => {
       assert.throws(() => assertOauthConfig(oauthConfig), { name: 'TypeError', message: 'assertOauthConfig(oauthConfig) requires config.oauth with its list of providers' });
     });
+  });
+});
+
+describe('assertOauthConfig: the Mini App', () => {
+  test('takes miniApp null, the default of the config, and one that names a record whose claims read no email, with or without credentials', () => {
+    const records = [{ ...RECORD, claims: { subject: 'id', firstName: 'first_name' } }, { ...ENABLED_RECORD, claims: { subject: 'id' } }];
+
+    assert.equal(createTestConfig().oauth.miniApp.providerId, 'telegram');
+    assertTaken([
+      withMiniApp(null),
+      createTestConfig().oauth,
+      withMiniApp({ ...MINI_APP, maxAge: '0.5s', clockSkew: '1d' }),
+      ...records.map((record) => withMiniApp({ ...MINI_APP, providerId: 'corp' }, withProviders(record))),
+    ]);
+  });
+
+  test('refuses a miniApp that is neither null nor { providerId, maxAge, clockSkew }, one that names a key it does not read among them', () => {
+    const values = [
+      undefined,
+      false,
+      'telegram',
+      [],
+      [MINI_APP],
+      new Map(Object.entries(MINI_APP)),
+      { ...MINI_APP, enabled: true },
+      { ...MINI_APP, providerID: 'telegram' },
+    ];
+
+    assertRefused(values.map((miniApp) => withMiniApp(miniApp)), MINI_APP_FORM_MESSAGE);
+  });
+
+  test('refuses a maxAge or a clockSkew of zero or below', () => {
+    const changes = [{ maxAge: '0s' }, { maxAge: '-1h' }, { clockSkew: '0s' }, { clockSkew: '-1m' }];
+
+    assertRefused(changes.map((change) => withMiniApp({ ...MINI_APP, ...change })), MINI_APP_DURATIONS_MESSAGE);
+  });
+
+  test('refuses a maxAge or a clockSkew nobody can read, a missing one among them', () => {
+    const { maxAge, ...withoutMaxAge } = MINI_APP;
+    const values = [
+      { ...MINI_APP, maxAge: '1 hour' },
+      { ...MINI_APP, maxAge: 3600 },
+      { ...MINI_APP, clockSkew: '' },
+      { ...MINI_APP, clockSkew: null },
+      withoutMaxAge,
+    ];
+
+    assertRefused(values.map((miniApp) => withMiniApp(miniApp)), /^convertStringToMs\(value\) requires a number with a unit/);
+  });
+
+  test('refuses a providerId that names no record, a missing one among them, and names it', () => {
+    const { providerId, ...withoutProviderId } = MINI_APP;
+
+    assertRefused([withMiniApp({ ...MINI_APP, providerId: 'unknown' })], noRecordMessage('unknown'));
+    assertRefused([withMiniApp(withoutProviderId)], noRecordMessage('undefined'));
+    assertRefused([withMiniApp(MINI_APP, withProviders(ENABLED_RECORD))], noRecordMessage('telegram'));
+  });
+
+  test('refuses a record whose claims read an email or whether it is verified: a sign-in through the Mini App carries none, and would clear it', () => {
+    const verifiedOnly = { ...RECORD, claims: { subject: 'sub', isEmailVerified: 'email_verified' } };
+
+    assertRefused([withMiniApp({ ...MINI_APP, providerId: 'google' })], emailRecordMessage('google'));
+    assertRefused([ENABLED_RECORD, verifiedOnly].map((record) => withMiniApp({ ...MINI_APP, providerId: 'corp' }, withProviders(record))), emailRecordMessage('corp'));
+  });
+});
+
+describe('findProvider', () => {
+  test('gives the record of an id, with or without credentials, and null, never undefined, for an id no record has', () => {
+    const oauthConfig = withProviders(ENABLED_RECORD, { ...RECORD, id: 'corp-off' });
+
+    assert.equal(findProvider(oauthConfig, 'corp'), oauthConfig.providers[0]);
+    assert.equal(findProvider(oauthConfig, 'corp-off'), oauthConfig.providers[1]);
+    assert.equal(findEnabledProvider(oauthConfig, 'corp-off'), null);
+    ['unknown', 'CORP', '', undefined, null].forEach((id) => assert.equal(findProvider(oauthConfig, id), null, String(id)));
+    assert.equal(findProvider(withProviders(), 'corp'), null);
   });
 });
 

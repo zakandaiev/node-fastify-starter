@@ -73,6 +73,9 @@ const PICTURE_SIZE_KEYS = Object.freeze(['pattern', 'replacement']);
 const SIZE_PLACEHOLDER = '{size}';
 
 const DURATION_KEYS = Object.freeze(['stateTtl', 'timeout', 'pictureTimeout']);
+const MINI_APP_DURATION_KEYS = Object.freeze(['maxAge', 'clockSkew']);
+const MINI_APP_KEYS = Object.freeze(['providerId', ...MINI_APP_DURATION_KEYS]);
+const EMAIL_CLAIMS = Object.freeze(['email', 'isEmailVerified']);
 const PATH_KEYS = Object.freeze(['successPath', 'failurePath', 'signInSection']);
 
 const RESPONSE_TYPE = 'code';
@@ -293,6 +296,38 @@ function assertPaths(oauthConfig) {
   }
 }
 
+export function findProvider(oauthConfig, id) {
+  return oauthConfig.providers.find((provider) => provider.id === id) ?? null;
+}
+
+// A Mini App proves the Telegram id alone. Each of its sign-ins writes the email of the identity it shares with the
+// record, as none: a record that reads one would lose it, and a confirmed email decides the admin grant and the merges.
+function assertMiniApp(oauthConfig) {
+  const { miniApp } = oauthConfig;
+
+  if (miniApp === null) {
+    return false;
+  }
+
+  if (!isObject(miniApp) || findUnknownKey(miniApp, MINI_APP_KEYS) !== undefined) {
+    throw new TypeError(`config.oauth requires miniApp to be null or { ${MINI_APP_KEYS.join(', ')} }`);
+  }
+
+  assertDurations(miniApp, MINI_APP_DURATION_KEYS, 'config.oauth.miniApp');
+
+  const provider = findProvider(oauthConfig, miniApp.providerId);
+
+  if (provider === null) {
+    throw new TypeError(`config.oauth.miniApp requires providerId to name a provider of config.oauth, got "${miniApp.providerId}"`);
+  }
+
+  if (EMAIL_CLAIMS.some((claim) => provider.claims[claim] !== undefined)) {
+    throw new TypeError(`config.oauth.miniApp names the provider "${provider.id}", whose claims read an email: a sign-in through the Mini App carries none, and would clear the email of the identity both share`);
+  }
+
+  return true;
+}
+
 // At the start of the auth routes: a provider set up wrong would show itself only to the first user it fails.
 export function assertOauthConfig(oauthConfig) {
   if (!isObject(oauthConfig) || !isArray(oauthConfig.providers)) {
@@ -303,6 +338,7 @@ export function assertOauthConfig(oauthConfig) {
   assertPaths(oauthConfig);
   oauthConfig.providers.forEach((provider, index) => assertProvider(provider, describeProvider(provider, index)));
   assertUniqueIds(oauthConfig.providers);
+  assertMiniApp(oauthConfig);
 
   return true;
 }
@@ -316,7 +352,11 @@ export function listEnabledProviders(oauthConfig) {
 }
 
 export function findEnabledProvider(oauthConfig, id) {
-  return listEnabledProviders(oauthConfig).find((provider) => provider.id === id) ?? null;
+  const provider = findProvider(oauthConfig, id);
+
+  return isEnabled(provider)
+    ? provider
+    : null;
 }
 
 function assertEnabledProvider(provider, signature) {

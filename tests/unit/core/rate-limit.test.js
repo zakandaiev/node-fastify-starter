@@ -5,6 +5,7 @@ import {
   readAddressKey,
   readLimitKey,
   readLimitTier,
+  readPersonLimitKey,
   readRefreshLimitKey,
   toPluginBan,
   toRouteLimit,
@@ -19,7 +20,7 @@ import { nowUtc, toUnixSeconds } from '#utils/date.js';
 import { encodeBase64Url } from '#utils/encoding.js';
 import { hmac } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
-import { mapValues } from '#utils/object.js';
+import { mapValues, pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -40,6 +41,7 @@ const REFRESH = Object.freeze({ secret: TEST_ENV.APP_JWT_REFRESH_SECRET, claims:
 const LIMITS_URL = '/limit-keys';
 
 const ROUTE_LIMIT_NAME = 'security.rateLimit';
+const KEYING_OPTIONS = Object.freeze(['keyGenerator', 'hook']);
 
 const SECTIONS_MESSAGE = 'assertRateLimitConfig(rateLimitConfig) requires config.rateLimit with tiers and routes, report among them';
 const TIER_TAIL = 'takes max, window alone: max a positive integer, window a duration above zero';
@@ -50,11 +52,11 @@ const BAN_WINDOW_MESSAGE = 'config.rateLimit requires ban to be null or an integ
 const DEFAULTS = createRateLimitConfig();
 
 function formMessage(name = ROUTE_LIMIT_NAME) {
-  return `${name} requires false, or { max, window } with an optional ban and key`;
+  return `${name} requires false, or { max, window } with an optional ban, and key or bodyKey`;
 }
 
 function unknownKeyMessage(key) {
-  return `${ROUTE_LIMIT_NAME} names "${key}", which no limiter reads: it takes max, window, ban, key`;
+  return `${ROUTE_LIMIT_NAME} names "${key}", which no limiter reads: it takes max, window, ban, key, bodyKey`;
 }
 
 function maxMessage(name = ROUTE_LIMIT_NAME) {
@@ -62,7 +64,11 @@ function maxMessage(name = ROUTE_LIMIT_NAME) {
 }
 
 function banMessage(name = ROUTE_LIMIT_NAME) {
-  return `${name} requires ban to be null or an integer not below zero, and key a function (request) that gives the key`;
+  return `${name} requires ban to be null or an integer not below zero, and key and bodyKey functions (request) that give the key`;
+}
+
+function bothKeysMessage(name = ROUTE_LIMIT_NAME) {
+  return `${name} names key and bodyKey: a route is counted once, before its body is read by key, or after it by bodyKey`;
 }
 
 function signToken(claims, secret) {
@@ -121,6 +127,10 @@ function readMax() {
 
 function readOwnKey() {
   return 'own';
+}
+
+function withBothKeys(limit = { max: 5, window: '1m' }) {
+  return { ...limit, key: readOwnKey, bodyKey: readMax };
 }
 
 describe('readAddressKey', () => {
@@ -246,6 +256,40 @@ describe('readLimitKey', () => {
   });
 });
 
+describe('readPersonLimitKey', () => {
+  test('keys a person a route has read as "<person>:<address>", the address read as the address key reads it', () => {
+    const person = 'telegram:person-of-the-test';
+    const addresses = {
+      [ADDRESS]: '8.8.8.8',
+      [OTHER_ADDRESS]: '8.8.4.4',
+      '::ffff:8.8.8.8': '8.8.8.8',
+      [IPV6_ADDRESS]: IPV6_NETWORK,
+      '2a00:1450:4001:81a::1': IPV6_NETWORK,
+      garbage: 'unknown',
+    };
+
+    assert.deepEqual(
+      mapValues(addresses, (address, ip) => readPersonLimitKey({ ip }, person)),
+      mapValues(addresses, (address) => `${person}:${address}`),
+    );
+    assert.equal(readPersonLimitKey({ ip: ADDRESS }, 'user:42'), 'user:42:8.8.8.8');
+  });
+
+  test('keys no person, null, by the address alone, as readAddressKey does', () => {
+    const ips = [ADDRESS, IPV6_ADDRESS, 'garbage', undefined];
+
+    assert.deepEqual(ips.map((ip) => readPersonLimitKey({ ip }, null)), ['ip:8.8.8.8', `ip:${IPV6_NETWORK}`, 'ip:unknown', 'ip:unknown']);
+    assert.deepEqual(ips.map((ip) => readPersonLimitKey({ ip }, null)), ips.map((ip) => readAddressKey({ ip })));
+  });
+
+  test('refuses with a TypeError a person that is neither null nor a non-empty string: a bucket "undefined:<address>" would hide a bug', () => {
+    [undefined, '', 42, {}, ['user:1']].forEach((person) => assert.throws(() => readPersonLimitKey({ ip: ADDRESS }, person), {
+      name: 'TypeError',
+      message: 'readPersonLimitKey(request, person) requires the person as a non-empty string, or null for none',
+    }));
+  });
+});
+
 describe('readRefreshLimitKey', () => {
   test('gives a valid refresh cookie "user:<id>:<address>": the address is read as the address key reads it, so another address is another key', async (t) => {
     const fastify = await buildDownApp(t);
@@ -348,7 +392,7 @@ describe('readLimitTier', () => {
 });
 
 describe('assertRouteLimit', () => {
-  test('passes false and every valid form: a max of its own or of a function, a window, a ban of null, of zero or above, a key of a function', () => {
+  test('passes false and every valid form: a max of its own or of a function, a window, a ban of null, of zero or above, a key or a bodyKey of a function', () => {
     const limits = [
       false,
       { max: 5, window: '1m' },
@@ -365,6 +409,25 @@ describe('assertRouteLimit', () => {
         key: readOwnKey,
       },
       { max: 5, window: '1m', ban: undefined },
+      { max: 5, window: '1m', bodyKey: readOwnKey },
+      {
+        max: readMax,
+        window: '1d',
+        ban: 0,
+        bodyKey: readOwnKey,
+      },
+      {
+        max: 5,
+        window: '1m',
+        key: undefined,
+        bodyKey: readOwnKey,
+      },
+      {
+        max: 5,
+        window: '1m',
+        key: readOwnKey,
+        bodyKey: undefined,
+      },
     ];
 
     assert.deepEqual(limits.map((limit) => assertRouteLimit(limit)), limits.map(() => true));
@@ -433,7 +496,7 @@ describe('assertRouteLimit', () => {
     });
   });
 
-  test('refuses a ban below zero or not whole, and a key that is no function', () => {
+  test('refuses a ban below zero or not whole, and a key or a bodyKey that is no function', () => {
     const wrong = {
       'ban -1': { ban: -1 },
       'ban 1.5': { ban: 1.5 },
@@ -443,10 +506,23 @@ describe('assertRouteLimit', () => {
       'key "ip"': { key: 'ip' },
       'key {}': { key: {} },
       'key null': { key: null },
+      'bodyKey "initData"': { bodyKey: 'initData' },
+      'bodyKey {}': { bodyKey: {} },
+      'bodyKey null': { bodyKey: null },
+      'bodyKey true': { bodyKey: true },
+      'bodyKey null beside a key': { key: readOwnKey, bodyKey: null },
     };
 
     Object.entries(wrong).forEach(([name, changes]) => {
       assert.throws(() => assertRouteLimit({ max: 5, window: '1m', ...changes }), { name: 'TypeError', message: banMessage() }, name);
+    });
+  });
+
+  test('refuses a key and a bodyKey together: a route is counted once, before its body is read or after', () => {
+    const limits = [withBothKeys(), withBothKeys({ max: readMax, window: '1h', ban: null }), withBothKeys(DEFAULTS.routes.auth)];
+
+    limits.forEach((limit, index) => {
+      assert.throws(() => assertRouteLimit(limit), { name: 'TypeError', message: bothKeysMessage() }, String(index));
     });
   });
 
@@ -456,6 +532,7 @@ describe('assertRouteLimit', () => {
     assert.throws(() => assertRouteLimit(true, name), { name: 'TypeError', message: formMessage(name) });
     assert.throws(() => assertRouteLimit({ max: 0, window: '1m' }, name), { name: 'TypeError', message: maxMessage(name) });
     assert.throws(() => assertRouteLimit({ max: 5, window: '1m', ban: -1 }, name), { name: 'TypeError', message: banMessage(name) });
+    assert.throws(() => assertRouteLimit(withBothKeys(), name), { name: 'TypeError', message: bothKeysMessage(name) });
   });
 });
 
@@ -522,7 +599,7 @@ describe('assertRateLimitConfig', () => {
       ['publicRead', { ...publicRead, ban: 1.5 }, banMessage('config.rateLimit.routes.publicRead')],
       ['search', 'strict', formMessage('config.rateLimit.routes.search')],
       ['search', { max: 5 }, maxMessage('config.rateLimit.routes.search')],
-      ['search', { max: 5, window: '1m', hook: 'preValidation' }, 'config.rateLimit.routes.search names "hook", which no limiter reads: it takes max, window, ban, key'],
+      ['search', { max: 5, window: '1m', hook: 'preValidation' }, 'config.rateLimit.routes.search names "hook", which no limiter reads: it takes max, window, ban, key, bodyKey'],
     ];
 
     wrong.forEach(([route, preset, message], index) => {
@@ -631,6 +708,35 @@ describe('toRouteLimit', () => {
     assert.deepEqual([withoutKey, withUndefinedKey].map((limit) => Object.hasOwn(limit, 'keyGenerator')), [false, false]);
     assert.equal({ ...plugin, ...withoutKey }.keyGenerator, readOwnKey);
     assert.equal({ ...plugin, ...withKey }.keyGenerator, readMax);
+  });
+
+  test('gives a bodyKey as keyGenerator with the hook preValidation, where the body is parsed, and no hook to a route without a bodyKey', () => {
+    const plugin = {
+      max: 100,
+      timeWindow: 60000,
+      ban: 30,
+      keyGenerator: readOwnKey,
+      hook: 'onRequest',
+    };
+    const withBodyKey = toRouteLimit({ max: 10, window: '1m', bodyKey: readMax }, DEFAULTS);
+    const others = [
+      toRouteLimit({ max: 10, window: '1m' }, DEFAULTS),
+      toRouteLimit({ max: 10, window: '1m', key: readMax }, DEFAULTS),
+      toRouteLimit({ max: 10, window: '1m', bodyKey: undefined }, DEFAULTS),
+      toRouteLimit(DEFAULTS.routes.auth, DEFAULTS),
+    ];
+
+    assert.deepEqual(withBodyKey, {
+      max: 10,
+      window: '1m',
+      timeWindow: 60000,
+      ban: 30,
+      keyGenerator: readMax,
+      hook: 'preValidation',
+    });
+    assert.deepEqual(others.map((limit) => Object.hasOwn(limit, 'hook')), [false, false, false, false]);
+    assert.deepEqual(pick({ ...plugin, ...withBodyKey }, KEYING_OPTIONS), { keyGenerator: readMax, hook: 'preValidation' });
+    assert.deepEqual(pick({ ...plugin, ...others[0] }, KEYING_OPTIONS), { keyGenerator: readOwnKey, hook: 'onRequest' });
   });
 
   test('limits the codes of a contact under the key of the plugin, the user of the token, and never an address of the body: three sent and five checked a minute, with the ban of the config', () => {

@@ -77,7 +77,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
 | `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
 | `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock |
-| `APP_TELEGRAM_BOT_TOKEN`, `APP_TELEGRAM_BOT_USERNAME` | | the bot of the Telegram channel ([§15](#telegram)) |
+| `APP_TELEGRAM_BOT_TOKEN`, `APP_TELEGRAM_BOT_USERNAME` | | the bot of the Telegram channel ([§15](#telegram)) and of the Mini App sign-in ([§9.8]) |
 | `APP_ALERT_TELEGRAM_BOT_TOKEN`, `_CHAT_ID`, `APP_ALERT_WEBHOOK_URL`, `APP_ALERT_SLACK_URL`, `APP_ALERT_DISCORD_URL` | | alert channels ([§16]) |
 | `APP_LOG_API_KEY` | | lets a server post error reports ([§16]) |
 
@@ -388,8 +388,8 @@ mode a 5xx but 503 carries `meta.stack`.
 
 ## 9. Authentication
 
-No passwords: a person signs in through an OIDC provider ([§9.6]), or the dev sign-in in dev mode ([§9.7]). A
-sign-in makes a session with two tokens. The browser side is in [FRONTEND](FRONTEND.md).
+No passwords: a person signs in through an OIDC provider ([§9.6]), a Telegram Mini App ([§9.8]), or the dev sign-in
+in dev mode ([§9.7]). A sign-in makes a session with two tokens. The browser side is in [FRONTEND](FRONTEND.md).
 
 ### 9.1 Tokens and their transport
 
@@ -467,6 +467,35 @@ socket, a `Host` of `localhost`, `*.localhost`, a loopback address or `APP_HOST`
 hops. Anything else is a `404`, so the API in a container has none. An unknown email makes a confirmed user
 (`APP_ADMIN_EMAILS` applies); the answer adds `accessToken` to `data`; the alert `Dev sign-in` goes out.
 
+### 9.8 Telegram Mini App
+
+`POST /api/v1/auth/telegram/mini-app` with `{ "initData": "…" }` signs in the Telegram user who opened a Mini App of
+the bot ([FRONTEND](FRONTEND.md#telegram-mini-app)). It sets the session cookies and answers `{ id, scopes }` with
+`Cache-Control: no-store`; a blocked user is `403`, an `initData` missing, empty or over 8,192 characters `422`. Its
+limit is `routes.auth`, by the Telegram user and the address ([§12]).
+
+- **On** while the bot of the Telegram channel is set ([§15](#telegram)) and `config.oauth.miniApp` is not `null`;
+  off, the route is `404`. `GET /api/v1/auth/providers` never lists it; the start line `Sign-in is set up` carries
+  `isMiniAppOn`.
+- **`config.oauth.miniApp`**: `providerId` (`telegram`), the record whose identities it signs in to and the segment of
+  its path; `maxAge` (`1h`), the oldest `auth_date` taken; `clockSkew` (`1m`), how far ahead of this clock one may be.
+  The start checks it, and refuses a record whose claims read an email.
+- **The check**: `hash` is the HMAC-SHA256 of the other fields under a key derived from the bot token, as Telegram
+  signs them; `auth_date` within `maxAge`; `user` an object with a positive integer `id`. A refusal is
+  `401 AUTHENTICATION_ERROR` without an alert, and its log line names the check in `err.cause.check`: `form`,
+  `signature`, `auth-date` or `user`. `signature` on every sign-in means a Mini App of another bot: the Mini App must
+  belong to the bot of `APP_TELEGRAM_BOT_TOKEN` (its main app or menu button in @BotFather).
+- **One identity with the OIDC sign-in of Telegram**: the subject is the Telegram id, which the `telegram` record reads
+  from its claim `id`. `initData` has no email, so a new person gets an account without one: no merge, no admin, the
+  welcome in the inbox alone. The identity keeps the `user` of `initData` as its profile, and its `photo_url` fills an
+  empty avatar as a provider's picture does.
+- **No join by chat or Telegram id**: whoever signed up another way gets a second account at their first Mini App
+  sign-in, unless that account linked Telegram first (`GET /api/v1/auth/telegram?link=true`, with
+  `APP_OAUTH_TELEGRAM_*`). A Mini App sign-in links no chat for notifications: only the deep link does.
+- **The bot token signs people in**: whoever holds it forges `initData` for any Telegram id and signs in as anyone with
+  a `telegram` identity, admins included ([SECURITY](SECURITY.md#the-telegram-bot-token)). `miniApp: null` keeps the
+  bot for notifications alone.
+
 ## 10. Authorization: groups and scopes
 
 - **A scope** is `resource:action` (`users:read`, `users:manage`, `groups:read`, `groups:manage`); `<resource>:*`
@@ -507,7 +536,12 @@ fastify.patch('/:id', {
 
 - **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha` and `idempotency` only: a missing
   `security`, an unknown key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
-- `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request.
+- `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request. `bodyKey` in place of
+  `key` reads the key from the body: the limiter then counts in `preValidation`, once the body is parsed and before
+  the schema, after the global hooks of that step and the route's own. A body the schema refuses is counted; one that
+  does not parse (`400`), is too large (`413`) or of a type the route does not take (`415`) never is, nor what those
+  hooks refuse. Such a route has `auth: false`, no `captcha` or `files`, only `POST`, `PUT`, `PATCH` or `DELETE`, and
+  no `bodyLimit` above the app's, or the start fails.
 - `captcha: CAPTCHA_ACTION.<NAME>` (`src/enums/captcha-action.js`) asks for a reCAPTCHA v3 token of that action in
   `X-Captcha-Token`, on a `POST`, `PUT`, `PATCH` or `DELETE` under a limit, while `APP_RECAPTCHA_SECRET` is set (a start
   line says whether). No token, one Google refuses, or one of another host or action is `400 CAPTCHA_ERROR`; Google
@@ -541,11 +575,12 @@ browser, and browsers send `Origin`. Nothing proves a request comes from your fr
 shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
 minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
-minute: sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
+minute: sign-in, the Mini App sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
 cached public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a
 stream or a socket, [§15](#live-updates)).
 
-- The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP.
+- The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP,
+  the Mini App sign-in by the Telegram user of a verified `initData`, its id hashed, and IP (by IP alone otherwise).
 - One counter per request: `security.rateLimit` replaces the tier.
 - A ban is `429` too (a 403 would read as signed out), with `Retry-After`.
 - With Redis down each process counts in memory; a store failure lets the request through.
@@ -673,9 +708,12 @@ its env is set ([RECIPES](RECIPES.md#add-an-sms-provider) adds one); `config.not
 
 ### Telegram
 
-The `telegram` channel is on with `APP_TELEGRAM_BOT_TOKEN` and `APP_TELEGRAM_BOT_USERNAME`, a bot of @BotFather (the
-alerts' bot may be the same). Messages go by `sendMessage` of `src/core/telegram/bot-api.js`, which the alert channel
-shares, as HTML without a link preview.
+The `telegram` channel is on with `APP_TELEGRAM_BOT_TOKEN` and `APP_TELEGRAM_BOT_USERNAME`, a bot of @BotFather; the
+same bot signs people in through its Mini App ([§9.8]) unless `config.oauth.miniApp` is `null`. While it does, its
+token signs people in: give alerts a bot of their own, share the token with no other tool, and replace a leaked one
+(`/revoke` in @BotFather, the new token in env, a restart, `npm run telegram:webhook`, and a new refresh key without
+`*_PREVIOUS`, which ends the sessions it may have signed in). Messages go by `sendMessage` of
+`src/core/telegram/bot-api.js`, which the alert channel shares, as HTML without a link preview.
 
 - A user links a chat ([FRONTEND](FRONTEND.md#linking-telegram)): `POST /api/v1/users/me/telegram/link` makes a deep
   link `https://t.me/<bot>?start=<token>` for 10 minutes (`linkTtl`; the row keeps the token's SHA-256, and a new link
@@ -695,7 +733,7 @@ shares, as HTML without a link preview.
   refused for a block marks the same way.
 - The webhook takes an update only with `X-Telegram-Bot-Api-Secret-Token`, an HMAC of the token checked before the body
   is read, and answers `204` whatever it holds; `npm run telegram:webhook` gives Telegram the address and the secret
-  ([§26](#deploy-rules)). Without the bot, the link route and the webhook answer `404`.
+  ([§26](#deploy-rules)). Without the bot, the link route, the webhook and the Mini App sign-in answer `404`.
 
 ### Confirming an email or a phone
 
@@ -962,7 +1000,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
 | 35 | Full localization of backend texts | |
 | 36 | Clients without a browser | a one-time code in a deep link (PKCE) for tokens in JSON; API keys stored hashed, no wider than their maker |
-| 37 | Telegram Mini App sign-in | check the HMAC and age of `initData`; sign in a guest only, never replacing a session |
+| 37 | Telegram Mini App sign-in | built: [§9.8] |
 
 ## 26. Running in production
 
@@ -1168,6 +1206,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§9.4]: #94-refresh-theft-and-races
 [§9.6]: #96-oidc
 [§9.7]: #97-dev-sign-in
+[§9.8]: #98-telegram-mini-app
 [§10]: #10-authorization-groups-and-scopes
 [§11]: #11-guards-in-one-line
 [§12]: #12-rate-limit

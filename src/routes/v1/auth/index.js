@@ -1,3 +1,4 @@
+import { readMiniAppLimitKey, readMiniAppSettings } from '#core/auth/mini-app.js';
 import { toFailureLocation } from '#core/auth/oauth/flow.js';
 import { assertOauthConfig, listEnabledProviders } from '#core/auth/oauth/provider.js';
 import { readRefreshLimitKey } from '#core/rate-limit/index.js';
@@ -13,23 +14,33 @@ import {
   getSignInCallbackSchema,
   getSignInSchema,
   hideOffLoopback,
+  MINI_APP_PATH,
   postLoginDev,
   postLoginDevSchema,
   postLogout,
   postLogoutSchema,
+  postMiniApp,
+  postMiniAppSchema,
   postRefresh,
   postRefreshSchema,
 } from './controller.js';
 
 const SIGN_IN_MESSAGE = 'Sign-in is set up';
-const NOBODY_MESSAGE = 'Nobody can sign in: no provider has both of its credentials (APP_OAUTH_<ID>_CLIENT_ID, APP_OAUTH_<ID>_CLIENT_SECRET), and the dev sign-in is there in dev mode alone';
+const NOBODY_MESSAGE = 'Nobody can sign in: no provider has both of its credentials (APP_OAUTH_<ID>_CLIENT_ID, APP_OAUTH_<ID>_CLIENT_SECRET), the Mini App has no bot (APP_TELEGRAM_BOT_TOKEN, APP_TELEGRAM_BOT_USERNAME) or is off in config.oauth.miniApp, and the dev sign-in is there in dev mode alone';
 
-function logSignIn(fastify, providers) {
+function logSignIn(fastify, { providers, miniApp }) {
   const { isDev } = fastify.config.app;
+  const isMiniAppOn = miniApp !== null;
 
-  fastify.log.info({ signIn: { providers: providers.map((provider) => provider.id), isDevSignInOn: isDev } }, SIGN_IN_MESSAGE);
+  fastify.log.info({
+    signIn: {
+      providers: providers.map((provider) => provider.id),
+      isMiniAppOn,
+      isDevSignInOn: isDev,
+    },
+  }, SIGN_IN_MESSAGE);
 
-  if (!providers.length && !isDev) {
+  if (!providers.length && !isMiniAppOn && !isDev) {
     fastify.log.warn(NOBODY_MESSAGE);
   }
 }
@@ -54,6 +65,7 @@ export default async function useAuthRoutes(fastify) {
   assertOauthConfig(oauth);
 
   const providers = listEnabledProviders(oauth);
+  const miniApp = readMiniAppSettings(fastify.config);
 
   fastify.get(`/${AUTH_ROUTE.ME}`, {
     schema: getMeSchema,
@@ -77,6 +89,14 @@ export default async function useAuthRoutes(fastify) {
 
   providers.forEach((provider) => useProviderRoutes(fastify, provider));
 
+  // Without the bot, or with config.oauth.miniApp off, the route is the 404 of an unknown path.
+  if (miniApp !== null) {
+    fastify.post(`/${miniApp.provider.id}${MINI_APP_PATH}`, {
+      schema: postMiniAppSchema,
+      security: { auth: false, rateLimit: { ...rateLimit.routes.auth, bodyKey: readMiniAppLimitKey } },
+    }, postMiniApp);
+  }
+
   if (app.isDev) {
     fastify.post(`/${AUTH_ROUTE.LOGIN_DEV}`, {
       schema: postLoginDevSchema,
@@ -85,5 +105,5 @@ export default async function useAuthRoutes(fastify) {
     }, postLoginDev);
   }
 
-  logSignIn(fastify, providers);
+  logSignIn(fastify, { providers, miniApp });
 }

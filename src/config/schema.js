@@ -14,4 +14,8 @@ export const SCHEMA_LIMITS = Object.freeze({
 
   // The code a sign-in provider sends back to its callback is opaque to us, and some issue one of about a kilobyte.
   authorizationCodeMaxLength: 4096,
+
+  // The initData of a Telegram Mini App: the user, the chat and the receiver with their names percent-encoded, and a
+  // start parameter of up to 512 characters.
+  initDataMaxLength: 8 * 1024,
 });

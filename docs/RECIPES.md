@@ -367,7 +367,8 @@ A provider is a record of `PROVIDERS` in `src/config/oauth.js`, and must give th
    ```
 
    - `id` names the routes, the variables and `user_identities.provider`: `^[a-z][a-z0-9-]{0,31}$`, no name of
-     `AUTH_ROUTE`. Never change it once people sign in with it.
+     `AUTH_ROUTE`. Never change it once people sign in with it. `miniApp.providerId` names a record by it, one whose
+     claims read no `email` or `isEmailVerified` ([GUIDE](GUIDE.md#98-telegram-mini-app)).
    - `issuers`: every `iss` the `id_token` may hold. `authorizationUrl` and `tokenUrl` are `https` without credentials
      (`http` on loopback only). `scope` holds `openid`; `authorizationParams` adds text parameters, none the flow sets.
    - `claims.subject` (required) is a stable id; `firstName` and `lastName` may list claims, the first usable wins.
@@ -455,8 +456,16 @@ whose down file makes it again; names leave their enums, variables `ENV_SCHEMA`,
 when the API changed. The dev sign-in needs no removal: it exists only with `APP_MODE=dev`.
 
 - **A sign-in provider** is off while its `APP_OAUTH_<ID>_*` variables are empty: its routes are `404`. Gone: its
-  record in `src/config/oauth.js`, its lines in `.env.example`, then the tests `npm test` names. Its `user_identities`
-  rows stay and sign nobody in.
+  record in `src/config/oauth.js` (when `miniApp` names it, `miniApp: null` or the Mini App sign-in removed first: its
+  route stays), its lines in `.env.example`, then the tests `npm test` names. Its `user_identities` rows stay and sign
+  nobody in.
+- **The Telegram Mini App sign-in** is off while `config.oauth.miniApp` is `null` or `APP_TELEGRAM_BOT_*` is empty:
+  its route is `404`. Gone: `miniApp` of `src/config/oauth.js` with `assertMiniApp()` of
+  `src/core/auth/oauth/provider.js`, `initDataMaxLength` of `SCHEMA_LIMITS`, `src/core/auth/mini-app.js` (the picture
+  task goes back to `findEnabledProvider()`), `src/core/telegram/init-data.js`, the route of `src/routes/v1/auth/` with
+  `MINI_APP_PATH`, `postMiniApp` and its schema, `readMiniAppLimitKey()`, the Mini App of the start lines,
+  `signInitData()` of `tests/helper/telegram.js` and the tests that name them. `bodyKey` of `security.rateLimit` stays,
+  and `parseFormText()` while SMS uses it.
 - **Email notifications** are off while `APP_SMTP_*` is empty: web, SMS and Telegram rows only. Gone: `channels/email.js` and
   `email.js` of `src/core/notification/`, the `email` of each template, `EMAIL` of `NOTIFICATION_CHANNEL` and what
   names it (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
@@ -470,23 +479,24 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `src/core/notification/{sms,report}.js`, `channels/sms.js`, `providers/`, `src/routes/v1/webhooks/`, `SMS` of
   `NOTIFICATION_CHANNEL` and what names it, `src/enums/notification-provider.js`, `src/core/http/access-token.js`, the
   template `user.verify_phone`, `PHONE` of `CONTACT_TYPE`, the phone functions of the users service and their routes,
-  `sms`, `tokenRefreshMargin` and `defaultTokenLife` of the config, `typeDailyLimits`, `parseFormText()`,
-  `isSmsMuted`; a migration drops `users.phone`, `phone_verified_at` and `is_sms_muted`, and the four delivery
-  columns of `notifications` once Telegram is gone too. While Telegram is there, `providers/` without `twilio.js` and
-  `kyivstar.js`, `src/enums/notification-provider.js` and `src/routes/v1/webhooks/` stay, rid of the SMS providers:
-  the outbox records each Telegram send in `provider` and `provider_message_id`.
-- **Telegram** is off while `APP_TELEGRAM_BOT_*` is empty: the link route and the webhook are `404`,
-  `DELETE /api/v1/users/me/telegram` stays. Gone: `src/core/notification/telegram.js`, `channels/telegram.js` and
-  `providers/telegram.js`, the `telegram` of each template with `user.telegram_linked`, `user.telegram_unlinked` and
-  `user.telegram_undeliverable`, `TELEGRAM` of `NOTIFICATION_CHANNEL` and `NOTIFICATION_PROVIDER` and what names it,
-  `src/modules/users/telegram.service.js` with its routes and the webhook's, `scripts/telegram-webhook.js`, `telegram`
-  and the link `telegram` of `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*`
-  columns and `is_telegram_muted` of `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
+  `sms`, `tokenRefreshMargin` and `defaultTokenLife` of the config, `typeDailyLimits`, `parseFormText()` once the Mini
+  App sign-in is gone too, `isSmsMuted`; a migration drops `users.phone`, `phone_verified_at` and `is_sms_muted`, and
+  the four delivery columns of `notifications` once Telegram is gone too. While Telegram is there, `providers/` without
+  `twilio.js` and `kyivstar.js`, `src/enums/notification-provider.js` and `src/routes/v1/webhooks/` stay, rid of the
+  SMS providers: the outbox records each Telegram send in `provider` and `provider_message_id`.
+- **Telegram** is off while `APP_TELEGRAM_BOT_*` is empty: the link route, the webhook and the Mini App sign-in are
+  `404`, `DELETE /api/v1/users/me/telegram` stays. The Mini App sign-in goes first. Gone:
+  `src/core/notification/telegram.js`, `channels/telegram.js` and `providers/telegram.js`, the `telegram` of each
+  template with `user.telegram_linked`, `user.telegram_unlinked` and `user.telegram_undeliverable`, `TELEGRAM` of
+  `NOTIFICATION_CHANNEL` and `NOTIFICATION_PROVIDER` and what names it, `src/modules/users/telegram.service.js` with its
+  routes and the webhook's, `scripts/telegram-webhook.js`, `telegram` and the link `telegram` of
+  `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*` columns and `is_telegram_muted` of
+  `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
 - **The captcha** is off while `APP_RECAPTCHA_SECRET` is empty: routes with `security.captcha` check nothing. Gone:
   `src/plugins/145.captcha.js`, `src/core/captcha/`, `src/config/captcha.js`, `src/enums/captcha-{action,refusal}.js`,
-  `captcha` of `SECURITY_KEYS` with `CAPTCHA_DECORATOR` and `assertCaptcha()` in `src/core/schema/route.js`,
-  `documentCaptcha()` of `src/plugins/200.swagger.js`, `CAPTCHA_ERROR`, `X_CAPTCHA_TOKEN`, the `captcha` of the phone
-  code route, `tests/helper/captcha.js` and the tests that name them.
+  `captcha` of `SECURITY_KEYS` with `CAPTCHA_DECORATOR`, `assertCaptcha()` and the captcha of `assertBodyKey()` in
+  `src/core/schema/route.js`, `documentCaptcha()` of `src/plugins/200.swagger.js`, `CAPTCHA_ERROR`, `X_CAPTCHA_TOKEN`,
+  the `captcha` of the phone code route, `tests/helper/captcha.js` and the tests that name them.
 - **The idempotency key** guards only routes with `security.idempotency`; any other ignores the header. Gone:
   `src/plugins/143.idempotency.js`, `src/core/idempotency/`, `src/config/idempotency.js`, `idempotency` of
   `SECURITY_KEYS` with `IDEMPOTENCY_DECORATOR` and `assertIdempotency()` in `src/core/schema/route.js`,

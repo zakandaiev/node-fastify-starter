@@ -45,7 +45,7 @@ const SOCKET_UNLIMITED = 'has websocket: true without a limit of its own in secu
 const SOCKET_OUT_OF_REACH = 'has websocket: true and is out of reach of the websocket plugin, which serves the sockets of what is declared after it, in scopes opened after it';
 const LIMIT_OUT_OF_REACH = 'has security.rateLimit and is out of reach of the rate-limit plugin, which limits what is declared after it, in scopes opened after it';
 const SECURITY_FORM = 'requires security: { auth: true } or, for a public route, security: { auth: false }';
-const LIMIT_FORM = 'security.rateLimit requires false, or { max, window } with an optional ban and key';
+const LIMIT_FORM = 'security.rateLimit requires false, or { max, window } with an optional ban, and key or bodyKey';
 const NO_RESPONSE = /has no response schema/;
 
 // What @fastify/websocket and Fastify refuse themselves.

@@ -1,6 +1,7 @@
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createSmsReceiver } from '#root/tests/helper/sms.js';
 import { compact } from '#utils/object.js';
+import { createHmac } from 'node:crypto';
 
 // Never a real bot: the provider of the tests points at the receiver below. The token and the name have the formats the
 // env schema takes; the bot of the alerts in tests/helper/alert.js is another one.
@@ -19,6 +20,9 @@ export const BOT_API_MESSAGE_ID = 4711;
 
 const PATH_SEPARATOR = '/';
 const PRIVATE_CHAT = 'private';
+
+const MS_IN_SECOND = 1000;
+const LINE_SEPARATOR = '\n';
 
 export function toBotApiPath(method, botToken = TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN) {
   return `/bot${botToken}/${method}`;
@@ -102,4 +106,20 @@ export function readTelegramSection(receiver, { env = TELEGRAM_BOT_ENV, ...teleg
   ]));
 
   return { ...base, providers, ...telegram };
+}
+
+// initData as Telegram signs it, by node:crypto and not by the code under test: every field but the hash, sorted by
+// name, "name=value" a line, under the HMAC-SHA256 of the token keyed by "WebAppData". The user goes in as JSON, and
+// auth_date is now unless the fields name one.
+export function signInitData({ user, ...fields } = {}, botToken = TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN) {
+  const signed = compact({
+    auth_date: String(Math.floor(Date.now() / MS_IN_SECOND)),
+    ...fields,
+    user: user === undefined ? undefined : JSON.stringify(user),
+  });
+  const checkString = Object.keys(signed).sort().map((name) => `${name}=${signed[name]}`).join(LINE_SEPARATOR);
+  const secret = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const hash = createHmac('sha256', secret).update(checkString).digest('hex');
+
+  return new URLSearchParams({ ...signed, hash }).toString();
 }

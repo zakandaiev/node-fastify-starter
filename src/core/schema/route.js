@@ -447,6 +447,30 @@ function assertRateLimit(fastify, routeOptions) {
   return true;
 }
 
+// A limit keyed by the body counts in preValidation, once the body is read: what runs before it would go uncounted. So the
+// route reads no token and no captcha, takes no files, and reads no more than the app does before it counts.
+function assertBodyKey(fastify, routeOptions) {
+  const { auth, captcha, rateLimit } = routeOptions.security;
+
+  if (!isObject(rateLimit) || rateLimit.bodyKey === undefined) {
+    return false;
+  }
+
+  if (auth !== false || captcha !== undefined || routeOptions.files !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has security.rateLimit.bodyKey, which counts once the body is read: it takes auth: false, no captcha and no "files", whose checks would come before the count`);
+  }
+
+  if (![routeOptions.method].flat().every((method) => MUTATING_METHODS.includes(method))) {
+    throw new Error(`${formatRoute(routeOptions)} has security.rateLimit.bodyKey and a method that may carry no body: the key is read from the body of ${MUTATING_METHODS.join(', ')}`);
+  }
+
+  if (fastify !== undefined && routeOptions.bodyLimit > fastify.initialConfig.bodyLimit) {
+    throw new Error(`${formatRoute(routeOptions)} has security.rateLimit.bodyKey and a bodyLimit above that of the app: a body is read whole before it is counted`);
+  }
+
+  return true;
+}
+
 // A token is spent by its first check: a request a browser or a proxy may send again, and the HEAD twin of a GET, would
 // be refused the second time. Every check spends the Google quota of the key, which only a limit bounds.
 function assertCaptcha(fastify, routeOptions) {
@@ -522,6 +546,7 @@ function assertGuard(fastify, routeOptions) {
     assertSecurity(routeOptions);
     assertSecurityKeys(routeOptions);
     assertRateLimit(fastify, routeOptions);
+    assertBodyKey(fastify, routeOptions);
     assertCaptcha(fastify, routeOptions);
     assertIdempotency(fastify, routeOptions);
   }

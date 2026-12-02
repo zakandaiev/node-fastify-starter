@@ -1,5 +1,5 @@
 import { writeAudit } from '#core/audit/index.js';
-import { toValidPictureUrl } from '#core/auth/oauth/provider.js';
+import { findProvider, toValidPictureUrl } from '#core/auth/oauth/provider.js';
 import { createSession, SESSION_TRANSACTION } from '#core/auth/session.js';
 import {
   ACCOUNT_FIELDS,
@@ -69,9 +69,9 @@ const RACE_MESSAGE = 'A sign-in is run again: another one has written the same i
 const NO_ADMIN_GROUP_MESSAGE = 'A listed email is not granted the admin group: there is no such group, the seed of the groups has not been applied';
 
 function readProvider(providerId, signature) {
-  const provider = getContext().config.oauth.providers.find((record) => record.id === providerId);
+  const provider = findProvider(getContext().config.oauth, providerId);
 
-  if (provider === undefined) {
+  if (provider === null) {
     throw new TypeError(`${signature} requires the id of a provider of config.oauth`);
   }
 

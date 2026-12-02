@@ -422,6 +422,32 @@ describe('parseFormText', () => {
     assert.deepEqual(Object.entries(parseFormText('a=1&b=2&a=3&a=4')), [['a', ['1', '3', '4']], ['b', '2']]);
   });
 
+  test('keeps every value of a name sent thousands of times, with "=" or without, as a body of 16 KiB can send it', () => {
+    const counts = { 'a=&': 5461, 'a&': 8192 };
+
+    Object.entries(counts).forEach(([pair, count]) => {
+      const params = parseFormText(pair.repeat(count));
+
+      assert.equal(params.a.length, count);
+      assert.ok(params.a.every((value) => value === ''));
+    });
+  });
+
+  test('reads pairs without "=", empty pairs and a leading "?" as URLSearchParams reads them', () => {
+    const forms = {
+      '??a': [['?a', '']],
+      '?&a': [['a', '']],
+      '&&a&&': [['a', '']],
+      'a&b=&&c=1&': [['a', ''], ['b', ''], ['c', '1']],
+      '=x': [['', 'x']],
+      'x=1&x&x=': [['x', ['1', '', '']]],
+      'a=b=c&d': [['a', 'b=c'], ['d', '']],
+      '%3D&%26=%3D': [['=', ''], ['&', '=']],
+    };
+
+    Object.entries(forms).forEach(([text, entries]) => assert.deepEqual(Object.entries(parseFormText(text)), entries, text));
+  });
+
   test('decodes "+" as a space and a percent escape as UTF-8, in a name and in a value alike: "%2B" is the "+" of a number', () => {
     assert.deepEqual(Object.entries(parseFormText('first+name=Anna+Koval&city=%D0%9A%D0%B8%D1%97%D0%B2&To=%2B380671234567&%61=1')), [
       ['first name', 'Anna Koval'],
