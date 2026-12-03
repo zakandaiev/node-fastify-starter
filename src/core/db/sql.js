@@ -331,7 +331,7 @@ function readSelectOptions({ tokens, queryStart }) {
 
 function readCountableSelect(sql, signature) {
   const statement = readEditableSelect(sql, signature);
-  const clause = findClause(statement.clauses, UNWRAPPABLE_CLAUSES);
+  const clause = findOwnClause(statement, UNWRAPPABLE_CLAUSES);
 
   if (clause) {
     throw new TypeError(`${signature} cannot put ${clause.name} into a derived table: the server refuses INTO and PROCEDURE there, and a lock taken there covers every row the inner statement reads`);
@@ -415,7 +415,7 @@ function readEnclosingLevels(tokens, start) {
 // a branch of a set operation fares alike inside a derived table and outside one. None for a statement that holds
 // a set operation itself.
 function readOuterLevels({ tokens, clauses, queryStart }) {
-  if (hasClause(clauses, [CLAUSE.SET_OPERATION])) {
+  if (hasClause(clauses, [CLAUSE.SET_OPERATION]) || tokens[queryStart] === undefined) {
     return [];
   }
 
@@ -426,6 +426,13 @@ function readOuterLevels({ tokens, clauses, queryStart }) {
   return setLevel === -1
     ? levels
     : levels.slice(0, setLevel + 1);
+}
+
+// A clause of the statement itself also stands in the parentheses around its query: "(SELECT ... FOR UPDATE)" locks
+// what the server lets a LIMIT or a filter written outside them reach.
+function findOwnClause(statement, names) {
+  return findClause(statement.clauses, names)
+    ?? findClause(readOuterLevels(statement).flatMap((level) => level.clauses), names);
 }
 
 // A LIMIT or a FETCH keeps the order of its level and of the levels inside it. An OFFSET ... ROWS without FETCH,
@@ -612,7 +619,9 @@ export function isSelect(sql) {
 }
 
 export function isLockingRead(sql) {
-  return hasClause(readText(sql, 'isLockingRead(sql)').clauses, LOCKING_CLAUSES);
+  const statement = readText(sql, 'isLockingRead(sql)');
+
+  return findOwnClause({ ...statement, queryStart: findQueryStart(statement.tokens) }, LOCKING_CLAUSES) !== undefined;
 }
 
 export function namesResultColumns(text) {

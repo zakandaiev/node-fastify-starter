@@ -7,7 +7,7 @@ headings Status, Context, Decision and Consequences, and a line here.
 - [2. Native APIs before libraries](0002-native-apis-before-libraries.md)
 - [3. One-way layers in src](0003-one-way-layers-in-src.md)
 - [4. Native SQL without an ORM](0004-native-sql-without-an-orm.md)
-- [5. MariaDB only in the core](0005-mariadb-only-in-the-core.md)
+- [5. MariaDB only](0005-mariadb-only-in-the-core.md)
 - [6. UUIDv7 primary keys in the native UUID type](0006-uuidv7-primary-keys.md)
 - [7. utf8mb4 with two collations](0007-utf8mb4-with-two-collations.md)
 - [8. Time in UTC, as DATETIME(3)](0008-utc-time-in-datetime3.md)

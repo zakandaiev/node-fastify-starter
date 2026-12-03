@@ -360,22 +360,22 @@ describe('bindSql: lists', () => {
 });
 
 describe('bindSql: render', () => {
-  test('lets a driver write a value in its own way, given the value and its position', () => {
+  test('lets the driver write each value in its own way, in the order of the values', () => {
     const calls = [];
 
-    function render(value, index) {
-      calls.push([value, index]);
+    function render(value) {
+      calls.push(value);
 
-      return `$${index + 1}`;
+      return `<${value}>`;
     }
 
     const bound = bindSql('WHERE a = :a AND id IN (:ids) AND b = :b', { a: 'x', ids: [7, 8], b: null }, { render });
 
     assert.deepEqual(bound, {
-      sql: 'WHERE a = $1 AND id IN ($2, $3) AND b = $4',
+      sql: 'WHERE a = <x> AND id IN (<7>, <8>) AND b = <null>',
       values: ['x', 7, 8, null],
     });
-    assert.deepEqual(calls, [['x', 0], [7, 1], [8, 2], [null, 3]]);
+    assert.deepEqual(calls, ['x', 7, 8, null]);
   });
 
   test('puts the text of a value in the place of its name only', () => {

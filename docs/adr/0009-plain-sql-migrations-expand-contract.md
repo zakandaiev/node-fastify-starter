@@ -10,8 +10,8 @@ During a deploy two releases share one schema, and a migration that stops halfwa
 
 ## Decision
 
-- A migration is a pair of SQL files, `migrations/mariadb/<NNNN>_<name>.up.sql` and `.down.sql`, made by
-  `npm run migrate:make -- --names=<name>`; seeds live in `migrations/mariadb/seed/`. The runner is part of the core.
+- A migration is a pair of SQL files, `migrations/<NNNN>_<name>.up.sql` and `.down.sql`, made by
+  `npm run migrate:make -- --names=<name>`; seeds live in `migrations/seed/`. The runner is part of the core.
 - Never edit an applied file: its checksum in `_migrations` stops `npm run migrate:up`. A change is a new migration.
 - Migrations expand and contract: they run before traffic moves, the previous release works on the new schema, and a
   rollback is the previous image tag.

@@ -271,15 +271,6 @@ describe('createMariadbDriver', () => {
     });
   });
 
-  test('builds the clause that overwrites the named columns of a row that exists', (t) => {
-    const driver = createDriver(t);
-
-    assert.equal(
-      driver.buildUpsertClause(['`name`', '`updated_at`']),
-      'ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `updated_at` = VALUES(`updated_at`)',
-    );
-  });
-
   test('requires a function to run on a connection, and one of the known isolation levels', async (t) => {
     const driver = createDriver(t);
 

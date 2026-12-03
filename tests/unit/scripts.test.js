@@ -196,7 +196,7 @@ describe('migrate: what needs no database', () => {
     });
 
     assert.equal(code, 0);
-    assert.match(lines[0], /^✅ Migration would create: migrations\/mariadb\/\d{4}_never_made_by_this_test\.up\.sql$/);
+    assert.match(lines[0], /^✅ Migration would create: migrations\/\d{4}_never_made_by_this_test\.up\.sql$/);
   });
 
   test('says where it is going before anything else, then refuses "fresh" outside dev mode without looking for the database', async (t) => {

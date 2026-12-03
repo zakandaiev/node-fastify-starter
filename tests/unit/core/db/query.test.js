@@ -54,6 +54,7 @@ const LOCKING_READS = Object.freeze([
   'SELECT id FROM users FOR UPDATE',
   'SELECT id FROM users WHERE id = :id FOR UPDATE SKIP LOCKED',
   'SELECT id FROM users LOCK IN SHARE MODE',
+  '(SELECT id FROM users ORDER BY id FOR UPDATE)',
 ]);
 
 const OUTSIDE_NAMES = 'where only the columns of the result have names';

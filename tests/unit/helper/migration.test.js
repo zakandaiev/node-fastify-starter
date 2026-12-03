@@ -208,7 +208,7 @@ describe('runMigrateProcess', () => {
     const { code, stdout } = await runMigrateProcess(t, { APP_DATABASE_NAME: 'nfs_test_x' }, ['--direction=make', '--names=never_made_by_this_test', '--dry-run']);
 
     assert.equal(code, 0);
-    assert.match(stdout, /^✅ Migration would create: migrations\/mariadb\/\d{4}_never_made_by_this_test\.up\.sql$/m);
+    assert.match(stdout, /^✅ Migration would create: migrations\/\d{4}_never_made_by_this_test\.up\.sql$/m);
   });
 
   test('sets the fourth argument in the environment of the process, where a variable wins over the same one of the file', async (t) => {

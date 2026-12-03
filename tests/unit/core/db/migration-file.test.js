@@ -31,8 +31,8 @@ async function readChecksum(directory, name) {
 }
 
 describe('MIGRATION_DIRECTORY', () => {
-  test('is the folder of the MariaDB migrations in the project root, and the repository can be listed', async () => {
-    assert.equal(MIGRATION_DIRECTORY, nodePath.join(absPath.root, 'migrations', 'mariadb'));
+  test('is the folder of the migrations in the project root, and the repository can be listed', async () => {
+    assert.equal(MIGRATION_DIRECTORY, nodePath.join(absPath.root, 'migrations'));
     assert.ok(Array.isArray(await listMigrations()));
     assert.ok(Array.isArray(await listMigrations({ type: 'seed' })));
   });
@@ -249,7 +249,7 @@ describe('readMigrationFile', () => {
 describe('makeMigrations', () => {
   test('creates an empty pair of files under the first version in an empty folder, creating the folder', async (t) => {
     const root = await createMigrationDir(t);
-    const directory = nodePath.join(root, 'mariadb');
+    const directory = nodePath.join(root, 'migrations');
     const paths = await makeMigrations({ names: ['users'], directory });
 
     assert.deepEqual(paths, [
@@ -286,7 +286,7 @@ describe('makeMigrations', () => {
 
   test('names the files and writes nothing on a dry run', async (t) => {
     const root = await createMigrationDir(t);
-    const directory = nodePath.join(root, 'mariadb');
+    const directory = nodePath.join(root, 'migrations');
     const paths = await makeMigrations({ names: ['users'], directory, isDryRun: true });
 
     assert.deepEqual(paths.map((path) => nodePath.basename(path)), ['0001_users.up.sql', '0001_users.down.sql']);

@@ -355,6 +355,22 @@ describe('isLockingRead', () => {
     ].forEach((sql) => assert.equal(isLockingRead(sql), true, sql));
   });
 
+  test('finds the lock in the parentheses around the query of the statement, where a LIMIT or a filter outside them reaches it', () => {
+    [
+      '(SELECT * FROM t WHERE id = 1 FOR UPDATE)',
+      '((SELECT * FROM t ORDER BY id LOCK IN SHARE MODE))',
+      '(SELECT * FROM t ORDER BY id LIMIT 5 FOR UPDATE SKIP LOCKED)',
+      'WITH c AS (SELECT 1) (SELECT id FROM t FOR UPDATE)',
+    ].forEach((sql) => assert.equal(isLockingRead(sql), true, sql));
+    [
+      '(SELECT * FROM t) ORDER BY id',
+      '(SELECT * FROM t WHERE id IN (SELECT id FROM u FOR UPDATE))',
+      'WITH c AS (SELECT id FROM u FOR UPDATE) (SELECT id FROM c)',
+      'WITH c AS (SELECT 1 FROM t FOR UPDATE)',
+      '  -- nothing\n',
+    ].forEach((sql) => assert.equal(isLockingRead(sql), false, sql));
+  });
+
   test('takes a hint, FOR SYSTEM_TIME, a literal and a lock of a subquery for no locking read of the statement', () => {
     [
       'SELECT * FROM t',
@@ -1116,10 +1132,11 @@ describe('the checks of a statement for a caller', () => {
   });
 
   test('assertCountableSelect names the caller and takes any ORDER BY', () => {
-    assert.throws(
-      () => checkCountable('SELECT * FROM t FOR UPDATE'),
+    ['SELECT * FROM t FOR UPDATE', '(SELECT * FROM t ORDER BY id FOR UPDATE)', '((SELECT * FROM t FOR UPDATE SKIP LOCKED))'].forEach((sql) => assert.throws(
+      () => checkCountable(sql),
       { name: 'TypeError', message: `${CALLER} cannot put FOR UPDATE into a derived table: the server refuses INTO and PROCEDURE there, and a lock taken there covers every row the inner statement reads` },
-    );
+      sql,
+    ));
     assert.throws(
       () => checkCountable('SELECT SQL_CALC_FOUND_ROWS id FROM t'),
       { name: 'TypeError', message: `${CALLER} cannot put SQL_CALC_FOUND_ROWS into a derived table: the server refuses that option there, so leave it out of the statement` },

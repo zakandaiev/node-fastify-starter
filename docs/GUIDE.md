@@ -23,7 +23,7 @@ lists every export of `src/core` and `src/utils`, and [adr/](adr/README.md) hold
 ## 2. Stack
 
 Node.js 26 (`>=26.13`), ESM, no build step · Fastify 5 · MariaDB 12.3+ through `mysql2` (native `UUID`, `UUID_v7()`;
-MySQL is refused, PostgreSQL is module 19) · Redis 8 through `ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 ·
+MySQL and PostgreSQL are not supported) · Redis 8 through `ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 ·
 pino · ESLint 10 with `airbnb-base` · `node:test`. Packages and reasons: [§27].
 
 Not used: ORMs, query builders, `axios`, `lodash`, `moment`, `dayjs`, `uuid` (`uuidv7()`), `dotenv` (`initEnv()`),
@@ -273,7 +273,7 @@ would write what the client never sent.
 
 ### 6.7 Migrations
 
-`scripts/migrate.js` applies `migrations/mariadb/<version>_<name>.<up|down>.sql`, seeds from `migrations/mariadb/seed/`.
+`scripts/migrate.js` applies `migrations/<version>_<name>.<up|down>.sql`, seeds from `migrations/seed/`.
 
 - **Never edit an applied file**: its checksum stops the run. Add a migration.
 - DDL commits by itself, so a file failing midway stays dirty and blocks every run until fixed by hand (the error
@@ -982,7 +982,6 @@ Outside the core, in any order; the number names a module in a request to build 
 
 | No. | Module | Notes |
 |---|---|---|
-| 19 | PostgreSQL dialect | a `pg` driver behind the same interface, `$n` placeholders; the lexer skips `::type` and dollar quotes; `ILIKE` for `text`; retry on 40P01 and 40001; CI on both |
 | 20 | Realtime: SSE, WebSocket | built: [§15](#live-updates) |
 | 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
@@ -1156,7 +1155,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 
 - A wait in the pool's queue has no time limit, only a queue length (50).
 - A database that went silent without closing the socket holds `BEGIN`, `COMMIT` and `ROLLBACK` forever.
-- One transaction per context: a second database's transaction inside hides the first (module 19).
+- One transaction per context: a second database's transaction inside hides the first.
 - An empty list in `DELETE … RETURNING`, `UPDATE … ORDER BY … LIMIT` or `IN` under `OR`/`NOT` still reads and locks
   every row: skip such a statement in code.
 - A statement over `max_allowed_packet` may get no answer: cut bulk inserts to it.

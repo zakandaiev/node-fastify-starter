@@ -168,6 +168,27 @@ describe('db helpers without a database', () => {
     await assert.rejects(runInContext(context, () => insertReturning('users', { id: 1 })), /The context has no database/);
   });
 
+  test('upsert overwrites the named columns of the row that holds a unique key the new one meets', async (t) => {
+    const { db: { driver } } = await createDownDb(t);
+    const calls = [];
+    const db = {
+      driver,
+      query: async (sql, binding) => {
+        calls.push({ sql, binding });
+
+        return { rows: [], affectedRows: 1, fields: [] };
+      },
+    };
+    const context = createContext({ config: createTestConfig(), log: createLogger({ level: 'silent' }), db });
+
+    await runInContext(context, () => upsert('users', { id: 'u1', firstName: 'Anna', updatedAt: null }, { update: ['firstName', 'updatedAt'] }));
+
+    assert.deepEqual(calls, [{
+      sql: 'INSERT INTO `users` (`id`, `first_name`, `updated_at`) VALUES (:id, :firstName, :updatedAt) ON DUPLICATE KEY UPDATE `first_name` = VALUES(`first_name`), `updated_at` = VALUES(`updated_at`)',
+      binding: { id: 'u1', firstName: 'Anna', updatedAt: null },
+    }]);
+  });
+
   test('refuse a wrong name before anything is sent', async (t) => {
     const { run } = await createDownDb(t);
 

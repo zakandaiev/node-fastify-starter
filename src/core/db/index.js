@@ -287,7 +287,8 @@ export async function upsert(table, row, { update } = {}) {
     throw new TypeError(`${caller} requires every field of "update" to be a field of the row`);
   }
 
-  const sql = `${insert} ${driver.buildUpsertClause(updated.map((column) => column.name))}`;
+  const assignments = updated.map((column) => `${column.name} = VALUES(${column.name})`).join(LIST_SEPARATOR);
+  const sql = `${insert} ON DUPLICATE KEY UPDATE ${assignments}`;
 
   return invalidateAfterWrite([table], () => run(sql, row));
 }

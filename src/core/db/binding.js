@@ -146,9 +146,9 @@ function readItems(binding, tokens, index) {
   return [value];
 }
 
-function renderItems(items, offset, render) {
+function renderItems(items, render) {
   return items.length
-    ? items.map((item, index) => render(item, offset + index)).join(LIST_SEPARATOR)
+    ? items.map((item) => render(item)).join(LIST_SEPARATOR)
     : EMPTY_LIST;
 }
 
@@ -166,8 +166,7 @@ function assertApart(sql, token) {
   }
 }
 
-// render(value, index) gives the text that stands for one value: "?" by default, the escaped value
-// in a driver of a text protocol, "$n" in a driver that numbers its parameters.
+// render(value) gives the text that stands for one value: "?" by default, the escaped value in the driver.
 export function bindSql(sql, binding = {}, { render = renderMark } = {}) {
   if (!isObject(binding)) {
     throw new TypeError('bindSql(sql, binding) requires binding to be a plain object');
@@ -193,7 +192,7 @@ export function bindSql(sql, binding = {}, { render = renderMark } = {}) {
 
     const items = readItems(binding, tokens, index);
 
-    parts.push(sql.slice(position, token.start), renderItems(items, values.length, render));
+    parts.push(sql.slice(position, token.start), renderItems(items, render));
     items.forEach((item) => values.push(item));
     position = token.end;
 

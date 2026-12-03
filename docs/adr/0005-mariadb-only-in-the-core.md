@@ -1,4 +1,4 @@
-# 5. MariaDB only in the core
+# 5. MariaDB only
 
 ## Status
 
@@ -11,7 +11,8 @@ statement and a Unicode collation that ignores case and accents. Its lexer, migr
 
 ## Decision
 
-- The core supports MariaDB 12.3 LTS or newer, through `mysql2`. MySQL and PostgreSQL are not supported.
+- The starter supports MariaDB 12.3 LTS or newer, through `mysql2`. MySQL and PostgreSQL are not supported: dialects
+  would double every feature of the core that touches SQL, with its migrations and tests.
 - `db.verify()`, run by `src/server.js` and `src/worker.js` before they take work, refuses a `sql_mode` with
   `ANSI_QUOTES` and anything but MariaDB 12.3 or newer; every session runs in UTC, without `NO_BACKSLASH_ESCAPES` and
   `EMPTY_STRING_IS_NULL`.

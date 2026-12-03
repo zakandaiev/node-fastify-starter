@@ -17,8 +17,7 @@ Swagger, Docker, CI.
 
 Left out on purpose:
 
-- passwords, TypeScript, a build step, an ORM or a query builder, GraphQL, MySQL (PostgreSQL is an
-  [optional module](docs/GUIDE.md));
+- passwords, TypeScript, a build step, an ORM or a query builder, GraphQL, MySQL or PostgreSQL;
 - clients without a browser: tokens in JSON, API keys (an optional module);
 - an upload endpoint: a file comes in the body of the route that writes its row;
 - cron expressions: a job runs `{ every: '15m' }` or `{ dailyAt: '03:10' }`, in UTC;
@@ -158,7 +157,7 @@ src/
   modules/              # domain rules: <name>.service.js, <name>.repository.js
   plugins/              # global behaviour, in the order of their number
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)
-migrations/mariadb/     # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds
+migrations/             # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds
 public/                 # served at / in dev mode only
 scripts/                # migrate, job, keygen, api-index, alert-test, telegram-webhook
 tests/                  # unit/ without services, integration/ on MariaDB and Redis

@@ -11,7 +11,7 @@ for an insert: `src/modules/`, `src/routes/v1/` and their tests.
 
 ### 1. The table
 
-`npm run migrate:make -- --names=invoices` makes empty `migrations/mariadb/<version>_invoices.up.sql` and `.down.sql`:
+`npm run migrate:make -- --names=invoices` makes empty `migrations/<version>_invoices.up.sql` and `.down.sql`:
 write `DROP TABLE invoices;` into the down file, and into the up file the table below, after the
 [rules of a table](GUIDE.md#68-conventions-of-the-schema); the code gives the `id` (`uuidv7()`):
 

@@ -32,9 +32,6 @@ const JOB_SCRIPT = 'scripts/job.js';
 const testDb = await createTestDb();
 const redisSkip = await getServiceSkip(['redis']);
 
-// What the script keeps in Redis belongs to its database, as it does for the worker.
-const SCRIPT_KEY_PREFIX = readScriptKeyPrefix(testDb.name);
-
 // Older than the keepFor of task.cleanup in the config of the app, which the script reads: 30 days.
 const OLD_DAYS = 31;
 const OLD_ROWS = 3;
@@ -67,12 +64,13 @@ if (!testDb.skip) {
   beforeEach(() => Promise.all([testDb.readRows('DELETE FROM tasks'), testDb.readRows('DELETE FROM job_runs')]));
 }
 
-// Whatever a run of the script left under the keys of its database goes after the test.
+// Whatever a run of the script left under the keys of its database goes after the test: what the script keeps in Redis
+// belongs to its database, as it does for the worker.
 function removeScriptKeys(t) {
   const admin = connectAdmin();
 
   t.after(async () => {
-    await removeKeys(admin, SCRIPT_KEY_PREFIX);
+    await removeKeys(admin, readScriptKeyPrefix(testDb.name));
     admin.disconnect();
   });
 

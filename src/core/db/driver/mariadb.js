@@ -829,10 +829,6 @@ function escapeName(name) {
   return `${NAME_QUOTE}${name.replaceAll(NAME_QUOTE, `${NAME_QUOTE}${NAME_QUOTE}`)}${NAME_QUOTE}`;
 }
 
-function buildUpsertClause(quotedColumns) {
-  return `ON DUPLICATE KEY UPDATE ${quotedColumns.map((column) => `${column} = VALUES(${column})`).join(', ')}`;
-}
-
 export function createMariadbDriver(config) {
   const connectionOptions = toConnectionOptions(config);
   const pool = createPool(toPoolOptions(connectionOptions, config));
@@ -872,6 +868,5 @@ export function createMariadbDriver(config) {
     abort,
     quoteName,
     escapeName,
-    buildUpsertClause,
   });
 }

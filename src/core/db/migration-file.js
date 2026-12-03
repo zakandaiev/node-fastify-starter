@@ -24,7 +24,6 @@ import {
 } from 'node:fs/promises';
 import nodePath from 'node:path';
 
-const DIALECT_DIRECTORY = 'mariadb';
 const SEED_DIRECTORY = 'seed';
 const SQL_EXTENSION = '.sql';
 const ENCODING = 'utf8';
@@ -65,7 +64,7 @@ const PASSED_WORDS = Object.freeze([OR_WORD, 'REPLACE']);
 const DIGIT_LED_REGEXP = /^[0-9]+[^0-9]/;
 const NAME_CHARACTERS = 'A-Za-z0-9_$';
 
-export const MIGRATION_DIRECTORY = nodePath.join(absPath.migration, DIALECT_DIRECTORY);
+export const MIGRATION_DIRECTORY = absPath.migration;
 
 export function assertMigrationType(type, signature) {
   if (!TYPES.includes(type)) {
