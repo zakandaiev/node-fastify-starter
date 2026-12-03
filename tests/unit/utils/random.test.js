@@ -1,11 +1,15 @@
+import { sha256 } from '#utils/hash.js';
 import {
   ALPHABET,
   isSpreadRatio,
+  isToken,
   pick,
   randomInt,
   randomString,
   randomToken,
   spread,
+  TOKEN_LENGTH,
+  TOKEN_REGEXP,
 } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -13,11 +17,18 @@ import { inspect } from 'node:util';
 
 const DRAWS = 2000;
 
+// In the order of the values the characters stand for: one of four of them ends 32 bytes.
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
 // The mean of DRAWS draws of 1000 moved by a uniform share of ±20 % has a standard error of 1000 × 0.2 / √3 / √DRAWS,
 // about 2.6: a mean 15 away is six of them.
 const SPREAD_VALUE = 1000;
 const SPREAD_RATIO = 0.2;
 const SPREAD_MEAN_TOLERANCE = 15;
+
+function encodeBytes(bytes) {
+  return bytes.toString('base64url');
+}
 
 function draw(count, fn) {
   return Array.from({ length: count }, () => fn());
@@ -194,6 +205,50 @@ describe('randomToken', () => {
     [0, 1, 15, -32, 16.5, Number.NaN, Infinity, '32', null].forEach((byteLength) => {
       assert.throws(() => randomToken(byteLength), { name: 'RangeError', message: /^randomToken\(/ });
     });
+  });
+});
+
+describe('isToken', () => {
+  test('takes what randomToken() gives by default and a SHA-256 in base64url: 43 characters, TOKEN_LENGTH', () => {
+    const tokens = [...draw(DRAWS, () => randomToken()), ...draw(DRAWS, () => sha256(randomToken(), 'base64url'))];
+
+    assert.equal(TOKEN_LENGTH, 43);
+    tokens.forEach((token) => assert.equal(isToken(token), true, token));
+    tokens.forEach((token) => assert.equal(TOKEN_REGEXP.test(token), true, token));
+  });
+
+  test('refuses a last character whose two low bits are not zero, which no encoder writes: B, C and D in place of A decode to the same bytes', () => {
+    const token = encodeBytes(Buffer.alloc(32));
+    const lasts = BASE64URL_ALPHABET.split('').filter((last) => BASE64URL_ALPHABET.indexOf(last) % 4 !== 0);
+    const spellings = lasts.map((last) => `${token.slice(0, -1)}${last}`);
+
+    assert.equal(token.at(-1), 'A');
+    assert.equal(isToken(token), true);
+    assert.equal(lasts.length, 48);
+    ['B', 'C', 'D'].forEach((last) => assert.deepEqual(Buffer.from(`${token.slice(0, -1)}${last}`, 'base64url'), Buffer.alloc(32), last));
+    spellings.forEach((spelling) => assert.equal(isToken(spelling), false, spelling));
+  });
+
+  test('refuses another length, padding, another alphabet and what is no text', () => {
+    const token = randomToken();
+    const values = [
+      token.slice(1),
+      `${token}A`,
+      randomToken(16),
+      randomToken(48),
+      `${token.slice(0, -1)}=`,
+      `${token.slice(0, -2)}+A`,
+      `${token.slice(0, -2)}/A`,
+      ` ${token.slice(1)}`,
+      '',
+      null,
+      undefined,
+      43,
+      [token],
+      { toString: () => token },
+    ];
+
+    values.forEach((value) => assert.equal(isToken(value), false, inspect(value)));
   });
 });
 

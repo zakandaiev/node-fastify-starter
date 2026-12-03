@@ -27,6 +27,7 @@ const SCHEDULE = Object.freeze({
     },
     [JOB.JOB_RUN_CLEANUP]: { schedule: { dailyAt: '03:50' }, ...ROW_CLEANUP, keepFor: '30d' },
     [JOB.VERIFICATION_CODE_CLEANUP]: { schedule: { dailyAt: '04:00' }, ...ROW_CLEANUP, keepFor: '1d' },
+    [JOB.SIGN_IN_CODE_CLEANUP]: { schedule: { dailyAt: '04:10' }, ...ROW_CLEANUP, keepFor: '1d' },
     [JOB.ALERT_CANARY]: { schedule: { every: '1w', offset: '105h' }, timeout: '5m' },
   },
 });

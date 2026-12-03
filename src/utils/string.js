@@ -276,6 +276,14 @@ export function cutAddressTails(value) {
   return toString(value).replace(ADDRESS_IN_TEXT_REGEXP, cutFoundAddress);
 }
 
+export function toTrimmedText(value) {
+  const text = isString(value)
+    ? value.trim()
+    : '';
+
+  return text || null;
+}
+
 export function truncate(value, maxLength, suffix = TRUNCATE_SUFFIX) {
   if (!isNonNegativeInteger(maxLength)) {
     throw new RangeError('truncate(value, maxLength, suffix) requires a non-negative integer maxLength');

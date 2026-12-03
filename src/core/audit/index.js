@@ -62,6 +62,7 @@ export async function writeAudit(entry = {}) {
     actorId: entry.actorId === undefined
       ? request?.user?.id ?? null
       : entry.actorId,
+    apiKeyId: request?.apiKey?.id ?? null,
     action: entry.action,
     entityType: entry.entityType ?? null,
     entityId: entry.entityId ?? null,

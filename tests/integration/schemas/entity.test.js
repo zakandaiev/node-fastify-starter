@@ -6,6 +6,7 @@ import {
   readCheckedList,
   readVarcharLength,
 } from '#root/tests/helper/migration.js';
+import { properties as apiKeyProperties } from '#schemas/entity/api-key.js';
 import { properties as groupProperties, unique as groupUnique } from '#schemas/entity/group.js';
 import { properties as notificationProperties } from '#schemas/entity/notification.js';
 import { properties as sessionProperties } from '#schemas/entity/session.js';
@@ -34,6 +35,10 @@ const USER_UNTOLD_COLUMNS = Object.freeze(['telegram_chat_id', 'telegram_link_ha
 
 // The rows of group_scopes, gathered by the repository: no column of groups holds them.
 const GROUP_COMPUTED_FIELDS = Object.freeze(['scopes']);
+
+// The rows of api_key_scopes, and the key itself, told once by its creation: the table keeps its hash alone.
+const API_KEY_COMPUTED_FIELDS = Object.freeze(['scopes', 'key']);
+const API_KEY_UNTOLD_COLUMNS = Object.freeze(['user_id', 'key_hash', 'updated_at']);
 
 // The message is rendered from the payload at each read, and the flag tells read_at: no column holds them. The other
 // columns are the outbox and the delivery, which the worker and the reports of the providers write and the inbox never
@@ -178,6 +183,24 @@ describe('the entity schemas', { skip: testDb.skip }, () => {
 
     assert.deepEqual([...columnOrder, ...NOTIFICATION_UNTOLD_COLUMNS].toSorted(), notifications.columnOrder.toSorted());
     assertDescribes(described, { ...notifications, columnOrder });
+  });
+
+  test('describe an API key by the columns of the table api_keys the API tells of: all but the user, the hash of the key and updated_at; its scopes and the key itself are no columns of it', () => {
+    const { api_keys: keys } = tables;
+    const described = omit(apiKeyProperties, API_KEY_COMPUTED_FIELDS);
+    const columnOrder = Object.keys(described).map((key) => camelToSnakeKey(key));
+
+    assert.deepEqual([...columnOrder, ...API_KEY_UNTOLD_COLUMNS].toSorted(), keys.columnOrder.toSorted());
+    assertDescribes(described, { ...keys, columnOrder });
+  });
+
+  test('describe a scope of an API key as the column scope of api_key_scopes holds one: a text that is never NULL, each action of the catalog within its length', () => {
+    const { api_key_scopes: keyScopes } = tables;
+    const column = describeColumn(keyScopes.columns.scope, keyScopes.checks.scope);
+    const { items } = apiKeyProperties.scopes;
+
+    assert.deepEqual(pick(items, ['type']), pick(column, ['type']));
+    assert.deepEqual(items.enum.filter((code) => code.length > column.maxLength), []);
   });
 
   test('name in unique the unique indexes of their tables, each on the column of the field a duplicate is reported on', () => {

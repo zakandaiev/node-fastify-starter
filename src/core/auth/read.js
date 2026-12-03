@@ -6,7 +6,7 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { isTimeoutError, withTimeout } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 
-const SILENT_MESSAGE = 'A read of a session or of its scopes did not end within config.auth.readTimeout: the pool was busy, or the database silent';
+const SILENT_MESSAGE = 'A read of a session, an API key or their scopes did not end within config.auth.readTimeout: the pool was busy, or the database silent';
 const SILENT_CODE = 'READ_TIMEOUT';
 
 // An overload is told by an AppError of its own.
@@ -30,9 +30,9 @@ function toUnavailable(error) {
     : error;
 }
 
-// For a read of a session or of its scopes, with a deadline of its own: requests that wait for the same row share one
-// read, and a connection that went silent would hold them all. A database that is there and refuses the statement
-// (a table or a column it does not have) stays the error it is.
+// For a read of a session, an API key or their scopes, with a deadline of its own: requests that wait for the same row
+// share one read, and a connection that went silent would hold them all. A database that is there and refuses the
+// statement (a table or a column it does not have) stays the error it is.
 export async function readInTime(read) {
   const timeoutMs = convertStringToMs(getContext().config.auth.readTimeout);
 

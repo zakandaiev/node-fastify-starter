@@ -9,6 +9,7 @@ import { TABLE } from '#enums/table.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { createLogSink } from '#root/tests/helper/log.js';
+import { mapSeries } from '#utils/async.js';
 import { uuidv7, uuidVersion } from '#utils/id.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
@@ -182,6 +183,29 @@ describe('writeAudit', { skip: testDb.skip }, () => {
     });
 
     assert.equal((await readRecord(id)).actor_id, null);
+  });
+
+  test('names the API key the request was made by beside its actor, and no key for a request by a token and outside any request: meta could not carry it, a field whose name holds "key" is hidden', async () => {
+    const actorId = await insertUser();
+    const apiKeyId = uuidv7();
+    const [byKey, byToken, bySystem] = await mapSeries([
+      {
+        ip: '::1', id: uuidv7(), user: { id: actorId }, apiKey: { id: apiKeyId, scopes: ['users:manage'] },
+      },
+      {
+        ip: '::1', id: uuidv7(), user: { id: actorId }, apiKey: null,
+      },
+      undefined,
+    ], (request) => record({
+      action: 'user.block', entityType: TABLE.USERS, entityId: uuidv7(), request,
+    }));
+    const rows = await testDb.readRows('SELECT id, actor_id, api_key_id FROM audit_logs WHERE id IN (:ids) ORDER BY id', { ids: [byKey, byToken, bySystem] });
+
+    assert.deepEqual(rows, [
+      { id: byKey, actor_id: actorId, api_key_id: apiKeyId },
+      { id: byToken, actor_id: actorId, api_key_id: null },
+      { id: bySystem, actor_id: null, api_key_id: null },
+    ]);
   });
 
   test('takes an actorId it is given over the user of the request', async () => {

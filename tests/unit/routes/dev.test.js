@@ -260,6 +260,7 @@ describe('GET /api/v1/dev/notifications/:type', () => {
       NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
       NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
       NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
+      NOTIFICATION_TYPE.USER_API_KEY_CREATED,
     ]);
     written.forEach((message) => {
       assert.deepEqual(Object.keys(message), ['text'], message.text);

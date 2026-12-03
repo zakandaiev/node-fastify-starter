@@ -127,7 +127,8 @@ export function readAccessToken(request) {
     : readCookie(request.headers[HEADER.COOKIE], COOKIE.ACCESS_TOKEN);
 }
 
-// The cookie alone: a refresh token is taken from no header and no body.
+// The cookie alone, never a header: the refresh route of a native app takes its token from the body, and no other route
+// takes one from there.
 export function readRefreshToken(request) {
   return readCookie(request.headers[HEADER.COOKIE], COOKIE.REFRESH_TOKEN);
 }

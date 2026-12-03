@@ -19,6 +19,7 @@ import { describe, test } from 'node:test';
 
 const PROVIDERS_URL = '/api/v1/auth/providers';
 const LOGIN_DEV_URL = '/api/v1/auth/login-dev';
+const TOKEN_URL = '/api/v1/auth/token';
 const START_URL = '/api/v1/auth/mock';
 const CALLBACK_URL = `${START_URL}/callback`;
 
@@ -29,6 +30,7 @@ const FAILURE_LOCATION = `${APP_URL}/auth/login?authError=AUTHENTICATION_ERROR`;
 
 const HTTP_ENV = Object.freeze({ APP_PROTOCOL: 'http' });
 const GOOGLE_ENV = Object.freeze({ APP_OAUTH_GOOGLE_CLIENT_ID: 'google-client-id', APP_OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret' });
+const NATIVE_ENV = Object.freeze({ APP_NATIVE_REDIRECT_URIS: 'com.example.app:/oauth' });
 
 const NO_STORE = 'no-store';
 const STATE_TTL_SECONDS = 600;
@@ -111,6 +113,17 @@ function readStateCookie(response) {
   const [state, verifier, mode] = findCookie(response, COOKIE.OAUTH_STATE).value.split('.');
 
   return { state, verifier, mode };
+}
+
+// The one info line of the start, with nothing on but what a run names.
+function describeSignIn(fields) {
+  return [[LOG_LEVEL.INFO, {
+    providers: [],
+    isMiniAppOn: false,
+    isNativeOn: false,
+    isDevSignInOn: false,
+    ...fields,
+  }]];
 }
 
 function postLoginDev(fastify, request = {}) {
@@ -367,13 +380,15 @@ describe('POST /api/v1/auth/login-dev without a database', () => {
 });
 
 describe('routes of signing in at the start and in the docs', () => {
-  test('say in one info line which providers sign in and whether the Mini App and the dev sign-in are on, and warn in prod when nobody can sign in', async (t) => {
+  test('say in one info line which providers sign in and whether the Mini App, the sign-in of a native app and the dev sign-in are on, and warn in prod when nobody can sign in, a native app without a provider among them', async (t) => {
     const mock = await createMockProvider(t);
     const runs = [
       ['prod, no provider', {}],
       ['dev, no provider', { env: DEV_ENV }],
       ['prod, google and the mock', { mock, env: GOOGLE_ENV }],
       ['prod, the bot of the Mini App alone', { env: TELEGRAM_BOT_ENV }],
+      ['prod, google and a native app', { env: { ...GOOGLE_ENV, ...NATIVE_ENV } }],
+      ['prod, a native app alone', { env: NATIVE_ENV }],
     ];
     const sinks = await Promise.all(runs.map(async ([, options]) => {
       const sink = createLogSink();
@@ -384,12 +399,14 @@ describe('routes of signing in at the start and in the docs', () => {
     }));
 
     assert.deepEqual(sinks.map((sink) => findLogLines(sink, SIGN_IN_MESSAGE).map((line) => [line.level, line.signIn])), [
-      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: false, isDevSignInOn: false }]],
-      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: false, isDevSignInOn: true }]],
-      [[LOG_LEVEL.INFO, { providers: ['google', 'mock'], isMiniAppOn: false, isDevSignInOn: false }]],
-      [[LOG_LEVEL.INFO, { providers: [], isMiniAppOn: true, isDevSignInOn: false }]],
+      describeSignIn({}),
+      describeSignIn({ isDevSignInOn: true }),
+      describeSignIn({ providers: ['google', 'mock'] }),
+      describeSignIn({ isMiniAppOn: true }),
+      describeSignIn({ providers: ['google'], isNativeOn: true }),
+      describeSignIn({ isNativeOn: true }),
     ]);
-    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], [], []]);
+    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], [], [], [], [LOG_LEVEL.WARN]]);
   });
 
   test('are in the docs of dev mode: the start and the callback of a provider with credentials by their query and one redirect, without HEAD, and the dev sign-in by its body', async (t) => {
@@ -412,9 +429,21 @@ describe('routes of signing in at the start and in the docs', () => {
     assert.deepEqual([start, callback].map((path) => Object.keys(path)), [['get'], ['get']]);
     assert.deepEqual([start.get, callback.get].map(({ responses }) => Object.keys(responses)), [['302'], ['302']]);
     assert.deepEqual([start.get, callback.get].map(({ parameters }) => parameters.map(({ name, in: part }) => [name, part])), [
-      [['redirect', 'query'], ['link', 'query']],
+      [['redirect', 'query'], ['link', 'query'], ['codeChallenge', 'query'], ['redirectUri', 'query']],
       [['code', 'query'], ['state', 'query'], ['error', 'query']],
     ]);
     assert.deepEqual(Object.keys(paths[LOGIN_DEV_URL].post.requestBody.content['application/json'].schema.properties), ['email']);
+  });
+
+  test('are in the docs of dev mode while config.oauth.native lists a deep link: the exchange of a native app and its refresh by their bodies, without HEAD', async (t) => {
+    const fastify = await buildApp(t, { env: { ...DEV_ENV, ...NATIVE_ENV } });
+    const { paths } = (await fastify.inject('/docs/json')).json();
+    const urls = [TOKEN_URL, `${TOKEN_URL}/refresh`];
+
+    assert.deepEqual(urls.map((url) => Object.keys(paths[url])), [['post'], ['post']]);
+    assert.deepEqual(urls.map((url) => Object.keys(paths[url].post.requestBody.content['application/json'].schema.properties)), [
+      ['code', 'codeVerifier'],
+      ['refreshToken'],
+    ]);
   });
 });

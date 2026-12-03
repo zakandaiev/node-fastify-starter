@@ -1,6 +1,7 @@
 import { writeAudit } from '#core/audit/index.js';
 import { findProvider, toValidPictureUrl } from '#core/auth/oauth/provider.js';
 import { createSession, SESSION_TRANSACTION } from '#core/auth/session.js';
+import { issueSignInCode } from '#core/auth/sign-in-code.js';
 import {
   ACCOUNT_FIELDS,
   assertActiveUser,
@@ -29,6 +30,7 @@ import { nowUtc, toUtcIso } from '#utils/date.js';
 import { assertUuid, isUuid, uuidv7 } from '#utils/id.js';
 import { compact } from '#utils/object.js';
 import { toValidPersonName } from '#utils/person.js';
+import { isToken } from '#utils/random.js';
 import { toJsonTree } from '#utils/serialize.js';
 import {
   isBoolean,
@@ -425,19 +427,11 @@ async function findAccount(flow) {
     : mergeByEmail(owner, flow);
 }
 
-// An email the provider has not verified stays on the identity: it neither finds an account nor reaches one.
-export async function signInWithProvider({
-  providerId,
-  profile,
-  client,
-  request,
-} = {}) {
-  const signature = 'signInWithProvider({ providerId, profile, client, request })';
-
+// An email the provider has not verified stays on the identity: it neither finds an account nor reaches one. The last
+// step hands the sign-in over inside the transaction, which may run more than once: what the committed run gave is what
+// comes back.
+function signInByProfile({ providerId, profile, request }, signature, finish) {
   const provider = readProvider(providerId, signature);
-
-  assertClient(client, signature);
-
   const mapped = readProfile(profile, signature);
 
   return runInAccount(async () => {
@@ -451,8 +445,38 @@ export async function signInWithProvider({
 
     await grantListedAdmin(found, request);
 
-    return createSession({ userId: found.id, client });
+    return finish(found);
   });
+}
+
+export async function signInWithProvider({
+  providerId,
+  profile,
+  client,
+  request,
+} = {}) {
+  const signature = 'signInWithProvider({ providerId, profile, client, request })';
+
+  assertClient(client, signature);
+
+  return signInByProfile({ providerId, profile, request }, signature, (user) => createSession({ userId: user.id, client }));
+}
+
+// The sign-in of a native app ends in a code its deep link carries, which the app exchanges for its session: the session
+// is made there, for the client of the exchange.
+export async function signInForNativeApp({
+  providerId,
+  profile,
+  codeChallenge,
+  request,
+} = {}) {
+  const signature = 'signInForNativeApp({ providerId, profile, codeChallenge, request })';
+
+  if (!isToken(codeChallenge)) {
+    throw new TypeError(`${signature} requires the code challenge of the app: the SHA-256 of its verifier in base64url`);
+  }
+
+  return signInByProfile({ providerId, profile, request }, signature, (user) => issueSignInCode({ userId: user.id, codeChallenge }));
 }
 
 // Several identities of one provider may belong to one user: each is an account of its own there.

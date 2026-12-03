@@ -39,14 +39,14 @@ const JOIN_SQL = 'INSERT INTO user_groups (user_id, group_id) VALUES (:userId, :
 const STATEMENT_TIMEOUT = '0.2s';
 const HANG_TIMEOUT_MS = 10_000;
 
-const HOLDS_SIGNATURE = 'assertActorHolds(actor, { requirement, scopes })';
+const HOLDS_SIGNATURE = 'assertActorHolds(actor, { requirement, scopes, ceiling })';
 const ACTOR_REFUSAL = Object.freeze({
   name: 'TypeError',
   message: `${HOLDS_SIGNATURE} requires the locked row of the actor { id, status }, or null for one who is there no more`,
 });
 const REQUIREMENT_REFUSAL = Object.freeze({
   name: 'TypeError',
-  message: /^assertActorHolds\(actor, \{ requirement, scopes \}\) (?:requires a non-empty list of scopes: |names ")/,
+  message: /^assertActorHolds\(actor, \{ requirement, scopes, ceiling \}\) (?:requires a non-empty list of scopes: |names ")/,
 });
 const SCOPES_REFUSAL = Object.freeze({
   name: 'TypeError',
@@ -321,5 +321,19 @@ describe('assertActorHolds', { skip: testRedis.skip || testDb.skip }, () => {
 
     assert.equal(await judge(manager, MANAGE_ONLY), true);
     await assert.rejects(judge(bare, MANAGE_ONLY), FORBIDDEN);
+  });
+
+  test('holds no more than a ceiling of the codes of an API key: a holder of full access by a key of users:manage gives nothing beyond it, and a code of the ceiling the groups do not grant is not held', async () => {
+    const [admin, reader] = await Promise.all([createUser(fastify), createUser(fastify)]);
+    const ceiling = [SCOPE.USERS_MANAGE];
+
+    await grantScopes(fastify, admin, [], { isSuperadmin: true });
+    await grantScopes(fastify, reader, [SCOPE.USERS_READ]);
+
+    assert.equal(await judge(admin, { ...MANAGE_ONLY, ceiling }), true);
+    await assert.rejects(judge(admin, { requirement: [SCOPE.USERS_MANAGE], scopes: [SCOPE_ALL], ceiling }), FORBIDDEN);
+    await assert.rejects(judge(admin, { requirement: [SCOPE.USERS_MANAGE], scopes: [SCOPE.USERS_READ], ceiling }), FORBIDDEN);
+    assert.equal(await judge(reader, { ...READ_ONLY, ceiling: [SCOPE.USERS_READ, SCOPE.USERS_MANAGE] }), true);
+    await assert.rejects(judge(reader, { ...MANAGE_ONLY, ceiling: [SCOPE.USERS_READ, SCOPE.USERS_MANAGE] }), FORBIDDEN);
   });
 });

@@ -26,3 +26,7 @@ export const SCOPE_CATALOG = Object.freeze([
 ]);
 
 export const SCOPE_CODES = Object.freeze(SCOPE_CATALOG.map((entry) => entry.code));
+
+// What a route may require and an API key may hold: a wildcard grants actions and is none itself, so the catalog growing
+// never widens a key.
+export const SCOPE_ACTION_CODES = Object.freeze(SCOPE_CODES.filter((code) => !code.endsWith(SCOPE_WILDCARD)));

@@ -54,11 +54,13 @@ function notFound() {
   return new AppError(ERROR_CODE.NOT_FOUND_ERROR);
 }
 
-// Holding all a group grants, before and after the change, keeps managing groups from being full access.
-function assertHeldBy(actor, groups) {
+// Holding all a group grants, before and after the change, keeps managing groups from being full access. A request by an
+// API key holds no more than the codes of its key: a key of groups:manage would give a group what its user holds.
+function assertHeldBy(actor, groups, request) {
   return assertActorHolds(actor, {
     requirement: MANAGE_REQUIREMENT,
     scopes: groups.flatMap((group) => readGroupGrants(group)),
+    ceiling: request?.apiKey?.scopes ?? null,
   });
 }
 
@@ -148,7 +150,7 @@ export async function createGroup({ input, actorId, request } = {}) {
   const group = readNewGroup(input, signature);
 
   return withTransaction(async () => {
-    await assertHeldBy(await lockActor(actorId), [group]);
+    await assertHeldBy(await lockActor(actorId), [group], request);
 
     const created = await insertGroup({ id: uuidv7(), ...pick(group, FIELDS) });
 
@@ -194,7 +196,7 @@ async function changeGroup(id, patch, { actorId, request }) {
   const after = { ...before, ...patch, scopes: (patch.scopes ?? before.scopes).toSorted() };
 
   assertUnprotected(before, after);
-  await assertHeldBy(actor, [before, after]);
+  await assertHeldBy(actor, [before, after], request);
 
   const changes = diff(toAudited(before), toAudited(after));
 
@@ -248,7 +250,7 @@ export async function removeGroup({ id, actorId, request } = {}) {
     const group = await lockExistingGroup(id);
 
     assertUnprotected(group, null);
-    await assertHeldBy(actor, [group]);
+    await assertHeldBy(actor, [group], request);
 
     const memberIds = await readMemberIds(id);
 
@@ -300,7 +302,7 @@ export async function addMember({
   return withTransaction(async () => {
     const { actor, group } = await lockMembership({ groupId, userId, actorId });
 
-    await assertHeldBy(actor, [group]);
+    await assertHeldBy(actor, [group], request);
 
     if (await isMember({ userId, groupId })) {
       return false;
@@ -365,7 +367,7 @@ export async function removeMember({
     }
 
     await assertNotLastAdmin(group, member);
-    await assertHeldBy(actor, [group]);
+    await assertHeldBy(actor, [group], request);
 
     return revokeMembership({
       userId,

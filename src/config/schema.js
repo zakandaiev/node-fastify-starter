@@ -18,4 +18,7 @@ export const SCHEMA_LIMITS = Object.freeze({
   // The initData of a Telegram Mini App: the user, the chat and the receiver with their names percent-encoded, and a
   // start parameter of up to 512 characters.
   initDataMaxLength: 8 * 1024,
+
+  // A refresh token in a body: the JWT the app signs is about 330 characters.
+  refreshTokenMaxLength: 1024,
 });

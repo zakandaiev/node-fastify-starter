@@ -32,6 +32,7 @@ const HANDLERS = Object.freeze({
   [JOB.STORAGE_CLEANUP]: { run: runNothing, requires: STORAGE_SETTINGS },
   [JOB.JOB_RUN_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.VERIFICATION_CODE_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
+  [JOB.SIGN_IN_CODE_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.ALERT_CANARY]: { run: runNothing, isEnabled: () => false, offReason: OFF_REASON },
 });
 

@@ -267,3 +267,8 @@ export async function readDocumentedOperations(t, prefix) {
 export function bothWays(term) {
   return [{ cookieAuth: term }, { bearerAuth: term }];
 }
+
+// A route that takes an API key names each term once more, for the key.
+export function bothWaysAndKey(term) {
+  return [...bothWays(term), { apiKeyAuth: term }];
+}

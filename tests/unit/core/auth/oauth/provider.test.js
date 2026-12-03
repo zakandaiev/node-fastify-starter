@@ -1,6 +1,9 @@
 import { createOauthConfig } from '#config/oauth.js';
 import {
   assertOauthConfig,
+  CODE_VERIFIER_MAX_LENGTH,
+  CODE_VERIFIER_MIN_LENGTH,
+  CODE_VERIFIER_REGEXP,
   createAuthorization,
   exchangeCode,
   findEnabledProvider,
@@ -9,6 +12,7 @@ import {
   listPictureUrls,
   readProviderProfile,
   RESERVED_ROUTE_NAMES,
+  toCodeChallenge,
   toValidPictureUrl,
 } from '#core/auth/oauth/provider.js';
 import { createContext, runInContext } from '#core/context/index.js';
@@ -93,6 +97,16 @@ const MINI_APP = Object.freeze({ providerId: 'telegram', maxAge: '1h', clockSkew
 const MINI_APP_FORM_MESSAGE = 'config.oauth requires miniApp to be null or { providerId, maxAge, clockSkew }';
 const MINI_APP_DURATIONS_MESSAGE = 'config.oauth.miniApp requires maxAge, clockSkew to be above zero';
 
+const NATIVE_LINKS = Object.freeze(['com.example.app:/oauth', 'https://link.example.com/native']);
+const NATIVE = Object.freeze({ redirectUris: NATIVE_LINKS, codeTtl: '1m' });
+const NATIVE_FORM_MESSAGE = 'config.oauth requires native to be { redirectUris, codeTtl }';
+const NATIVE_LINKS_MESSAGE = 'config.oauth.native requires redirectUris to be a list of distinct deep links that isNativeRedirectUri() takes';
+
+// RFC 7636, Appendix B: a verifier and its S256 challenge.
+const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const VERIFIER_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
+
 function withProviders(...providers) {
   return { ...createTestConfig().oauth, miniApp: null, providers };
 }
@@ -111,6 +125,16 @@ function emailRecordMessage(id) {
 
 function withRecord(overrides) {
   return withProviders({ ...RECORD, ...overrides });
+}
+
+// Over the native section of the config, or in its place whole.
+function withNative(native, { isWhole = false } = {}) {
+  return {
+    ...createTestConfig().oauth,
+    native: isWhole
+      ? native
+      : { ...NATIVE, ...native },
+  };
 }
 
 function withPictureSize(pictureSize) {
@@ -234,8 +258,8 @@ describe('assertOauthConfig: the record of a provider', () => {
   });
 
   test('refuses an id that is the name of an auth route, and two providers of one id', () => {
-    assert.deepEqual(RESERVED_ROUTE_NAMES, ['me', 'providers', 'refresh', 'logout', 'login-dev']);
-    assertRefused(RESERVED_ROUTE_NAMES.map((id) => withRecord({ id })), /requires an id that is not the name of an auth route: me, providers, refresh, logout, login-dev$/);
+    assert.deepEqual(RESERVED_ROUTE_NAMES, ['me', 'providers', 'refresh', 'logout', 'login-dev', 'token']);
+    assertRefused(RESERVED_ROUTE_NAMES.map((id) => withRecord({ id })), /requires an id that is not the name of an auth route: me, providers, refresh, logout, login-dev, token$/);
     assertRefused([withProviders(RECORD, ENABLED_RECORD)], /^config\.oauth holds two providers of the id "corp"$/);
   });
 
@@ -494,6 +518,44 @@ describe('assertOauthConfig: the Mini App', () => {
   });
 });
 
+describe('assertOauthConfig: a native app', () => {
+  test('takes native off, an empty list as the config has it by default, and on with distinct deep links of an https host or a reverse-domain scheme', () => {
+    assert.deepEqual(createTestConfig().oauth.native, { redirectUris: [], codeTtl: '1m' });
+    assertTaken([
+      createTestConfig().oauth,
+      withNative({ redirectUris: NATIVE_LINKS }),
+      withNative({ redirectUris: [NATIVE_LINKS[0]], codeTtl: '0.5s' }),
+      createTestConfig({ env: { APP_NATIVE_REDIRECT_URIS: NATIVE_LINKS.join(', ') } }).oauth,
+    ]);
+  });
+
+  test('refuses a native that is not { redirectUris, codeTtl }, one that names a key it does not read among them', () => {
+    const values = [undefined, null, [], 'com.example.app:/oauth', { ...NATIVE, enabled: true }, { ...NATIVE, redirectURIs: [] }];
+
+    assertRefused(values.map((native) => withNative(native, { isWhole: true })), NATIVE_FORM_MESSAGE);
+  });
+
+  test('refuses redirectUris that is no list, holds a deep link isNativeRedirectUri() refuses or the same one twice, a missing one among them', () => {
+    const { redirectUris, ...withoutLinks } = NATIVE;
+    const values = [
+      { redirectUris: NATIVE_LINKS[0] },
+      { redirectUris: ['http://link.example.com/native'] },
+      { redirectUris: [['javascript', 'alert(1)'].join(':')] },
+      { redirectUris: ['Com.Example.App:/oauth'] },
+      { redirectUris: ['https://link.example.com/native?app=1'] },
+      { redirectUris: [42] },
+      { redirectUris: [NATIVE_LINKS[0], NATIVE_LINKS[0]] },
+    ];
+
+    assertRefused([...values.map((native) => withNative(native)), withNative(withoutLinks, { isWhole: true })], NATIVE_LINKS_MESSAGE);
+  });
+
+  test('refuses a codeTtl of zero or below, and one nobody can read', () => {
+    assertRefused(['0s', '-1m'].map((codeTtl) => withNative({ codeTtl })), 'config.oauth.native requires codeTtl to be above zero');
+    assertRefused(['1 minute', 60, undefined].map((codeTtl) => withNative({ codeTtl })), /^convertStringToMs\(value\) requires a number with a unit/);
+  });
+});
+
 describe('findProvider', () => {
   test('gives the record of an id, with or without credentials, and null, never undefined, for an id no record has', () => {
     const oauthConfig = withProviders(ENABLED_RECORD, { ...RECORD, id: 'corp-off' });
@@ -557,6 +619,49 @@ describe('createAuthorization', () => {
     });
     [undefined, '/api/v1/auth/corp/callback', 'ftp://app.test/callback'].forEach((redirectUri) => {
       assert.throws(() => createAuthorization(ENABLED_RECORD, { redirectUri }), { name: 'TypeError', message: /requires redirectUri, the address of its callback$/ });
+    });
+  });
+});
+
+describe('toCodeChallenge', () => {
+  test('gives the S256 challenge of a verifier, as RFC 7636 computes it in its example and createAuthorization() sends it', () => {
+    const { url, verifier } = createAuthorization(ENABLED_RECORD, { redirectUri: REDIRECT_URI });
+
+    assert.equal(toCodeChallenge(RFC_VERIFIER), RFC_CHALLENGE);
+    assert.equal(new URL(url).searchParams.get('code_challenge'), toCodeChallenge(verifier));
+    assert.equal(toCodeChallenge(verifier), sha256(verifier, 'base64url'));
+  });
+
+  test('takes a verifier of RFC 7636: 43 to 128 of its unreserved characters, every one of them', () => {
+    const verifiers = [
+      'a'.repeat(CODE_VERIFIER_MIN_LENGTH),
+      'a'.repeat(CODE_VERIFIER_MAX_LENGTH),
+      VERIFIER_ALPHABET,
+      VERIFIER_ALPHABET.slice(0, CODE_VERIFIER_MIN_LENGTH),
+    ];
+
+    assert.deepEqual([CODE_VERIFIER_MIN_LENGTH, CODE_VERIFIER_MAX_LENGTH], [43, 128]);
+    verifiers.forEach((verifier) => {
+      assert.equal(CODE_VERIFIER_REGEXP.test(verifier), true, verifier);
+      assert.equal(toCodeChallenge(verifier).length, VERIFIER_LENGTH, verifier);
+    });
+  });
+
+  test('refuses any other verifier: shorter or longer, with a character outside the set, and what is no text', () => {
+    const texts = [
+      'a'.repeat(CODE_VERIFIER_MIN_LENGTH - 1),
+      'a'.repeat(CODE_VERIFIER_MAX_LENGTH + 1),
+      `${RFC_VERIFIER}+`,
+      `${RFC_VERIFIER}/`,
+      `${RFC_VERIFIER}=`,
+      `${RFC_VERIFIER} `,
+      `${RFC_VERIFIER}é`,
+      '',
+    ];
+
+    texts.forEach((verifier) => assert.equal(CODE_VERIFIER_REGEXP.test(verifier), false, verifier));
+    [...texts, undefined, null, 42, { toString: () => RFC_VERIFIER }].forEach((verifier) => {
+      assert.throws(() => toCodeChallenge(verifier), { name: 'TypeError', message: /^toCodeChallenge\(verifier\) requires a verifier of RFC 7636: 43 to 128 characters/ }, String(verifier));
     });
   });
 });

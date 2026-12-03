@@ -1,3 +1,4 @@
+import { authenticateKeyOrToken } from '#core/auth/api-key.js';
 import { authenticate } from '#core/auth/authenticate.js';
 import { getContext } from '#core/context/index.js';
 import { AppError } from '#core/error/index.js';
@@ -10,6 +11,7 @@ import {
   readTitles,
   readUrls,
 } from '#root/tests/helper/alert.js';
+import { createKeyText, toKeyBearer } from '#root/tests/helper/api-key.js';
 import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
 import {
   assertRefused,
@@ -620,5 +622,84 @@ describe('auth plugin: with the database down', () => {
     assertRefused([refused], UNAVAILABLE);
     assert.equal(allowed.statusCode, 200);
     assert.deepEqual(allowed.json().session, { id: known.sid });
+  });
+});
+
+describe('auth plugin: a route that takes an API key', () => {
+  const KEYED = Object.freeze({ auth: true, scopes: ['users:read'], apiKey: true });
+  const SCOPED = Object.freeze({ auth: true, scopes: ['users:read'] });
+
+  function readKeyState(request) {
+    return { ...readState(request), apiKey: request.apiKey };
+  }
+
+  test('gets the hook that takes a key or a token, and any other guarded route the one of a token', async (t) => {
+    const fastify = await buildOpenApp(t);
+    const seen = {};
+
+    fastify.addHook('onRoute', (routeOptions) => {
+      seen[routeOptions.url] = [routeOptions.onRequest].flat();
+    });
+    fastify.get('/keyed', { security: KEYED }, readKeyState);
+    fastify.get('/scoped', { security: SCOPED }, readKeyState);
+    await fastify.ready();
+
+    assert.equal(seen['/keyed'].includes(authenticateKeyOrToken), true);
+    assert.equal(seen['/keyed'].includes(authenticate), false);
+    assert.equal(seen['/scoped'].includes(authenticate), true);
+    assert.equal(seen['/scoped'].includes(authenticateKeyOrToken), false);
+  });
+
+  test('takes a key in the Bearer header the way of a key, which asks the database, down here, and a token in the cookie or the header the way of a token, with no key on the request', async (t) => {
+    const fastify = await buildOpenApp(t);
+
+    fastify.get('/keyed', { security: KEYED }, readKeyState);
+
+    const issued = issueFor(fastify, ['users:read']);
+    const [byKey, byCookie, byHeader] = await Promise.all([
+      fastify.inject({ url: '/keyed', headers: toKeyBearer(createKeyText()) }),
+      fastify.inject({ url: '/keyed', cookies: issued.cookies }),
+      fastify.inject({ url: '/keyed', headers: issued.headers }),
+    ]);
+
+    assertRefused([byKey], UNAVAILABLE);
+    assert.deepEqual([byCookie, byHeader].map((response) => response.json()), [byCookie, byHeader].map(() => ({
+      user: { id: issued.userId, scopes: ['users:read'] },
+      session: { id: issued.sid },
+      apiKey: null,
+    })));
+  });
+
+  test('answers a key on any other guarded route as a token nobody can use, 401 that names the Bearer scheme, without asking the database', async (t) => {
+    const fastify = await buildOpenApp(t);
+
+    fastify.get('/scoped', { security: SCOPED }, readKeyState);
+    fastify.get('/guarded', { security: GUARDED }, readKeyState);
+
+    const responses = await Promise.all(['/scoped', '/guarded'].map((url) => fastify.inject({ url, headers: toKeyBearer(createKeyText()) })));
+
+    assertRefused(responses, UNAUTHENTICATED);
+  });
+
+  test('takes what is no key on a route that takes one as a token: a token nobody can use is the 401 it always was', async (t) => {
+    const fastify = await buildOpenApp(t);
+
+    fastify.get('/keyed', { security: KEYED }, readKeyState);
+
+    const responses = await Promise.all([
+      fastify.inject({ url: '/keyed' }),
+      fastify.inject({ url: '/keyed', headers: toKeyBearer('garbage') }),
+      fastify.inject({ url: '/keyed', headers: toKeyBearer(createKeyText('acme_')) }),
+      fastify.inject({ url: '/keyed', cookies: { accessToken: createKeyText() } }),
+    ]);
+
+    assertRefused(responses, UNAUTHENTICATED);
+  });
+
+  test('refuses the start with a prefix of keys a secret scanner has no rule for', async (t) => {
+    const error = await rejectionOf(buildDownApp(t, { apiKey: { prefix: 'NFS' } }));
+
+    assert.equal(error.name, 'TypeError');
+    assert.match(error.message, /^config\.apiKey requires prefix/);
   });
 });

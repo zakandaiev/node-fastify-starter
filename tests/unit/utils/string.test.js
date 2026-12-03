@@ -14,6 +14,7 @@ import {
   normalizePhone,
   stripHtml,
   toMailbox,
+  toTrimmedText,
   truncate,
 } from '#utils/string.js';
 import assert from 'node:assert/strict';
@@ -575,6 +576,18 @@ describe('cutAddressTails', () => {
 
     assert.equal(cutAddressTails(text), 'https://app.test/a:2:3 '.repeat(HOSTILE_REPEATS));
     assert.ok(performance.now() - startedAt < TIME_LIMIT_MS);
+  });
+});
+
+describe('toTrimmedText', () => {
+  test('gives a text without the blanks around it, those inside it kept', () => {
+    assert.equal(toTrimmedText('Nightly import'), 'Nightly import');
+    assert.equal(toTrimmedText(' \t Google\n'), 'Google');
+    assert.equal(toTrimmedText('a  b'), 'a  b');
+  });
+
+  test('gives null for a text of blanks alone, an empty one and what is no text', () => {
+    ['', '   ', '\n\t', null, undefined, 42, {}, ['Google'], true].forEach((value) => assert.equal(toTrimmedText(value), null, inspect(value)));
   });
 });
 

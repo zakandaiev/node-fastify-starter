@@ -1,9 +1,11 @@
 import {
   isAllowedTarget,
+  isNativeTarget,
   readFlowCookies,
   setFlowCookies,
   takeFlowCookies,
   toFailureLocation,
+  toNativeLocation,
   toSuccessLocation,
 } from '#core/auth/oauth/flow.js';
 import { AppError } from '#core/error/index.js';
@@ -31,6 +33,19 @@ const SID = uuidv7();
 const LOGIN_STATE = `${STATE}.${VERIFIER}.login`;
 const LINK_STATE = `${STATE}.${VERIFIER}.link.${SID}`;
 const TARGET = '/settings?tab=accounts#list';
+
+// The challenge of an app is 32 bytes too. Its last character carries two bits that must be zero: "x" in place of "w"
+// decodes to the same bytes, and is no form an encoder writes.
+const CHALLENGE = encodeBase64Url(Buffer.alloc(32, 0x3c));
+const NON_CANONICAL_CHALLENGE = `${CHALLENGE.slice(0, -1)}x`;
+const NATIVE_STATE = `${STATE}.${VERIFIER}.native.${CHALLENGE}`;
+const NATIVE_LINKS = Object.freeze(['com.example.app:/oauth', 'https://link.example.com/native']);
+const NATIVE_ENV = Object.freeze({ ...HTTP_ENV, APP_NATIVE_REDIRECT_URIS: NATIVE_LINKS.join(',') });
+const NATIVE_CONFIG = createTestConfig({ env: NATIVE_ENV });
+
+const SET_REFUSAL = /^setFlowCookies\(reply, \{ path, state, verifier, sid, codeChallenge, target \}\) requires the path of the callback/;
+const NATIVE_TARGET_REFUSAL = 'setFlowCookies(reply, { path, state, verifier, sid, codeChallenge, target }) requires a native sign-in to target a deep link of config.oauth.native.redirectUris';
+const NATIVE_LOCATION_REFUSAL = 'toNativeLocation(config, { target, code }) requires a deep link of config.oauth.native.redirectUris and the code of the sign-in';
 
 const STATE_TTL_SECONDS = 600;
 const EPOCH = toDate(0);
@@ -178,7 +193,7 @@ describe('setFlowCookies', () => {
     assert.equal(cleared[1].secure, true);
   });
 
-  test('requires the path of the callback, a state and a verifier in base64url, and the UUID of a session or null as sid', () => {
+  test('requires the path of the callback, a state and a verifier in base64url, and the UUID of a session or null as sid, a code challenge of 43 characters in base64url or null, never both', () => {
     const refused = [
       { path: '' },
       { path: undefined },
@@ -189,6 +204,11 @@ describe('setFlowCookies', () => {
       { verifier: 'a b' },
       { sid: 'not-a-uuid' },
       { sid: SID.toUpperCase() },
+      { codeChallenge: NON_CANONICAL_CHALLENGE },
+      { codeChallenge: CHALLENGE.slice(1) },
+      { codeChallenge: `${CHALLENGE}A` },
+      { codeChallenge: '' },
+      { codeChallenge: CHALLENGE, sid: SID },
     ];
 
     refused.forEach((options) => {
@@ -197,8 +217,40 @@ describe('setFlowCookies', () => {
         state: STATE,
         verifier: VERIFIER,
         ...options,
-      }), { name: 'TypeError', message: /^setFlowCookies\(reply, \{ path, state, verifier, sid, target \}\) requires/ }, JSON.stringify(options));
+      }), { name: 'TypeError', message: SET_REFUSAL }, JSON.stringify(options));
     });
+  });
+
+  test('writes a native sign-in as state.verifier.native.<codeChallenge>, with its deep link in base64url as the target', async (t) => {
+    const fastify = await buildApp(t, { env: NATIVE_ENV });
+    const responses = await Promise.all(NATIVE_LINKS.map((target) => setFlow(fastify, { codeChallenge: CHALLENGE, target })));
+
+    assert.deepEqual(responses.map((response) => readCookies(response)), NATIVE_LINKS.map((target) => [
+      toSetCookie('oauthState', NATIVE_STATE),
+      toSetCookie('oauthRedirect', encodeBase64Url(target)),
+    ]));
+  });
+
+  test('requires as the target of a native sign-in a deep link of config.oauth.native, as it is written there, and none while the list is empty; takes as the target of a sign-in a path of the site alone', async (t) => {
+    const fastify = await buildApp(t, { env: NATIVE_ENV });
+    const targets = [undefined, null, TARGET, 'com.example.app:/other', 'Com.Example.App:/oauth', `${NATIVE_LINKS[1]}/`];
+    const login = await setFlow(fastify, { target: NATIVE_LINKS[1] });
+
+    function setNative(config, target) {
+      return setFlowCookies({ server: { config } }, {
+        path: CALLBACK_PATH,
+        state: STATE,
+        verifier: VERIFIER,
+        codeChallenge: CHALLENGE,
+        target,
+      });
+    }
+
+    targets.forEach((target) => {
+      assert.throws(() => setNative(NATIVE_CONFIG, target), { name: 'TypeError', message: NATIVE_TARGET_REFUSAL }, String(target));
+    });
+    assert.throws(() => setNative(createTestConfig(), NATIVE_LINKS[0]), { name: 'TypeError', message: NATIVE_TARGET_REFUSAL });
+    assert.deepEqual(readCookies(login), [toSetCookie('oauthState', LOGIN_STATE), { name: 'oauthRedirect', ...CLEARED }]);
   });
 });
 
@@ -215,12 +267,14 @@ describe('readFlowCookies', () => {
       state: STATE,
       verifier: VERIFIER,
       sid: null,
+      codeChallenge: null,
       target: TARGET,
     });
     assert.deepEqual(await readFlow(fastify, toJar(link)), {
       state: STATE,
       verifier: VERIFIER,
       sid: SID,
+      codeChallenge: null,
       target: null,
     });
   });
@@ -269,8 +323,61 @@ describe('readFlowCookies', () => {
       state: STATE,
       verifier: VERIFIER,
       sid: null,
+      codeChallenge: null,
       target: null,
     }, values[index]));
+  });
+
+  test('reads back what setFlowCookies() wrote for a native sign-in: its code challenge and its deep link', async (t) => {
+    const fastify = await buildApp(t, { env: NATIVE_ENV });
+    const flows = await Promise.all(NATIVE_LINKS.map((target) => readFlow(fastify, { oauthState: NATIVE_STATE, oauthRedirect: encodeBase64Url(target) })));
+
+    assert.deepEqual(flows, NATIVE_LINKS.map((target) => ({
+      state: STATE,
+      verifier: VERIFIER,
+      sid: null,
+      codeChallenge: CHALLENGE,
+      target,
+    })));
+  });
+
+  test('reads no flow of a native sign-in whose deep link is missing, does not decode or is not listed, also while the list is empty: its code would have nowhere to go', async (t) => {
+    const [fastify, offApp] = await Promise.all([buildApp(t, { env: NATIVE_ENV }), buildApp(t)]);
+    const values = [
+      '',
+      'not base64url!',
+      `${encodeBase64Url(NATIVE_LINKS[0])}=`,
+      encodeBase64Url('com.example.app:/other'),
+      encodeBase64Url('Com.Example.App:/oauth'),
+      encodeBase64Url(TARGET),
+    ];
+    const flows = await Promise.all([
+      readFlow(fastify, { oauthState: NATIVE_STATE }),
+      ...values.map((value) => readFlow(fastify, { oauthState: NATIVE_STATE, oauthRedirect: value })),
+      readFlow(offApp, { oauthState: NATIVE_STATE, oauthRedirect: encodeBase64Url(NATIVE_LINKS[0]) }),
+    ]);
+
+    assert.deepEqual(flows, flows.map(() => null));
+  });
+
+  test('reads no flow from a native state whose code challenge is not 43 characters of base64url in the spelling an encoder writes', async (t) => {
+    const fastify = await buildApp(t, { env: NATIVE_ENV });
+    const oauthRedirect = encodeBase64Url(NATIVE_LINKS[0]);
+    const values = [
+      `${STATE}.${VERIFIER}.native`,
+      `${STATE}.${VERIFIER}.native.`,
+      `${STATE}.${VERIFIER}.native.${NON_CANONICAL_CHALLENGE}`,
+      `${STATE}.${VERIFIER}.native.${CHALLENGE.slice(1)}`,
+      `${STATE}.${VERIFIER}.native.${CHALLENGE}A`,
+      `${STATE}.${VERIFIER}.native.${SID}`,
+      `${STATE}.${VERIFIER}.native.${CHALLENGE}.${SID}`,
+      `${STATE}.${VERIFIER}.NATIVE.${CHALLENGE}`,
+      `${STATE}.${VERIFIER}.link.${CHALLENGE}`,
+      `${STATE}.${VERIFIER}.login.${CHALLENGE}`,
+    ];
+    const flows = await Promise.all(values.map((oauthState) => readFlow(fastify, { oauthState, oauthRedirect })));
+
+    assert.deepEqual(flows, values.map(() => null));
   });
 });
 
@@ -283,6 +390,7 @@ describe('takeFlowCookies', () => {
       state: STATE,
       verifier: VERIFIER,
       sid: SID,
+      codeChallenge: null,
       target: TARGET,
     });
     assert.deepEqual(readCookies(response), [{ name: 'oauthState', ...CLEARED }, { name: 'oauthRedirect', ...CLEARED }]);
@@ -353,6 +461,41 @@ describe('toSuccessLocation', () => {
   });
 });
 
+describe('toNativeLocation', () => {
+  test('hands the code to the deep link as code=<code>, a link of a reverse-domain scheme and one of https alike', () => {
+    assert.deepEqual(NATIVE_LINKS.map((target) => toNativeLocation(NATIVE_CONFIG, { target, code: CHALLENGE })), [
+      `com.example.app:/oauth?code=${CHALLENGE}`,
+      `https://link.example.com/native?code=${CHALLENGE}`,
+    ]);
+  });
+
+  test('requires a deep link of config.oauth.native as it is written there, none while the list is empty, and the code', () => {
+    const refused = [
+      { target: 'com.example.app:/other', code: CHALLENGE },
+      { target: 'Com.Example.App:/oauth', code: CHALLENGE },
+      { target: TARGET, code: CHALLENGE },
+      { target: NATIVE_LINKS[0], code: '' },
+      { target: NATIVE_LINKS[0] },
+      {},
+    ];
+
+    refused.forEach((options) => {
+      assert.throws(() => toNativeLocation(NATIVE_CONFIG, options), { name: 'TypeError', message: NATIVE_LOCATION_REFUSAL }, JSON.stringify(options));
+    });
+    assert.throws(() => toNativeLocation(createTestConfig(), { target: NATIVE_LINKS[0], code: CHALLENGE }), { name: 'TypeError', message: NATIVE_LOCATION_REFUSAL });
+  });
+});
+
+describe('isNativeTarget', () => {
+  test('takes a deep link of config.oauth.native exactly as it is written there, and nothing while the list is empty', () => {
+    const others = ['com.example.app:/other', 'Com.Example.App:/oauth', `${NATIVE_LINKS[1]}/`, TARGET, '', null, undefined, 42, [NATIVE_LINKS[0]], { toString: () => NATIVE_LINKS[0] }];
+
+    NATIVE_LINKS.forEach((target) => assert.equal(isNativeTarget(target, NATIVE_CONFIG), true, target));
+    others.forEach((target) => assert.equal(isNativeTarget(target, NATIVE_CONFIG), false, String(target)));
+    NATIVE_LINKS.forEach((target) => assert.equal(isNativeTarget(target, createTestConfig()), false, target));
+  });
+});
+
 describe('toFailureLocation', () => {
   const config = createTestConfig();
 
@@ -386,6 +529,40 @@ describe('toFailureLocation', () => {
     ];
 
     cases.forEach(([query, location]) => assert.equal(toFailureLocation('AUTHENTICATION_ERROR', toRequest(config, { query })), location, JSON.stringify(query)));
+  });
+
+  test('tells the failure of a native sign-in at its deep link: at the callback by its flow cookies, at the start by a listed redirectUri of its query, beside anything the schema of the start refuses', () => {
+    const cases = [
+      [{ cookies: { oauthState: NATIVE_STATE, oauthRedirect: encodeBase64Url(NATIVE_LINKS[1]) } }, NATIVE_LINKS[1]],
+      [{ query: { codeChallenge: CHALLENGE, redirectUri: NATIVE_LINKS[0] } }, NATIVE_LINKS[0]],
+      [{ query: { redirectUri: NATIVE_LINKS[0] } }, NATIVE_LINKS[0]],
+      [{ query: { codeChallenge: NON_CANONICAL_CHALLENGE, redirectUri: NATIVE_LINKS[1] } }, NATIVE_LINKS[1]],
+      [{ query: { redirectUri: NATIVE_LINKS[0], link: true, redirect: '/settings' } }, NATIVE_LINKS[0]],
+    ];
+
+    cases.forEach(([request, target]) => {
+      assert.equal(toFailureLocation('VALIDATION_ERROR', toRequest(NATIVE_CONFIG, request)), `${target}?authError=VALIDATION_ERROR`, JSON.stringify(request));
+    });
+  });
+
+  test('tells the failure on the pages of the site for a redirectUri that is not listed or no text, which it never throws on, and for a native flow whose deep link is not listed', () => {
+    // NATIVE_CONFIG is of an app on plain http.
+    const failurePage = 'http://app.test/auth/login?authError=VALIDATION_ERROR';
+    const cases = [
+      [NATIVE_CONFIG, { query: { redirectUri: 'com.example.app:/other' } }, failurePage],
+      [NATIVE_CONFIG, { query: { redirectUri: NATIVE_LINKS } }, failurePage],
+      [NATIVE_CONFIG, { query: { redirectUri: 42 } }, failurePage],
+      [NATIVE_CONFIG, { query: { redirectUri: { toString: () => NATIVE_LINKS[0] } } }, failurePage],
+      [NATIVE_CONFIG, { query: { redirectUri: 'Com.Example.App:/oauth', link: true, redirect: '/settings' } }, 'http://app.test/settings?authError=VALIDATION_ERROR'],
+      [NATIVE_CONFIG, { cookies: { oauthState: NATIVE_STATE, oauthRedirect: encodeBase64Url('com.example.app:/other') } }, failurePage],
+      [NATIVE_CONFIG, { cookies: { oauthState: LOGIN_STATE }, query: { redirectUri: NATIVE_LINKS[0] } }, failurePage],
+      [config, { query: { redirectUri: NATIVE_LINKS[0] } }, 'https://app.test/auth/login?authError=VALIDATION_ERROR'],
+    ];
+
+    cases.forEach(([ownConfig, request, location]) => {
+      assert.equal(toFailureLocation('VALIDATION_ERROR', toRequest(ownConfig, request)), location, JSON.stringify(request));
+    });
+    assert.equal(toFailureLocation('VALIDATION_ERROR', { server: { config: NATIVE_CONFIG }, headers: {} }), failurePage);
   });
 
   test('is the failureLocation the error handler answers a start and a callback with: a 302, with the flow cookies the callback took cleared', async (t) => {

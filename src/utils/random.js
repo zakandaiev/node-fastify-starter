@@ -13,6 +13,11 @@ const STRING_LENGTH = 16;
 const TOKEN_BYTES = 32;
 const TOKEN_MIN_BYTES = 16;
 
+// The text of randomToken() of its default length, and of any 32 bytes in base64url, a SHA-256 among them: the last of
+// its 43 characters carries two bits that are always zero, so a text of another last character decodes to the same bytes.
+export const TOKEN_LENGTH = 43;
+export const TOKEN_REGEXP = new RegExp(`^[A-Za-z0-9_-]{${TOKEN_LENGTH - 1}}[AEIMQUYcgkosw048]$`);
+
 export const ALPHABET = Object.freeze({
   ALPHANUMERIC: '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ',
   DIGITS: '0123456789',
@@ -87,6 +92,10 @@ export function randomToken(byteLength = TOKEN_BYTES) {
   }
 
   return randomBytes(byteLength).toString('base64url');
+}
+
+export function isToken(value) {
+  return isString(value) && TOKEN_REGEXP.test(value);
 }
 
 export function pick(items) {

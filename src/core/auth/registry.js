@@ -1,6 +1,7 @@
 import { readInTime } from '#core/auth/read.js';
 import { readLifetimes, TTL_MIN } from '#core/auth/settings.js';
 import { getContext } from '#core/context/index.js';
+import { createAppMemory } from '#core/context/memory.js';
 import { createQuery } from '#core/db/query.js';
 import { isInTransaction } from '#core/db/transaction.js';
 import { REDIS_FAILURE, runRedisSafely } from '#core/redis/index.js';
@@ -32,33 +33,14 @@ const LIVE_SQL = `
   WHERE id = :sid AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP(3)
 `;
 
-// What this process knows of sessions, for each Redis client: two apps of one process keep theirs apart. Revoked ones
-// have a map of their own, so the traffic of live ones cannot push them out before their time.
-const states = new WeakMap();
-
-function getState(owner) {
-  if (!states.has(owner)) {
-    states.set(owner, {
-      alive: new Map(),
-      revoked: new Map(),
-      flights: singleFlight(),
-      listeners: new Set(),
-    });
-  }
-
-  return states.get(owner);
-}
-
-// Without Redis (a script, a test) the process has its own memory and the database.
-function findState(services, signature) {
-  const owner = services?.redis ?? services?.db ?? null;
-
-  if (owner === null) {
-    throw new TypeError(`${signature} requires the redis or the db of a context: the registry keeps what it knows for them`);
-  }
-
-  return getState(owner);
-}
+// What this process knows of sessions. Revoked ones have a map of their own, so the traffic of live ones cannot push them
+// out before their time.
+const { getMemory: getState, findMemory: findState } = createAppMemory(() => ({
+  alive: new Map(),
+  revoked: new Map(),
+  flights: singleFlight(),
+  listeners: new Set(),
+}));
 
 function toKey(sid) {
   return `${SESSION_NAMESPACE}${sid}`;

@@ -8,4 +8,5 @@ export const NOTIFICATION_TYPE = Object.freeze({
   USER_TELEGRAM_LINKED: 'user.telegram_linked',
   USER_TELEGRAM_UNLINKED: 'user.telegram_unlinked',
   USER_TELEGRAM_UNDELIVERABLE: 'user.telegram_undeliverable',
+  USER_API_KEY_CREATED: 'user.api_key_created',
 });

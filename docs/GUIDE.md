@@ -73,6 +73,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_JWT_ACCESS_SECRET`, `APP_JWT_REFRESH_SECRET` | required | base64url, 32 characters at least (`npm run keygen`) |
 | `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
 | `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
+| `APP_NATIVE_REDIRECT_URIS` | | deep links of native apps, comma-separated: turns on their sign-in ([§9.9]) |
 | `APP_RECAPTCHA_SECRET` | | the legacy secret of a reCAPTCHA v3 key: turns on `security.captcha` ([§11]) |
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
 | `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
@@ -389,15 +390,16 @@ mode a 5xx but 503 carries `meta.stack`.
 ## 9. Authentication
 
 No passwords: a person signs in through an OIDC provider ([§9.6]), a Telegram Mini App ([§9.8]), or the dev sign-in
-in dev mode ([§9.7]). A sign-in makes a session with two tokens. The browser side is in [FRONTEND](FRONTEND.md).
+in dev mode ([§9.7]); a native app goes through the same providers in the system browser ([§9.9]). A sign-in makes a
+session with two tokens. The client side is in [FRONTEND](FRONTEND.md).
 
 ### 9.1 Tokens and their transport
 
 - **Access**: a JWT (HS256) with `sub`, `sid` and `scopes`, 10 minutes, in the httpOnly cookie `accessToken` on
   `/api` or in `Authorization: Bearer` (curl, Swagger, tests, servers). Over 4000 bytes it fails its issue.
 - **Refresh**: a JWT with a secret of its own, 30 days sliding and 90 at most, only in the httpOnly cookie
-  `refreshToken` on `/api/v1/auth/refresh`, rotated at every use; the database keeps its SHA-256. Mobile apps and
-  services need module 36.
+  `refreshToken` on `/api/v1/auth/refresh`, rotated at every use; the database keeps its SHA-256. A native app holds
+  both in its own storage ([§9.9]); a service uses an API key ([§9.10]).
 - Cookies keep tokens from XSS. `SameSite=Lax`, since a provider returns by a cross-site navigation; the Origin check
   covers the gap ([§11]). `Secure` follows `APP_PROTOCOL=https`. A route sets and clears cookies as its last step, so
   a 5xx never carries them.
@@ -418,7 +420,8 @@ reaches a person at their next refresh (within 10 minutes), or at once by revoki
 
 ### 9.4 Refresh: theft and races
 
-`POST /api/v1/auth/refresh` takes no body.
+`POST /api/v1/auth/refresh` takes no body; a native app rotates through `POST /api/v1/auth/token/refresh` by the same
+rules ([§9.9]).
 
 - **Rotation is atomic**: one `UPDATE … WHERE refresh_token_hash = :presented` must touch one row.
 - **A replaced token used again is theft**: the session is revoked, with an alert and an audit record. A lost race (a
@@ -496,6 +499,61 @@ limit is `routes.auth`, by the Telegram user and the address ([§12]).
   a `telegram` identity, admins included ([SECURITY](SECURITY.md#the-telegram-bot-token)). `miniApp: null` keeps the
   bot for notifications alone.
 
+### 9.9 Native apps
+
+An iOS or Android app signs in through the system browser and holds its tokens itself, while
+`APP_NATIVE_REDIRECT_URIS` lists a deep link ([FRONTEND](FRONTEND.md#native-apps)):
+
+```
+GET  /api/v1/auth/<id>?codeChallenge=<S256>&redirectUri=<deep link>  (system browser)
+     -> provider -> callback -> 302 <deep link>?code=<code>, or ?authError=<code>
+POST /api/v1/auth/token          { code, codeVerifier } -> { id, scopes, accessToken, refreshToken,
+                                                             accessExpiresIn, refreshExpiresIn }
+POST /api/v1/auth/token/refresh  { refreshToken }       -> the same
+```
+
+- **A deep link** is an `https:` URL or a reverse-domain scheme (`com.example.app:/oauth`), written as `new URL()`
+  writes it, without credentials, a query or a fragment; the app sends it character for character. An `https:` one
+  on an origin of the site fails the start: the page's scripts would read the code.
+- **The start** is the provider's own `GET /api/v1/auth/<id>` with `codeChallenge` (S256, 43 characters) and
+  `redirectUri`, both or neither, never with `link` or `redirect`: an app links no other provider. Its failures go to
+  the deep link with `authError`; a `redirectUri` not listed goes to the site's sign-in page.
+- **The callback** signs the person in as for the web (merge, admin, welcome, picture), makes no session and no
+  cookie, and answers with a one-time code of 1 minute (`config.oauth.native.codeTtl`) in the deep link. The table
+  `sign_in_codes` keeps its SHA-256 and the challenge.
+- **The exchange** checks the verifier against the challenge and makes the session for the app (its User-Agent and
+  address). Unknown, expired, spent and a wrong verifier are one `401 AUTHENTICATION_ERROR`; a wrong verifier leaves
+  the code live, and so does a client gone before the commit (`503`). A blocked user is `403`.
+- **The refresh** rotates as `POST /api/v1/auth/refresh` does, theft included, from the body to the body, and touches
+  no cookie. Both routes answer `Cache-Control: no-store`; the lifetimes are whole seconds from the answer.
+- The routes count in `routes.auth`: the exchange by the address, the refresh by the user of the token and the address
+  ([§12]). Without a deep link they are `404`.
+
+### 9.10 API keys
+
+A service acts for a person by a key ([FRONTEND](FRONTEND.md#api-keys)):
+
+```sh
+curl -H "Authorization: Bearer nfs_7Qm…" https://<host>/api/v1/groups
+```
+
+- **A key** is `config.apiKey.prefix` (`nfs_`: set your project's own, so a secret scanner finds leaks) and 43 letters
+  and digits. The database keeps its SHA-256; the key is in the answer of its creation alone. It rides only in
+  `Authorization: Bearer`.
+- **Where it works**: only on routes with `security.apiKey: true` ([§11]), which need `auth: true` and `scopes`; the
+  routes of groups and users have it. Everywhere else, the account (`/me`), `/auth`, `/sessions`, streams, sockets and
+  the key routes themselves, a key is the `401` of an unusable token: a key never makes keys or acts as the person.
+- **Scopes**: action codes of the catalog only, no wildcard or `*`, fixed at creation. A request holds those of them the
+  owner's groups grant now, and a write of groups or users is judged by them as its ceiling ([§10]).
+- **Checks**: each process keeps a checked key and lets it in for 2 s (`config.auth.registryMemoryTtl`), then reads its
+  row and the owner's scopes again. Deleting a key refuses it at once in that process and within 2 s in the others.
+  `lastUsedAt` moves at most once an hour (`config.apiKey.touchInterval`).
+- **Routes** (`auth: true`, never by a key): `GET /api/v1/api-keys`; `POST` with `{ name, scopes }` answers `201` with
+  `key` once, limited by `routes.auth`; over `config.apiKey.maxPerUser` (10) `409 API_KEY_LIMIT`, a scope the owner
+  lacks `403`; `DELETE /api/v1/api-keys/:id` `204`. A new key writes `api_key.create` and the notice
+  `user.api_key_created` to every channel; audit records of a request by a key name it in `api_key_id`.
+- Blocking the owner deletes their keys; deleting the owner deletes them too. Ending sessions leaves keys.
+
 ## 10. Authorization: groups and scopes
 
 - **A scope** is `resource:action` (`users:read`, `users:manage`, `groups:read`, `groups:manage`); `<resource>:*`
@@ -505,7 +563,8 @@ limit is `routes.auth`, by the Telegram user and the address ([§12]).
 - **The catalog is code**: `SCOPE_CATALOG` of `src/enums/scope.js`, served at `GET /api/v1/groups/scopes`. A code
   removed from it leaves `group_scopes` by a migration.
 - **Ownership** is `/me` routes and `user_id` in the `WHERE`. **Another user's object answers 404, not 403.**
-- Writes of groups and users judge their actor by the database, never by the token (`assertActorHolds()`).
+- Writes of groups and users judge their actor by the database, never by the token (`assertActorHolds()`); a request
+  by an API key holds no more than the codes of the key ([§9.10]).
 
 **Invariants**, each with a test:
 
@@ -534,7 +593,7 @@ fastify.patch('/:id', {
 }, patchUser);
 ```
 
-- **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha` and `idempotency` only: a missing
+- **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha`, `idempotency` and `apiKey` only: a missing
   `security`, an unknown key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
 - `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request. `bodyKey` in place of
   `key` reads the key from the body: the limiter then counts in `preValidation`, once the body is parsed and before
@@ -560,6 +619,8 @@ fastify.patch('/:id', {
   other route takes one), with `auth: true` and a `rateLimit` of its own (`config.rateLimit.routes.stream` fits),
   without a body or response schema or `wsHandler`. `scopes` and the schemas of params, query and headers are checked
   at the upgrade; Swagger leaves the route out.
+- `apiKey: true` lets an API key in ([§9.10]): with `auth: true` and `scopes`, never with `captcha` or `websocket`. A
+  route without it answers a key `401`, as an unusable token.
 - `auth`, `scopes`, the idempotency key and `captcha` run in `onRequest` in that order, before the body is parsed or
   files stored; the key is claimed once the body is valid. A route outside the contract adds `fastify.guard.auth` and
   `fastify.guard.scope(…)` as hooks.
@@ -575,12 +636,16 @@ browser, and browsers send `Origin`. Nothing proves a request comes from your fr
 shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
 minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
-minute: sign-in, the Mini App sign-in, refresh, dev sign-in), `publicRead` (600, no ban: a module's
+minute: sign-in, the Mini App sign-in, refresh, the native exchange and refresh, dev sign-in), `publicRead` (600, no
+ban: a module's
 cached public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a
 stream or a socket, [§15](#live-updates)).
 
-- The user comes from a verified token, so a forged one cannot spend another's quota; a refresh counts by user and IP,
-  the Mini App sign-in by the Telegram user of a verified `initData`, its id hashed, and IP (by IP alone otherwise).
+- The user comes from a verified token, so a forged one cannot spend another's quota; a refresh, by cookie or body,
+  counts by user and IP, the Mini App sign-in by the Telegram user of a verified `initData`, its id hashed, and IP (by
+  IP alone otherwise).
+- An API key counts by its id in the tier of a user once the process has checked it, by the address before: the
+  database is never read ahead of the limiter ([§9.10]).
 - One counter per request: `security.rateLimit` replaces the tier.
 - A ban is `429` too (a 403 would read as signed out), with `Retry-After`.
 - With Redis down each process counts in memory; a store failure lets the request through.
@@ -895,6 +960,7 @@ The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job
 | `storage.cleanup` | 03:40 | removes unreferenced files older than a day ([§14]) |
 | `job_run.cleanup` | 03:50 | deletes `job_runs` older than 30 days |
 | `verification_code.cleanup` | 04:00 | deletes one-time codes sent over a day ago |
+| `sign_in_code.cleanup` | 04:10 | deletes the codes of native sign-ins expired over a day ago ([§9.9]) |
 | `alert.canary` | Mondays 09:00 | a silent alert through the whole path ([§16]) |
 
 A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on a busy row
@@ -998,7 +1064,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 33 | CSV and XLSX export, bulk import | cut import batches to `@@max_allowed_packet` |
 | 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
 | 35 | Full localization of backend texts | |
-| 36 | Clients without a browser | a one-time code in a deep link (PKCE) for tokens in JSON; API keys stored hashed, no wider than their maker |
+| 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
 
 ## 26. Running in production
@@ -1193,6 +1259,11 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   TCP client of a stream lives until a heartbeat fills its buffer or the socket fails.
 - A socket keeps the scopes of its upgrade for its life: a handler judges rights by the database. At a shutdown a
   message still running has 1 s (`realtime.closeTimeout`), not the 5 s of a request, before the pool may close.
+- An API key deleted, or whose owner is blocked or demoted, still works up to 2 s in the processes that did not make
+  the change; a key has no expiry.
+- A native app links no second provider: the system browser holds no session of the app. An exchange whose answer is
+  lost after its commit leaves a session nobody holds, counted among the user's 5 until it is the idlest one or ends;
+  the retry of its code is a `401`.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes
@@ -1206,6 +1277,8 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§9.6]: #96-oidc
 [§9.7]: #97-dev-sign-in
 [§9.8]: #98-telegram-mini-app
+[§9.9]: #99-native-apps
+[§9.10]: #910-api-keys
 [§10]: #10-authorization-groups-and-scopes
 [§11]: #11-guards-in-one-line
 [§12]: #12-rate-limit

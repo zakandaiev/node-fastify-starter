@@ -13,6 +13,10 @@ export const URL_MAX_LENGTH = 2048;
 const HTTPS_PROTOCOL = 'https:';
 const WEB_PROTOCOLS = Object.freeze(['http:', HTTPS_PROTOCOL]);
 
+const DOMAIN_SEPARATOR = '.';
+const QUERY_MARK = '?';
+const FRAGMENT_MARK = '#';
+
 export const REDIRECT_PATH_MAX_LENGTH = 512;
 // Browsers read "/\evil.com" as "//evil.com" and drop tabs and line breaks before that,
 // and a Location header takes printable ASCII only: Node throws ERR_INVALID_CHAR on the rest.
@@ -254,6 +258,25 @@ export function isSecureWebUrl(value) {
   const { protocol, hostname } = new URL(value);
 
   return protocol === HTTPS_PROTOCOL || isLoopbackHostname(hostname);
+}
+
+// Where a native app takes back the end of its sign-in: an https app link, or a private-use scheme named by a reverse
+// domain name (RFC 8252 §7.1), which no browser or system scheme is. Only in the form URL writes it, so the app gets back
+// its own string; there an empty query or fragment keeps its mark, while search and hash read empty.
+export function isNativeRedirectUri(value) {
+  if (!isString(value) || value.length > URL_MAX_LENGTH || !URL.canParse(value)) {
+    return false;
+  }
+
+  const url = new URL(value);
+  const isAppScheme = url.protocol === HTTPS_PROTOCOL || url.protocol.slice(0, -1).includes(DOMAIN_SEPARATOR);
+
+  return url.href === value
+    && isAppScheme
+    && !url.username
+    && !url.password
+    && !value.includes(QUERY_MARK)
+    && !value.includes(FRAGMENT_MARK);
 }
 
 function hasDotSegment(path) {

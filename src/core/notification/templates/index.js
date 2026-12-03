@@ -1,3 +1,4 @@
+import userApiKeyCreated from '#core/notification/templates/user-api-key-created.js';
 import userEmailChanged from '#core/notification/templates/user-email-changed.js';
 import userEmailUndeliverable from '#core/notification/templates/user-email-undeliverable.js';
 import userIdentityLinked from '#core/notification/templates/user-identity-linked.js';
@@ -23,6 +24,7 @@ export const NOTIFICATION_TEMPLATES = Object.freeze({
   [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: userTelegramLinked,
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: userTelegramUnlinked,
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE]: userTelegramUndeliverable,
+  [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: userApiKeyCreated,
 });
 
 export function findNotificationTemplate(type) {

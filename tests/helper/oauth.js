@@ -367,8 +367,9 @@ export async function createPictureServer(t, answer) {
   return { url, requests };
 }
 
-function toStartUrl(fastify, mock, { redirect, link }) {
-  const query = new URLSearchParams();
+// "startQuery" names more parameters of the start, such as those of a native app.
+function toStartUrl(fastify, mock, { redirect, link, startQuery }) {
+  const query = new URLSearchParams(startQuery);
 
   if (redirect !== undefined) {
     query.set('redirect', redirect);
@@ -427,12 +428,13 @@ export async function signInThroughProvider(fastify, mock, {
   link = false,
   cookies = {},
   callbackCookies = cookies,
+  startQuery = {},
   callbackQuery = {},
   headers = {},
 } = {}) {
   const start = await fastify.inject({
     method: HTTP_METHOD.GET,
-    url: toStartUrl(fastify, mock, { redirect, link }),
+    url: toStartUrl(fastify, mock, { redirect, link, startQuery }),
     headers,
     cookies: toCookieList(cookies),
   });

@@ -4,4 +4,5 @@ export const AUTH_ROUTE = Object.freeze({
   REFRESH: 'refresh',
   LOGOUT: 'logout',
   LOGIN_DEV: 'login-dev',
+  TOKEN: 'token',
 });

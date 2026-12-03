@@ -19,9 +19,11 @@ const ROW_CLEANUPS = Object.freeze([
   JOB.TASK_CLEANUP,
   JOB.JOB_RUN_CLEANUP,
   JOB.VERIFICATION_CODE_CLEANUP,
+  JOB.SIGN_IN_CODE_CLEANUP,
 ]);
 
 const CODES_KEEP_FOR_MESSAGE = 'deleteOldVerificationCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
+const SIGN_IN_CODES_KEEP_FOR_MESSAGE = 'deleteExpiredSignInCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
 
 const CANARY_OFF_REASON = 'no alert channel has its settings (APP_ALERT_*)';
 const SLOT = new Date('2026-11-30T03:10:00.000Z');
@@ -56,6 +58,7 @@ describe('JOB_HANDLERS', () => {
       [JOB.STORAGE_CLEANUP]: FILE_CLEANUP_SETTINGS,
       [JOB.JOB_RUN_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.VERIFICATION_CODE_CLEANUP]: ROW_CLEANUP_SETTINGS,
+      [JOB.SIGN_IN_CODE_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.ALERT_CANARY]: null,
     });
   });
@@ -102,6 +105,17 @@ describe('JOB_HANDLERS', () => {
     await Promise.all(['1 day', '0s', undefined].map((keepFor) => assert.rejects(
       runCleanup(name, { settings: { ...JOBS[name], keepFor }, signal }),
       { name: 'TypeError', message: CODES_KEEP_FOR_MESSAGE },
+      String(keepFor),
+    )));
+  });
+
+  test('deletes the sign-in codes by deleteExpiredSignInCodes() with keepFor of its settings: one it cannot read is refused there, before a statement goes', async () => {
+    const name = JOB.SIGN_IN_CODE_CLEANUP;
+    const { signal } = new AbortController();
+
+    await Promise.all(['1 day', '0s', undefined].map((keepFor) => assert.rejects(
+      runCleanup(name, { settings: { ...JOBS[name], keepFor }, signal }),
+      { name: 'TypeError', message: SIGN_IN_CODES_KEEP_FOR_MESSAGE },
       String(keepFor),
     )));
   });

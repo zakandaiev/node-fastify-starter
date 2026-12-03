@@ -26,6 +26,7 @@ import {
   pickFields,
   text,
   timeZone,
+  token,
   url,
   uuid,
   withDescription,
@@ -38,6 +39,7 @@ import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { UUID_REGEXP, uuidv7 } from '#utils/id.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
+import { randomToken, TOKEN_LENGTH, TOKEN_REGEXP } from '#utils/random.js';
 import { PHONE_E164_MAX_LENGTH, PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import { isArray, isNonEmptyString, isObject } from '#utils/type.js';
 import { EMAIL_MAX_LENGTH, URL_MAX_LENGTH } from '#utils/validate.js';
@@ -307,6 +309,37 @@ describe('uuid', () => {
   test('carries a description only when one is given', () => {
     assert.equal(Object.hasOwn(uuid(), 'description'), false);
     assert.deepEqual(uuid('User id'), { ...uuid(), description: 'User id' });
+  });
+});
+
+describe('token', () => {
+  test('describes a string of exactly TOKEN_LENGTH characters with the pattern of a token', () => {
+    assert.deepEqual(token(), {
+      type: 'string',
+      minLength: TOKEN_LENGTH,
+      maxLength: TOKEN_LENGTH,
+      pattern: TOKEN_REGEXP.source,
+    });
+  });
+
+  test('carries a description only when one is given', () => {
+    assert.equal(Object.hasOwn(token(), 'description'), false);
+    assert.deepEqual(token('Code'), { ...token(), description: 'Code' });
+  });
+
+  test('takes in a request a token as randomToken() writes it, and refuses a longer one by the length alone, a shorter one by the length and the pattern, and one no encoder writes by the pattern', async (t) => {
+    const value = randomToken();
+    const [taken, short, long, odd] = await postFields(t, { code: token() }, [
+      { code: value },
+      { code: value.slice(1) },
+      { code: `${value}A` },
+      { code: `${value.slice(0, -1)}B` },
+    ]);
+
+    assert.deepEqual([taken.statusCode, taken.json()], [200, { code: value }]);
+    assert.deepEqual(readFailures(short).toSorted(), [['code', 'minLength'], ['code', 'pattern']]);
+    assert.deepEqual(readLimits(long), [['code', 'maxLength', TOKEN_LENGTH]]);
+    assert.deepEqual(readFailures(odd), [['code', 'pattern']]);
   });
 });
 

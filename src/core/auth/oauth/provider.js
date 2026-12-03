@@ -16,6 +16,7 @@ import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
+import { unique } from '#utils/array.js';
 import { assertDurations, fromUnixSeconds, isFuture } from '#utils/date.js';
 import { decodeBase64Url, isBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
@@ -36,6 +37,7 @@ import {
 } from '#utils/type.js';
 import {
   isHostname,
+  isNativeRedirectUri,
   isSafeRedirectPath,
   isSecureWebUrl,
   isWebUrl,
@@ -75,6 +77,8 @@ const SIZE_PLACEHOLDER = '{size}';
 const DURATION_KEYS = Object.freeze(['stateTtl', 'timeout', 'pictureTimeout']);
 const MINI_APP_DURATION_KEYS = Object.freeze(['maxAge', 'clockSkew']);
 const MINI_APP_KEYS = Object.freeze(['providerId', ...MINI_APP_DURATION_KEYS]);
+const NATIVE_DURATION_KEYS = Object.freeze(['codeTtl']);
+const NATIVE_KEYS = Object.freeze(['redirectUris', ...NATIVE_DURATION_KEYS]);
 const EMAIL_CLAIMS = Object.freeze(['email', 'isEmailVerified']);
 const PATH_KEYS = Object.freeze(['successPath', 'failurePath', 'signInSection']);
 
@@ -83,6 +87,11 @@ const CHALLENGE_METHOD = 'S256';
 const CHALLENGE_ENCODING = 'base64url';
 const GRANT_TYPE = 'authorization_code';
 const INVALID_GRANT = 'invalid_grant';
+
+// RFC 7636 §4.1: what the verifier of a client is made of, and how long it is.
+export const CODE_VERIFIER_MIN_LENGTH = 43;
+export const CODE_VERIFIER_MAX_LENGTH = 128;
+export const CODE_VERIFIER_REGEXP = new RegExp(`^[A-Za-z0-9._~-]{${CODE_VERIFIER_MIN_LENGTH},${CODE_VERIFIER_MAX_LENGTH}}$`);
 
 const SERVICE_PREFIX = 'oauth-';
 const UTF8 = 'utf8';
@@ -328,6 +337,26 @@ function assertMiniApp(oauthConfig) {
   return true;
 }
 
+// A deep link is compared as it is written: one the app spells otherwise is not the one it registered.
+function assertNative({ native }) {
+  if (!isObject(native) || findUnknownKey(native, NATIVE_KEYS) !== undefined) {
+    throw new TypeError(`config.oauth requires native to be { ${NATIVE_KEYS.join(', ')} }`);
+  }
+
+  const { redirectUris } = native;
+  const isList = isArray(redirectUris)
+    && redirectUris.every((uri) => isNativeRedirectUri(uri))
+    && unique(redirectUris).length === redirectUris.length;
+
+  if (!isList) {
+    throw new TypeError('config.oauth.native requires redirectUris to be a list of distinct deep links that isNativeRedirectUri() takes');
+  }
+
+  assertDurations(native, NATIVE_DURATION_KEYS, 'config.oauth.native');
+
+  return true;
+}
+
 // At the start of the auth routes: a provider set up wrong would show itself only to the first user it fails.
 export function assertOauthConfig(oauthConfig) {
   if (!isObject(oauthConfig) || !isArray(oauthConfig.providers)) {
@@ -339,6 +368,7 @@ export function assertOauthConfig(oauthConfig) {
   oauthConfig.providers.forEach((provider, index) => assertProvider(provider, describeProvider(provider, index)));
   assertUniqueIds(oauthConfig.providers);
   assertMiniApp(oauthConfig);
+  assertNative(oauthConfig);
 
   return true;
 }
@@ -367,6 +397,14 @@ function assertEnabledProvider(provider, signature) {
   return true;
 }
 
+export function toCodeChallenge(verifier) {
+  if (!isString(verifier) || !CODE_VERIFIER_REGEXP.test(verifier)) {
+    throw new TypeError(`toCodeChallenge(verifier) requires a verifier of RFC 7636: ${CODE_VERIFIER_MIN_LENGTH} to ${CODE_VERIFIER_MAX_LENGTH} characters of A-Z, a-z, 0-9, ".", "_", "~" and "-"`);
+  }
+
+  return sha256(verifier, CHALLENGE_ENCODING);
+}
+
 // The parameters of the flow go last and replace any of the same name: RFC 7636 S256, a verifier of 43 characters.
 export function createAuthorization(provider, { redirectUri } = {}) {
   assertEnabledProvider(provider, AUTHORIZATION_SIGNATURE);
@@ -385,7 +423,7 @@ export function createAuthorization(provider, { redirectUri } = {}) {
     redirect_uri: redirectUri,
     scope: provider.scope,
     state,
-    code_challenge: sha256(verifier, CHALLENGE_ENCODING),
+    code_challenge: toCodeChallenge(verifier),
     code_challenge_method: CHALLENGE_METHOD,
   };
 

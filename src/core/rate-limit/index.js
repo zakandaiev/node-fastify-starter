@@ -1,3 +1,4 @@
+import { findKnownApiKeyId } from '#core/auth/api-key.js';
 import {
   readAccessToken,
   readRefreshToken,
@@ -17,6 +18,7 @@ import { toIpAddress } from '#utils/validate.js';
 import { normalizeIP } from '@fastify/rate-limit';
 
 const USER_PREFIX = 'user:';
+const API_KEY_PREFIX = 'api-key:';
 const ADDRESS_PREFIX = 'ip:';
 const KEY_SEPARATOR = ':';
 
@@ -56,8 +58,15 @@ export function readAddressKey(request) {
 
 // A checked token, never a decoded one, which would let anyone fill the bucket of another user or take a new one on each
 // request; accessJwtVerify() reads no cookie, no previous secret and no claim. Read as the guard reads it, cookie and
-// Bearer give one user one key.
+// Bearer give one user one key. An API key counts by its id once this process has checked it, and by the address before:
+// the database is never read ahead of the limiter.
 export function readLimitKey(request) {
+  const keyId = findKnownApiKeyId(request);
+
+  if (keyId !== null) {
+    return `${API_KEY_PREFIX}${keyId}`;
+  }
+
   const claims = verifyAccessToken(readAccessToken(request));
 
   return claims === null
@@ -78,17 +87,28 @@ export function readPersonLimitKey(request, person) {
     : `${person}${KEY_SEPARATOR}${readAddress(request)}`;
 }
 
-// For the refresh route alone, where the access token has mostly run out.
-export function readRefreshLimitKey(request) {
-  const claims = verifyRefreshToken(readRefreshToken(request));
+// For the refresh routes alone, where the access token has mostly run out.
+function readRefreshPersonKey(request, token) {
+  const claims = verifyRefreshToken(token);
 
   return readPersonLimitKey(request, claims === null
     ? null
     : `${USER_PREFIX}${claims.userId}`);
 }
 
+export function readRefreshLimitKey(request) {
+  return readRefreshPersonKey(request, readRefreshToken(request));
+}
+
+// The body is parsed by then and not yet validated: a refreshToken of any type, or a body that is no object, gives the
+// address key.
+export function readBodyRefreshLimitKey(request) {
+  return readRefreshPersonKey(request, request.body?.refreshToken);
+}
+
+// An API key counts in the tier of a user: it acts for one.
 export function readLimitTier(rateLimitConfig, key) {
-  return key.startsWith(USER_PREFIX)
+  return key.startsWith(USER_PREFIX) || key.startsWith(API_KEY_PREFIX)
     ? rateLimitConfig.tiers.user
     : rateLimitConfig.tiers.guest;
 }

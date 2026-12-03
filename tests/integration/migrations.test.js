@@ -22,6 +22,7 @@ import {
 } from '#root/tests/helper/migration.js';
 import { mapSeries } from '#utils/async.js';
 import { parseStrictUtc } from '#utils/date.js';
+import { sha256 } from '#utils/hash.js';
 import { uuidv7, uuidVersion } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import { PHONE_E164_MAX_LENGTH } from '#utils/string.js';
@@ -78,6 +79,11 @@ const TEXT_COLLATIONS = Object.freeze({
   'verification_codes.contact_type': MACHINE,
   'verification_codes.address_hash': MACHINE,
   'verification_codes.code_hash': MACHINE,
+  'sign_in_codes.code_hash': MACHINE,
+  'sign_in_codes.code_challenge': MACHINE,
+  'api_keys.name': HUMAN,
+  'api_keys.key_hash': MACHINE,
+  'api_key_scopes.scope': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -136,11 +142,39 @@ const PHONE_MIGRATION = Object.freeze({ id: '0017_users_phone', name: 'users_pho
 const DELIVERY_MIGRATION = Object.freeze({ id: '0018_notifications_delivery', name: 'notifications_delivery' });
 const TELEGRAM_MIGRATION = Object.freeze({ id: '0019_users_telegram', name: 'users_telegram' });
 const MUTED_MIGRATION = Object.freeze({ id: '0020_users_notification_settings', name: 'users_notification_settings' });
+const SIGN_IN_CODES_MIGRATION = Object.freeze({ id: '0021_sign_in_codes', name: 'sign_in_codes' });
 
 const INSERT_CODE_SQL = `
   INSERT INTO verification_codes (id, user_id, contact_type, address_hash, code_hash, expires_at)
   VALUES (:id, :userId, :contactType, SHA2(:id, 256), SHA2(:userId, 256), :expiresAt)
 `;
+
+const INSERT_SIGN_IN_CODE_SQL = `
+  INSERT INTO sign_in_codes (user_id, code_hash, code_challenge, expires_at)
+  VALUES (:userId, SHA2(:code, 256), :codeChallenge, :expiresAt)
+`;
+
+// The challenge of RFC 7636, Appendix B: 43 characters of base64url, the whole column.
+const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const UNIQUE_CODE_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_sign_in_codes_code_hash' });
+
+const API_KEYS_MIGRATION = Object.freeze({ id: '0022_api_keys', name: 'api_keys' });
+const API_KEY_SCOPES_MIGRATION = Object.freeze({ id: '0023_api_key_scopes', name: 'api_key_scopes' });
+const AUDIT_API_KEY_MIGRATION = Object.freeze({ id: '0024_audit_logs_api_key', name: 'audit_logs_api_key' });
+
+const INSERT_API_KEY_SQL = 'INSERT INTO api_keys (id, user_id, name, key_hash) VALUES (:id, :userId, :name, SHA2(:key, 256))';
+const INSERT_API_KEY_SCOPE_SQL = 'INSERT INTO api_key_scopes (api_key_id, scope) VALUES (:apiKeyId, :scope)';
+const UNIQUE_KEY_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_api_keys_key_hash' });
+const DUPLICATE_ROW = Object.freeze({ name: 'DbError', code: 'ER_DUP_ENTRY' });
+const API_KEY_NAME = 'Nightly import';
+
+// audit_logs.api_key_id: the key a record was written by, kept as actor_id is once the key is deleted.
+const AUDIT_API_KEY_COLUMN = Object.freeze({
+  type: 'uuid',
+  nullable: 'YES',
+  default: 'NULL',
+  comment: 'The API key the actor acted by, kept once the key is deleted; NULL for a session and for the system',
+});
 
 // users.email_undeliverable_at: the confirmed email the mail server has refused for good, and none until it does.
 const UNDELIVERABLE_COLUMN = Object.freeze({
@@ -326,6 +360,36 @@ async function createCode(userId) {
   });
 
   return id;
+}
+
+// A code is a text of the test: the row keeps its hash, as the exchange finds it.
+async function createSignInCode(userId, code = uuidv7()) {
+  await testDb.readRows(INSERT_SIGN_IN_CODE_SQL, {
+    userId,
+    code,
+    codeChallenge: CODE_CHALLENGE,
+    expiresAt: FAR_AWAY,
+  });
+
+  return code;
+}
+
+// A key is a text of the test: the row keeps its hash, as the check of a request finds it.
+async function createApiKey(userId, key = uuidv7()) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_API_KEY_SQL, {
+    id,
+    userId,
+    name: API_KEY_NAME,
+    key,
+  });
+
+  return { id, key };
+}
+
+function addApiKeyScope(apiKeyId, scope) {
+  return testDb.readRows(INSERT_API_KEY_SCOPE_SQL, { apiKeyId, scope });
 }
 
 async function createRun({ job = JOB.SESSION_CLEANUP, slot = SLOT, status = JOB_RUN_STATUS.RUNNING } = {}) {
@@ -1039,6 +1103,164 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       differences: [],
       notes: [`not applied, and so not compared: ${CODES_MIGRATION.id}`],
     });
+  });
+
+  test('keep in 0021 a sign-in code by the hash of its code, unique, and the whole challenge of the app, with a UUIDv7 and the moment of its writing; delete the codes of a user with the user and no code of another, and take none for a user who is not there', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+    const code = await createSignInCode(deleted);
+
+    await createSignInCode(other);
+
+    const [row] = await testDb.readRows('SELECT id, code_hash, code_challenge, created_at FROM sign_in_codes WHERE user_id = :userId', { userId: deleted });
+
+    assert.equal(uuidVersion(row.id), 7);
+    assert.ok(row.created_at instanceof Date);
+    assert.deepEqual(pick(row, ['code_hash', 'code_challenge']), { code_hash: sha256(code), code_challenge: CODE_CHALLENGE });
+    await assert.rejects(createSignInCode(other, code), UNIQUE_CODE_HASH);
+
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM sign_in_codes'), [{ user_id: other }]);
+    await assert.rejects(createSignInCode(deleted), UNKNOWN_PARENT);
+    await assert.rejects(createSignInCode(null), NULL_REFUSED);
+  });
+
+  test('index a sign-in code by its hash, unique, by its user for the foreign key, and by its end for the cleanup; the rollback of 0021 drops the table, and nothing else', async () => {
+    const { sign_in_codes: codes } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(codes), [
+      ['PRIMARY', 'id'],
+      ['idx_sign_in_codes_expires', 'expires_at'],
+      ['idx_sign_in_codes_user', 'user_id'],
+      ['uq_sign_in_codes_code_hash', 'code_hash'],
+    ]);
+    assert.deepEqual({ ...codes.foreignKeys }, {
+      fk_sign_in_codes_user: {
+        columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+    });
+    assert.deepEqual(await down({ names: [SIGN_IN_CODES_MIGRATION.name] }), { files: [`${SIGN_IN_CODES_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.SIGN_IN_CODES)].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 1,
+      differences: [],
+      notes: [`not applied, and so not compared: ${SIGN_IN_CODES_MIGRATION.id}`],
+    });
+  });
+
+  test('keep in 0022 an API key by the hash of its key, unique, with its name, a UUIDv7, the moment of its writing and no use yet; delete the keys of a user with the user and no key of another, and take none for a user who is not there', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+    const { id, key } = await createApiKey(deleted);
+
+    await createApiKey(other);
+
+    const [row] = await testDb.readRows('SELECT id, name, key_hash, last_used_at, created_at FROM api_keys WHERE user_id = :userId', { userId: deleted });
+
+    assert.equal(uuidVersion(row.id), 7);
+    assert.ok(row.created_at instanceof Date);
+    assert.deepEqual(pick(row, ['id', 'name', 'key_hash', 'last_used_at']), {
+      id, name: API_KEY_NAME, key_hash: sha256(key), last_used_at: null,
+    });
+    await assert.rejects(createApiKey(other, key), UNIQUE_KEY_HASH);
+
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT user_id FROM api_keys'), [{ user_id: other }]);
+    await assert.rejects(createApiKey(deleted), UNKNOWN_PARENT);
+    await assert.rejects(createApiKey(null), NULL_REFUSED);
+  });
+
+  test('index an API key by its hash, unique, and by its user with the moment of its making for the list, the cap and the foreign key, and by nothing a touch writes; the rollback of 0022 with 0023, which refers to it, drops both tables, and nothing else', async () => {
+    const { api_keys: keys } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(keys), [
+      ['PRIMARY', 'id'],
+      ['idx_api_keys_user', 'user_id, created_at'],
+      ['uq_api_keys_key_hash', 'key_hash'],
+    ]);
+    assert.deepEqual({ ...keys.foreignKeys }, {
+      fk_api_keys_user: {
+        columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+    });
+    assert.deepEqual(await down({ names: [API_KEY_SCOPES_MIGRATION.name, API_KEYS_MIGRATION.name] }), {
+      files: [`${API_KEY_SCOPES_MIGRATION.id}.down.sql`, `${API_KEYS_MIGRATION.id}.down.sql`],
+      isDryRun: false,
+    });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => ![TABLE.API_KEYS, TABLE.API_KEY_SCOPES].includes(table))].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 2,
+      differences: [],
+      notes: [`not applied, and so not compared: ${API_KEYS_MIGRATION.id}, ${API_KEY_SCOPES_MIGRATION.id}`],
+    });
+  });
+
+  test('keep in 0023 each scope of an API key once, and delete them with the key, also with a key that goes with its user; its rollback drops the table, and nothing else', async () => {
+    const userId = await createUser();
+    const [first, second] = await mapSeries([1, 2], () => createApiKey(userId));
+
+    await addApiKeyScope(first.id, 'users:read');
+    await addApiKeyScope(first.id, 'groups:read');
+    await addApiKeyScope(second.id, 'users:read');
+
+    await assert.rejects(addApiKeyScope(first.id, 'users:read'), DUPLICATE_ROW);
+    await assert.rejects(addApiKeyScope(uuidv7(), 'users:read'), UNKNOWN_PARENT);
+
+    await testDb.readRows('DELETE FROM api_keys WHERE id = :id', { id: first.id });
+
+    assert.deepEqual(await testDb.readRows('SELECT api_key_id, scope FROM api_key_scopes'), [{ api_key_id: second.id, scope: 'users:read' }]);
+
+    await deleteUser(userId);
+
+    assert.deepEqual(await testDb.readRows('SELECT COUNT(*) AS total FROM api_key_scopes'), [{ total: 0 }]);
+
+    const { api_key_scopes: scopes } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(scopes), [['PRIMARY', 'api_key_id, scope']]);
+    assert.deepEqual({ ...scopes.foreignKeys }, {
+      fk_api_key_scopes_api_key: {
+        columns: 'api_key_id', references: 'api_keys.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+    });
+    assert.deepEqual(await down({ names: [API_KEY_SCOPES_MIGRATION.name] }), { files: [`${API_KEY_SCOPES_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.API_KEY_SCOPES)].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 1,
+      differences: [],
+      notes: [`not applied, and so not compared: ${API_KEY_SCOPES_MIGRATION.id}`],
+    });
+  });
+
+  test('keep in 0024 the API key a record was written by, right after its actor and none for a record without one, kept once the key is deleted; no index and no foreign key take it; its rollback takes the column off, and nothing else of the table', async () => {
+    const userId = await createUser();
+    const { id } = await createApiKey(userId);
+    const { audit_logs: audits } = (await readOwnStructure()).tables;
+
+    await testDb.readRows("INSERT INTO audit_logs (actor_id, api_key_id, action, entity_type, entity_id) VALUES (:userId, :id, 'user.block', 'users', :userId)", { userId, id });
+    await recordOwnAction(userId);
+    await testDb.readRows('DELETE FROM api_keys WHERE id = :id', { id });
+
+    assert.deepEqual(readCells(audits.columns, { api_key_id: AUDIT_API_KEY_COLUMN }), { api_key_id: AUDIT_API_KEY_COLUMN });
+    assert.deepEqual(readColumnsAfter(audits.columnOrder, 'actor_id', 1), ['api_key_id']);
+    assert.deepEqual(readIndexes(audits), KEPT_ACTOR.indexes);
+    assert.deepEqual({ ...audits.foreignKeys }, {});
+    assert.deepEqual(await testDb.readRows('SELECT action, api_key_id FROM audit_logs ORDER BY id'), [
+      { action: 'user.block', api_key_id: id },
+      { action: 'user.update', api_key_id: null },
+    ]);
+    assert.deepEqual(await down({ names: [AUDIT_API_KEY_MIGRATION.name] }), { files: [`${AUDIT_API_KEY_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.audit_logs;
+
+    assert.deepEqual(rolledBack.columnOrder, audits.columnOrder.filter((column) => column !== 'api_key_id'));
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(audits));
+    assert.deepEqual(await testDb.readRows('SELECT action, actor_id FROM audit_logs ORDER BY id'), [
+      { action: 'user.block', actor_id: userId },
+      { action: 'user.update', actor_id: userId },
+    ]);
   });
 
   test('give a row written without an id a UUIDv7 and the moment of its writing, and move updated_at when the row changes', async () => {

@@ -8,6 +8,7 @@ import { GROUP_SLUG } from '#enums/group.js';
 import { IDENTITY_LINK_REASON } from '#enums/identity-link-reason.js';
 import {
   SCOPE,
+  SCOPE_ACTION_CODES,
   SCOPE_ALL,
   SCOPE_CATALOG,
   SCOPE_CODES,
@@ -73,6 +74,8 @@ describe('AUDIT_ACTION', () => {
       USER_IDENTITY_LINK: 'user.identity_link',
       USER_CONTACT_CONFIRM: 'user.contact_confirm',
       USER_CONTACT_REMOVE: 'user.contact_remove',
+      API_KEY_CREATE: 'api_key.create',
+      API_KEY_REVOKE: 'api_key.revoke',
     });
     assert.ok(Object.isFrozen(AUDIT_ACTION));
     Object.entries(AUDIT_ACTION).forEach(([name, action]) => assert.equal(name, action.replaceAll('.', '_').toUpperCase()));
@@ -174,6 +177,14 @@ describe('SCOPE_CODES', () => {
   });
 });
 
+describe('SCOPE_ACTION_CODES', () => {
+  test('is frozen and lists the actions of the catalog in its order, no wildcard of a resource and not "*": what a route requires and an API key holds', () => {
+    assert.ok(Object.isFrozen(SCOPE_ACTION_CODES));
+    assert.deepEqual(SCOPE_ACTION_CODES, [SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ, SCOPE.USERS_MANAGE]);
+    assert.deepEqual(SCOPE_ACTION_CODES, CATALOG_CODES.filter((code) => !code.endsWith(SCOPE_WILDCARD)));
+  });
+});
+
 describe('GROUP_SLUG', () => {
   test('names the group the seed creates and the code grants by its slug: the one of the administrators', () => {
     assert.deepEqual(GROUP_SLUG, { ADMIN: 'admin' });
@@ -189,6 +200,7 @@ describe('AUTH_ROUTE', () => {
       REFRESH: 'refresh',
       LOGOUT: 'logout',
       LOGIN_DEV: 'login-dev',
+      TOKEN: 'token',
     });
     assert.ok(Object.isFrozen(AUTH_ROUTE));
     Object.entries(AUTH_ROUTE).forEach(([name, segment]) => assert.equal(name, segment.replaceAll('-', '_').toUpperCase()));

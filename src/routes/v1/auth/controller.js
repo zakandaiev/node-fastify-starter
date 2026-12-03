@@ -1,12 +1,21 @@
 import { SCHEMA_LIMITS } from '#config/schema.js';
-import { linkProvider, signInWithProvider } from '#core/auth/account.js';
+import { linkProvider, signInForNativeApp, signInWithProvider } from '#core/auth/account.js';
 import { authenticateRequest } from '#core/auth/authenticate.js';
 import { isLoopbackOnlyRequest, readClient } from '#core/auth/client.js';
 import { clearAuthCookies, endAuthCookies, setAuthCookies } from '#core/auth/cookie.js';
 import { signInForDev } from '#core/auth/dev-login.js';
 import { readMiniAppProfile, readMiniAppSettings } from '#core/auth/mini-app.js';
-import { setFlowCookies, takeFlowCookies, toSuccessLocation } from '#core/auth/oauth/flow.js';
 import {
+  isNativeTarget,
+  setFlowCookies,
+  takeFlowCookies,
+  toNativeLocation,
+  toSuccessLocation,
+} from '#core/auth/oauth/flow.js';
+import {
+  CODE_VERIFIER_MAX_LENGTH,
+  CODE_VERIFIER_MIN_LENGTH,
+  CODE_VERIFIER_REGEXP,
   createAuthorization,
   exchangeCode,
   findEnabledProvider,
@@ -15,6 +24,7 @@ import {
 } from '#core/auth/oauth/provider.js';
 import { refreshSession } from '#core/auth/refresh.js';
 import { revokeSession } from '#core/auth/session.js';
+import { exchangeSignInCode } from '#core/auth/sign-in-code.js';
 import { readRefreshToken } from '#core/auth/token.js';
 import { AppError } from '#core/error/index.js';
 import { createSchema } from '#core/schema/create-schema.js';
@@ -23,10 +33,15 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { SCOPE } from '#enums/scope.js';
-import { email, text, uuid } from '#schemas/common/field.js';
+import {
+  email,
+  text,
+  token,
+  uuid,
+} from '#schemas/common/field.js';
 import { timingSafeEqual } from '#utils/hash.js';
 import { freezeDeep, pick } from '#utils/object.js';
-import { REDIRECT_PATH_MAX_LENGTH } from '#utils/validate.js';
+import { REDIRECT_PATH_MAX_LENGTH, URL_MAX_LENGTH } from '#utils/validate.js';
 
 // The callback of a provider is the path of its start and this: index.js declares it, the start sends the flow cookies
 // and the provider there.
@@ -37,6 +52,17 @@ export const MINI_APP_PATH = '/mini-app';
 
 const STATE_KEYS = Object.freeze(['id', 'scopes']);
 const DEV_SIGN_IN_KEYS = Object.freeze([...STATE_KEYS, 'accessToken']);
+
+const REDIRECT_URI_FIELD = 'redirectUri';
+const NATIVE_FIELDS = Object.freeze(['codeChallenge', REDIRECT_URI_FIELD]);
+const LINK_FIELD = 'link';
+const REDIRECT_FIELD = 'redirect';
+
+// What a refused native start names, as a schema would: a field its pair needs, a field of the browser that comes with
+// them, a deep link the config does not list.
+const REQUIRED_OPERATOR = 'required';
+const EXCLUDED_OPERATOR = 'not';
+const LISTED_OPERATOR = 'enum';
 
 const authState = freezeDeep({
   properties: {
@@ -49,10 +75,28 @@ const authState = freezeDeep({
   },
 });
 
+// The tokens a client without cookies holds, and the whole seconds each lives: a native app has the pair, the dev sign-in
+// hands out the access token beside its cookies.
+const tokenFields = freezeDeep({
+  properties: {
+    accessToken: { type: 'string', description: 'The access token, for the header Authorization: Bearer' },
+    refreshToken: text('The refresh token, for POST /auth/token/refresh, which replaces it with the next pair', {
+      maxLength: SCHEMA_LIMITS.refreshTokenMaxLength,
+    }),
+    accessExpiresIn: { type: 'integer', description: 'Seconds the access token lives' },
+    refreshExpiresIn: { type: 'integer', description: 'Seconds the refresh token lives: the session ends unless it is refreshed by then' },
+  },
+  example: {
+    accessExpiresIn: 600,
+    refreshExpiresIn: 2592000,
+  },
+});
+
+const TOKEN_KEYS = Object.freeze([...STATE_KEYS, ...Object.keys(tokenFields.properties)]);
+
 const devSignIn = freezeDeep({
   properties: {
     email: email('Email of the user to sign in as; a user is made for one nobody holds, with the email verified'),
-    accessToken: { type: 'string', description: 'The access token of the cookie, for the header Authorization: Bearer' },
   },
   example: {
     email: 'anna@example.com',
@@ -67,6 +111,23 @@ const miniAppSignIn = freezeDeep({
   },
   example: {
     initData: 'user=%7B%22id%22%3A777000%2C%22first_name%22%3A%22Anna%22%7D&auth_date=1767225600&hash=5f2b9c4e0d7a1b3c6e8f0a2d4b6c8e0f1a3b5d7f9e1c3a5b7d9f1e3c5a7b9d1f',
+  },
+});
+
+const codeExchange = freezeDeep({
+  properties: {
+    code: token('The code of the deep link the sign-in ended on'),
+    codeVerifier: {
+      ...text('The PKCE verifier of the app, whose SHA-256 in base64url was the codeChallenge of the start', {
+        minLength: CODE_VERIFIER_MIN_LENGTH,
+        maxLength: CODE_VERIFIER_MAX_LENGTH,
+      }),
+      pattern: CODE_VERIFIER_REGEXP.source,
+    },
+  },
+  example: {
+    code: 'QlbZmhZYjDPBaZt794uhv3qrbfYX6j0Gb-ROUcepfMo',
+    codeVerifier: 'Oq1mjqPtrOXtgFpxej5JIlJ325Sny3z37ttNiJ6AWZM',
   },
 });
 
@@ -89,6 +150,10 @@ const signInFields = freezeDeep({
       maxLength: REDIRECT_PATH_MAX_LENGTH,
     }),
     link: { type: 'boolean', description: 'Link the account at the provider to the user who is signed in, instead of signing in' },
+    codeChallenge: token('The PKCE challenge of a native app: the SHA-256 of its verifier in base64url'),
+    redirectUri: text('The deep link of a native app the sign-in ends on, as config.oauth.native.redirectUris writes it', {
+      maxLength: URL_MAX_LENGTH,
+    }),
     code: text('Code the provider has issued', { maxLength: SCHEMA_LIMITS.authorizationCodeMaxLength }),
     state: text('State of the flow, as the provider sends it back'),
     error: text('Error the provider sends back in place of a code, such as access_denied'),
@@ -125,7 +190,7 @@ export const getProvidersSchema = createSchema(providerFields)
   .defaultResponses()
   .build();
 
-// A redirect of a sign-in carries its cookies: a cache that kept it would hand them to another browser.
+// A redirect of a sign-in carries its cookies, or the code of a native one: a cache that kept it would hand them on.
 function redirectUnstored(reply, location) {
   return reply
     .header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE)
@@ -138,6 +203,60 @@ function readProvider(request) {
 
 function toRedirectUri(config, callbackPath) {
   return `${config.app.url}${callbackPath}`;
+}
+
+// A native start names both of its fields and neither of the browser: an app has no session in the system browser to
+// link to, and its sign-in ends at its deep link alone.
+function findNativeRefusal(query, config) {
+  const missing = NATIVE_FIELDS.find((field) => query[field] === undefined);
+
+  if (missing !== undefined) {
+    return {
+      column: missing,
+      columnValue: null,
+      operator: REQUIRED_OPERATOR,
+      operatorValue: null,
+    };
+  }
+
+  if (query.link === true || query.redirect !== undefined) {
+    const column = query.link === true
+      ? LINK_FIELD
+      : REDIRECT_FIELD;
+
+    return {
+      column,
+      columnValue: query[column],
+      operator: EXCLUDED_OPERATOR,
+      operatorValue: NATIVE_FIELDS,
+    };
+  }
+
+  return isNativeTarget(query.redirectUri, config)
+    ? null
+    : {
+      column: REDIRECT_URI_FIELD,
+      columnValue: query.redirectUri,
+      operator: LISTED_OPERATOR,
+      operatorValue: null,
+    };
+}
+
+// Before readLinkSession(), which authenticates: a native start is refused for its query alone.
+function readNativeStart(request) {
+  const { query } = request;
+
+  if (NATIVE_FIELDS.every((field) => query[field] === undefined)) {
+    return null;
+  }
+
+  const refusal = findNativeRefusal(query, request.server.config);
+
+  if (refusal !== null) {
+    throw new AppError(ERROR_CODE.VALIDATION_ERROR, { validation: [refusal] });
+  }
+
+  return { codeChallenge: query.codeChallenge, target: query.redirectUri };
 }
 
 // A link is asked for by a user who is signed in: its flow carries the session it starts under.
@@ -154,15 +273,17 @@ async function readLinkSession(request) {
 export async function getSignIn(request, reply) {
   const { config } = request.server;
   const callbackPath = `${request.routeOptions.url}${CALLBACK_PATH}`;
+  const native = readNativeStart(request);
   const sid = await readLinkSession(request);
   const { url, state, verifier } = createAuthorization(readProvider(request), { redirectUri: toRedirectUri(config, callbackPath) });
+  const ending = native ?? { codeChallenge: null, target: request.query.redirect ?? null };
 
   setFlowCookies(reply, {
     path: callbackPath,
     state,
     verifier,
     sid,
-    target: request.query.redirect ?? null,
+    ...ending,
   });
 
   return redirectUnstored(reply, url);
@@ -172,10 +293,10 @@ export const getSignInSchema = createSchema(signInFields)
   .meta({
     tags: ['Auth'],
     summary: 'Start a sign-in through the provider',
-    description: 'A navigation of the browser, not a call: it is sent to the provider, with the cookies of the flow on the path of the callback. A failure sends it to the sign-in page with authError=<code>; a failed link sends it to its redirect with authError=<code>',
+    description: 'A navigation of the browser, not a call: it is sent to the provider, with the cookies of the flow on the path of the callback. A failure sends it to the sign-in page with authError=<code>; a failed link sends it to its redirect with authError=<code>. With codeChallenge and redirectUri, the sign-in of a native app in the system browser: it ends at that deep link with code=<code> for POST /auth/token, and fails there with authError=<code>; it takes neither link nor redirect, and a deep link the config does not list fails on the sign-in page',
   })
-  .query(['redirect', 'link'])
-  .response(HTTP_STATUS.FOUND, { description: 'To the provider, or to the page that tells of the failure' })
+  .query(['redirect', 'link', 'codeChallenge', 'redirectUri'])
+  .response(HTTP_STATUS.FOUND, { description: 'To the provider, or to the page or the deep link that tells of the failure' })
   .build();
 
 // The location first: nothing is written for a sign-in whose answer could not be sent.
@@ -218,6 +339,20 @@ async function finishLink(request, reply, flow) {
   return redirectUnstored(reply, location);
 }
 
+// No session and no cookie: the app makes its session by the exchange of the code. The deep link has passed the
+// allow-list with the flow cookies, so the location cannot fail once the code is written.
+async function finishNativeSignIn(request, reply, flow) {
+  const { codeChallenge, target } = flow.started;
+  const { code } = await signInForNativeApp({
+    providerId: flow.record.id,
+    profile: flow.profile,
+    codeChallenge,
+    request,
+  });
+
+  return redirectUnstored(reply, toNativeLocation(request.server.config, { target, code }));
+}
+
 // The state of the query is that of the cookie in the browser that started the flow alone: the callback URL of
 // another flow, sent to a victim, signs nobody in.
 export async function getSignInCallback(request, reply) {
@@ -238,6 +373,10 @@ export async function getSignInCallback(request, reply) {
   const claims = await exchangeCode(record, { code, verifier: started.verifier, redirectUri: toRedirectUri(config, callbackPath) });
   const flow = { record, profile: readProviderProfile(record, claims), started };
 
+  if (started.codeChallenge !== null) {
+    return finishNativeSignIn(request, reply, flow);
+  }
+
   return userId === null
     ? finishSignIn(request, reply, { ...flow, client })
     : finishLink(request, reply, { ...flow, userId });
@@ -247,20 +386,24 @@ export const getSignInCallbackSchema = createSchema(signInFields)
   .meta({
     tags: ['Auth'],
     summary: 'Finish a sign-in through the provider',
-    description: 'Where the provider sends the browser back; it answers with a redirect alone. A sign-in sets the cookies of its session and ends on the redirect of its start, a link adds linked=<id>. A failure ends on the sign-in page with authError=<code>, a failed link on its redirect. The cookies of the flow are cleared once they are read, whatever comes next',
+    description: 'Where the provider sends the browser back; it answers with a redirect alone. A sign-in sets the cookies of its session and ends on the redirect of its start, a link adds linked=<id>, and the sign-in of a native app ends at its deep link with code=<code> and sets no cookie of a session. A failure ends on the sign-in page with authError=<code>, a failed link on its redirect, a failed native sign-in at its deep link. The cookies of the flow are cleared once they are read, whatever comes next',
   })
   .query(['code', 'state', 'error'])
-  .response(HTTP_STATUS.FOUND, { description: 'To the page the sign-in ends on, or to the page that tells of the failure' })
+  .response(HTTP_STATUS.FOUND, { description: 'To the page or the deep link the sign-in ends on, or to the one that tells of the failure' })
   .build();
 
 // reply.raw tells of a client that has gone: request.raw is destroyed after every POST read to its end.
-async function rotate(request, reply) {
+function rotate(request, reply, refreshToken) {
+  return refreshSession({
+    token: refreshToken,
+    request,
+    isAbandoned: () => reply.raw.destroyed,
+  });
+}
+
+async function rotateCookie(request, reply) {
   try {
-    return await refreshSession({
-      token: readRefreshToken(request),
-      request,
-      isAbandoned: () => reply.raw.destroyed,
-    });
+    return await rotate(request, reply, readRefreshToken(request));
   } catch (error) {
     if (error?.code === ERROR_CODE.SESSION_REVOKED) {
       clearAuthCookies(reply);
@@ -271,7 +414,7 @@ async function rotate(request, reply) {
 }
 
 export async function postRefresh(request, reply) {
-  const issued = await rotate(request, reply);
+  const issued = await rotateCookie(request, reply);
 
   setAuthCookies(reply, issued);
 
@@ -301,6 +444,58 @@ export const postLogoutSchema = createSchema(authState)
   .defaultResponses()
   .build();
 
+// The pair goes in the body alone, which nobody may store: the routes of a native app set and clear no cookie.
+function sendTokens(reply, issued) {
+  reply.header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE);
+
+  return reply.ok({
+    id: issued.userId,
+    scopes: issued.scopes,
+    accessToken: issued.accessToken,
+    refreshToken: issued.refreshToken,
+    accessExpiresIn: issued.accessTtl,
+    refreshExpiresIn: issued.refreshTtl,
+  });
+}
+
+export async function postToken(request, reply) {
+  const client = readClient(request);
+  const issued = await exchangeSignInCode({
+    code: request.body.code,
+    verifier: request.body.codeVerifier,
+    client,
+    isAbandoned: () => reply.raw.destroyed,
+  });
+
+  return sendTokens(reply, issued);
+}
+
+export const postTokenSchema = createSchema(authState, tokenFields, codeExchange)
+  .meta({
+    tags: ['Auth'],
+    summary: 'Exchange the code of a native sign-in for a pair of tokens',
+    description: 'There while config.oauth.native lists a deep link. Takes the code the sign-in of a native app ended with at its deep link, and the PKCE verifier of its start, once; makes the session for the client of this request and answers its pair in the body, with no cookie. AUTHENTICATION_ERROR: the code is unknown, has expired or has been spent, or the verifier is not the one of its challenge: sign in again. AUTHORIZATION_ERROR: the user is blocked. 503: nothing was spent, send the same code again',
+  })
+  .body(['code', 'codeVerifier'], { required: ['code', 'codeVerifier'] })
+  .response(HTTP_STATUS.OK, { data: TOKEN_KEYS })
+  .defaultResponses()
+  .build();
+
+export async function postTokenRefresh(request, reply) {
+  return sendTokens(reply, await rotate(request, reply, request.body.refreshToken));
+}
+
+export const postTokenRefreshSchema = createSchema(authState, tokenFields)
+  .meta({
+    tags: ['Auth'],
+    summary: 'Rotate the tokens of a native app',
+    description: 'There while config.oauth.native lists a deep link. Takes the refresh token from the body only, rotates it as POST /auth/refresh does and answers the new pair in the body, with no cookie. SESSION_REVOKED: the session is over, also because the token had been replaced before: sign in again. AUTHENTICATION_ERROR: there is no usable token, or the session has changed since it was read (another request has just rotated the token, or the session has ended). 503: nothing was rotated, try again',
+  })
+  .body(['refreshToken'], { required: ['refreshToken'] })
+  .response(HTTP_STATUS.OK, { data: TOKEN_KEYS })
+  .defaultResponses()
+  .build();
+
 // Before the body is read: a client that is not on this machine meets a route that is not there, whatever it sends.
 export async function hideOffLoopback(request, reply) {
   if (isLoopbackOnlyRequest(request)) {
@@ -322,7 +517,7 @@ export async function postLoginDev(request, reply) {
   return reply.ok({ id: issued.userId, scopes: issued.scopes, accessToken: issued.accessToken });
 }
 
-export const postLoginDevSchema = createSchema(authState, devSignIn)
+export const postLoginDevSchema = createSchema(authState, tokenFields, devSignIn)
   .meta({
     tags: ['Auth'],
     summary: 'Sign in by an email alone, in dev mode',

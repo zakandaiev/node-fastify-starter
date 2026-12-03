@@ -29,12 +29,12 @@ export function createAuthConfig(env) {
     // Under config.app.apiPrefix: the refresh cookie rides to this route only.
     refreshRoute: '/v1/auth/refresh',
 
-    // How long a process takes a session it has found alive for alive without asking again.
+    // How long a process takes a session or an API key it has found alive for alive without asking again.
     registryMemoryTtl: '2s',
     registryMemoryMaxEntries: 10_000,
 
     // Above db.connectTimeout and db.statementTimeout, so that the failure itself comes first: a connection that went
-    // silent must not hold every request that waits for the same row of a session.
+    // silent must not hold every request that waits for the same row of a session or an API key.
     readTimeout: '5s',
 
     // An attempt of the rotation of a refresh token that has not answered by then is cut, its outcome unknown: above

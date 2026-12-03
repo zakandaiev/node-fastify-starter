@@ -4,6 +4,8 @@ import {
   isEveryScopeGranted,
   isGrantableScope,
   isRequirementMet,
+  isScopeList,
+  readGrantedScopes,
   readGroupGrants,
   readScopeTerms,
 } from '#core/authz/match.js';
@@ -268,6 +270,39 @@ describe('isEveryScopeGranted', () => {
       assert.throws(() => isEveryScopeGranted([SCOPE_ALL], scopes), wantedRefusal(EVERY_SIGNATURE), inspect(scopes));
       assert.throws(() => isEveryScopeGranted([], scopes), wantedRefusal(EVERY_SIGNATURE), inspect(scopes));
     });
+  });
+});
+
+describe('readGrantedScopes', () => {
+  const GRANTED_SIGNATURE = 'readGrantedScopes(scopes, wanted)';
+  const KEY_CODES = Object.freeze([SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ]);
+
+  test('gives the codes of a list the held scopes grant, in the order of the list: what a key holds of what its user holds', () => {
+    assert.deepEqual(readGrantedScopes([SCOPE_ALL], KEY_CODES), KEY_CODES);
+    assert.deepEqual(readGrantedScopes([SCOPE.GROUPS_ALL], KEY_CODES), [SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE]);
+    assert.deepEqual(readGrantedScopes([SCOPE.USERS_READ, SCOPE.GROUPS_MANAGE], KEY_CODES), [SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ]);
+    assert.deepEqual(readGrantedScopes([SCOPE.USERS_MANAGE], KEY_CODES), []);
+    assert.deepEqual(readGrantedScopes([], KEY_CODES), []);
+    assert.deepEqual(readGrantedScopes([SCOPE_ALL], []), []);
+  });
+
+  test('never widens a code of the list: a wildcard and "*" in it are granted only by a wildcard and "*"', () => {
+    assert.deepEqual(readGrantedScopes([SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE], [SCOPE.GROUPS_ALL, SCOPE_ALL]), []);
+    assert.deepEqual(readGrantedScopes([SCOPE.GROUPS_ALL], [SCOPE.GROUPS_ALL, SCOPE_ALL]), [SCOPE.GROUPS_ALL]);
+  });
+
+  test('refuses either list when it is not a list of strings, naming its signature', () => {
+    NOT_SCOPE_LISTS.forEach((scopes) => {
+      assert.throws(() => readGrantedScopes(scopes, KEY_CODES), heldRefusal(GRANTED_SIGNATURE), inspect(scopes));
+      assert.throws(() => readGrantedScopes([SCOPE_ALL], scopes), wantedRefusal(GRANTED_SIGNATURE), inspect(scopes));
+    });
+  });
+});
+
+describe('isScopeList', () => {
+  test('says true for a list of strings, an empty and a frozen one too, and false for anything else, a list with a hole among them', () => {
+    [[], [SCOPE_ALL], Object.freeze([SCOPE.GROUPS_READ, 'later:action'])].forEach((scopes) => assert.equal(isScopeList(scopes), true, inspect(scopes)));
+    [...NOT_SCOPE_LISTS, ...listSparseScopes()].forEach((scopes) => assert.equal(isScopeList(scopes), false, inspect(scopes)));
   });
 });
 

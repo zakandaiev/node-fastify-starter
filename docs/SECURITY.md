@@ -9,14 +9,16 @@ Protections hold when:
 - MariaDB and Redis sit on a private network that only the app reaches;
 - `APP_MODE=prod`, the default.
 
-`Authorization: Bearer` also takes the access token (curl, servers); mobile apps need a sign-in of their own.
+`Authorization: Bearer` also takes the access token (curl, servers, [native apps](FRONTEND.md#native-apps)) and, on the
+routes that opt in, an [API key](GUIDE.md#910-api-keys).
 The app trusts its environment, database, Redis and upload folder; nothing is encrypted at rest.
 
 ## What is protected
 
 - **[Tokens](GUIDE.md#91-tokens-and-their-transport):** httpOnly, host-only, `SameSite=Lax` cookies, `Secure` with
   `APP_PROTOCOL=https`: access for 10 minutes on `/api`, refresh for 30 days on its route; HS256; only a hash of the
-  refresh token is stored.
+  refresh token is stored. A [native app](GUIDE.md#99-native-apps) gets the pair in a JSON body, never in a URL: its
+  deep link carries a code of a minute, bound to its PKCE challenge, which only a listed deep link receives.
 - **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH`, `DELETE` or WebSocket upgrade from an
   `Origin` outside the app's and `APP_CORS_ORIGINS` is `403`; CORS serves that list alone: only origins you serve, never
   a dev server in production. Keep every `GET` but a sign-in free of writes; a socket's messages may write, as its
@@ -32,6 +34,10 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   admin list also needs a provider that confirms it. A [Telegram Mini App](GUIDE.md#98-telegram-mini-app) signs in by
   `initData` whose HMAC, keyed through the bot token, is compared in constant time and whose `auth_date` is under an
   hour old; it brings no email, so it merges nothing.
+- **[API keys](GUIDE.md#910-api-keys):** only a SHA-256 is stored, the key is shown once; it works only on routes with
+  `security.apiKey`, never on the account, the sessions or its own routes; it holds the action codes it was made with
+  that its owner still holds, also as the ceiling of a change of users or groups. Deleting it refuses it at once in its
+  process, within 2 s in the others; blocking the owner deletes their keys.
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
   Reads trust the token up to 10 minutes: block a user to cut access at once. A
@@ -39,7 +45,8 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   session, checked at each message and at the beat after a push; its scopes are those of its upgrade.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
   or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10 (the Mini App sign-in by the
-  Telegram user of a checked `initData` and the address, once its body is parsed), `POST /api/v1/log/error` 20, an
+  Telegram user of a checked `initData` and the address, the refresh of a native app by the user of the checked token
+  of its body and the address, once the body is parsed), `POST /api/v1/log/error` 20, an
   open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps
   in the database. A process holds 10 streams and sockets a user and 5,000 in all.
 - **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
@@ -107,6 +114,24 @@ address once read and scrub it in such SDKs; keep `maxAge` short.
 
 A provider that skips the `code_verifier` check lets a stolen code sign another browser in as the victim. **Do:** add
 only providers that check PKCE, or add a nonce in `src/core/auth/oauth/`.
+
+### A page script or a leaked access token can make an API key
+
+A script on a page of the site, or anyone with a live access token, can `POST /api/v1/api-keys` and read the key from
+the answer: up to every action its user holds, with no expiry. Signing out, ending every session and a new JWT secret
+leave it; only deleting it, blocking the user or deleting the user stops it. The owner gets the notice
+`user.api_key_created` on every channel, and the audit names the key of each change it makes. **Do:** keep scripts you
+do not control off the site; answer that notice; add a recent sign-in check before key creation if your users hold
+wide scopes.
+
+### Another app can claim a custom scheme
+
+PKCE keeps the code of a native sign-in from an app that only sees the deep link, not from one that starts a sign-in
+itself. An app that claims your scheme opens the start with its own challenge; the person picks their account at the
+provider, whose page names your site and not the app; the code comes back to that app, which exchanges it for a session
+of up to 90 days (RFC 8252 §8.6). A refresh token taken from an app's storage likewise works until the app's own next
+refresh, which then ends the session as a theft. **Do:** prefer a claimed `https://` link on a host that serves no page
+of the site where the platforms take one; keep tokens in the Keychain or the Keystore, out of backups.
 
 ### Deleting an account or changing its email needs no recent sign-in
 
@@ -235,8 +260,8 @@ The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx ex
   the app's `X-Accel-Buffering: no`; `proxy_read_timeout` 60 s).
 - [ ] **Forward a WebSocket upgrade** with `Upgrade` and `Connection` over HTTP/1.1: the app takes no WebSocket over
   HTTP/2 (RFC 8441).
-- [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` ends the session as a theft (nginx: no
-  `proxy_next_upstream non_idempotent`).
+- [ ] **Never repeat a request:** a second `POST /api/v1/auth/refresh` or `POST /api/v1/auth/token/refresh` ends the
+  session as a theft (nginx: no `proxy_next_upstream non_idempotent`).
 - [ ] **Leave the app's security and CORS headers alone:** a second `Access-Control-Allow-Origin` fails in the browser.
 - [ ] **Keep `/health` inside:** it tells the state of the database, Redis and migrations.
 

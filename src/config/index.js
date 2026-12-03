@@ -1,4 +1,5 @@
 import { createAlertConfig } from '#config/alert.js';
+import { createApiKeyConfig } from '#config/api-key.js';
 import { createAppConfig } from '#config/app.js';
 import { createAuthConfig } from '#config/auth.js';
 import { createCacheConfig } from '#config/cache.js';
@@ -34,6 +35,7 @@ export function createConfig(env) {
     cache: createCacheConfig(),
     auth: createAuthConfig(env),
     oauth: createOauthConfig(env),
+    apiKey: createApiKeyConfig(),
     http: createHttpConfig(),
     upload: createUploadConfig(),
     notification: createNotificationConfig(env),

@@ -214,6 +214,7 @@ describe('swagger plugin', () => {
     assert.deepEqual(spec.json().components.securitySchemes, {
       cookieAuth: { type: 'apiKey', in: 'cookie', name: 'accessToken' },
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+      apiKeyAuth: { type: 'http', scheme: 'bearer' },
     });
     prodResponses.forEach((response) => {
       assert.equal(response.statusCode, 404);
@@ -529,6 +530,28 @@ describe('swagger plugin: security', () => {
     assert.deepEqual(pick(terms.responses, ['401', '403']), pick(responses, ['401', '403']));
   });
 
+  test('documents a route that takes an API key with the key beside both ways the token rides in, for each term of its scopes, and a route that does not without it', async (t) => {
+    const fastify = await buildModeApp(t, MODE.DEV);
+
+    useProbeRoutes(fastify);
+    fastify.post(`${PROBE_URL}/keyed`, { schema: { response: FOUND_RESPONSE }, security: { ...SCOPED, apiKey: true } }, answerNothing);
+    fastify.get(`${PROBE_URL}/keyed`, { schema: { response: FOUND_RESPONSE }, security: { auth: true, scopes: [SCOPE.USERS_READ] } }, answerNothing);
+
+    const { paths } = await readSpec(fastify);
+    const { get: tokenOnly, post: keyed } = paths[`${PROBE_URL}/keyed`];
+
+    assert.deepEqual(keyed.security, [
+      { cookieAuth: [SCOPE.GROUPS_READ, SCOPE.USERS_READ] },
+      { bearerAuth: [SCOPE.GROUPS_READ, SCOPE.USERS_READ] },
+      { apiKeyAuth: [SCOPE.GROUPS_READ, SCOPE.USERS_READ] },
+      { cookieAuth: [SCOPE.GROUPS_MANAGE] },
+      { bearerAuth: [SCOPE.GROUPS_MANAGE] },
+      { apiKeyAuth: [SCOPE.GROUPS_MANAGE] },
+    ]);
+    assert.deepEqual(tokenOnly.security, [{ cookieAuth: [SCOPE.USERS_READ] }, { bearerAuth: [SCOPE.USERS_READ] }]);
+    assert.deepEqual(Object.keys(keyed.responses), ['200', '401', '403']);
+  });
+
   test('documents the 401 and the 403 it adds as addErrorResponses gives them, under the API and outside it, and as a route that declares them itself', async (t) => {
     const fastify = await buildModeApp(t, MODE.DEV);
     const refusals = [HTTP_STATUS.UNAUTHORIZED, HTTP_STATUS.FORBIDDEN];
@@ -657,7 +680,7 @@ describe('swagger plugin: captcha', () => {
     assert.equal(expected['502'].description, 'Bad Gateway: UPSTREAM_ERROR');
     assert.deepEqual(operations.map((operation) => Object.keys(operation.responses)), [['200', '400', '502'], ['200', '400', '401', '502'], ['200', '400', '502']]);
     assert.deepEqual(operations.map((operation) => Object.hasOwn(operation, 'security')), [false, true, false]);
-    assert.deepEqual(Object.keys(components.securitySchemes), ['cookieAuth', 'bearerAuth']);
+    assert.deepEqual(Object.keys(components.securitySchemes), ['cookieAuth', 'bearerAuth', 'apiKeyAuth']);
   });
 
   test('keeps the headers a route declares beside the token header, and leaves a route without a captcha without either', async (t) => {

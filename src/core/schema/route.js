@@ -80,7 +80,7 @@ const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METH
 const SOCKET_REFUSED_PARTS = Object.freeze([BODY_PART, 'response']);
 
 // A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
-const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency']);
+const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency', 'apiKey']);
 
 function isUnderPrefix(url, prefix) {
   return url === prefix || url.startsWith(`${prefix}/`);
@@ -537,6 +537,39 @@ function assertIdempotency(fastify, routeOptions) {
   return true;
 }
 
+// A key acts by its scopes alone and never as the person: a route without scopes would let it do whatever its user does.
+// No browser sends one, so no captcha, and a socket is kept by the session a key has none of.
+function assertApiKey(routeOptions) {
+  const {
+    apiKey,
+    auth,
+    scopes,
+    captcha,
+  } = routeOptions.security;
+
+  if (apiKey === undefined) {
+    return false;
+  }
+
+  if (apiKey !== true) {
+    throw new Error(`${formatRoute(routeOptions)} has security.apiKey other than true, the one form it takes`);
+  }
+
+  if (auth !== true || scopes === undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has security.apiKey without auth: true and scopes: a key acts by its scopes alone`);
+  }
+
+  if (captcha !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has security.apiKey and security.captcha: no page sends a key, and none could solve a captcha for it`);
+  }
+
+  if (routeOptions.websocket === true) {
+    throw new Error(`${formatRoute(routeOptions)} has security.apiKey and websocket: true: the hub keeps a socket by its session, which a key has none of`);
+  }
+
+  return true;
+}
+
 // A guard is put on the routes declared after its plugin, in scopes opened after it: any other would be open to anyone.
 // The form is checked for every route that has security, also outside the prefixes: auth: 'true' would let anyone in.
 function assertGuard(fastify, routeOptions) {
@@ -549,6 +582,7 @@ function assertGuard(fastify, routeOptions) {
     assertBodyKey(fastify, routeOptions);
     assertCaptcha(fastify, routeOptions);
     assertIdempotency(fastify, routeOptions);
+    assertApiKey(routeOptions);
   }
 
   if (routeOptions.security?.auth === true && fastify?.hasRequestDecorator(AUTH_DECORATOR) === false) {

@@ -22,6 +22,7 @@ const HOME_PATH = '/';
 const SESSIONS_PATH = '/settings/sessions';
 const EMAIL_PATH = '/settings/email';
 const TELEGRAM_PATH = '/settings/notifications';
+const API_KEYS_PATH = '/settings/api-keys';
 
 const TYPES = Object.freeze(Object.values(NOTIFICATION_TYPE));
 const CHANNELS = Object.freeze(Object.values(NOTIFICATION_CHANNEL));
@@ -39,6 +40,7 @@ const TYPE_CHANNELS = freezeDeep({
   [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
+  [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
 });
 
 // A message of these is a code: a payload without it, such as that of a row past its final status, has nothing to send.
@@ -70,6 +72,8 @@ const MISSHAPEN = freezeDeep({
   changedAt: {},
   ttlMinutes: 'ten',
   secret: { code: 48213 },
+  name: 42,
+  scopes: 'users:read',
 });
 const MISSHAPEN_WITH_CODE = freezeDeep({ ...MISSHAPEN, secret: { code: CODE } });
 
@@ -854,6 +858,73 @@ describe('user.telegram_undeliverable', () => {
   });
 });
 
+describe('user.api_key_created', () => {
+  const TYPE = NOTIFICATION_TYPE.USER_API_KEY_CREATED;
+  const PAYLOAD = freezeDeep({ name: 'Nightly import', scopes: ['groups:read', 'users:read'], createdAt: '2026-12-03T10:15:00.000Z' });
+
+  test('tells the inbox the name of the new key and what to do if it was not the user, and leads to the page of the API keys, in the language of the reader', () => {
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD), {
+      title: 'API key created',
+      body: 'The API key “Nightly import” was created for your account. If it was not you, delete it in the settings of the API keys.',
+      url: API_KEYS_PATH,
+    });
+    assert.deepEqual(renderWeb(TYPE, PAYLOAD, LOCALE.UK), {
+      title: 'Створено API-ключ',
+      body: 'Для облікового запису створено API-ключ «Nightly import». Якщо це не ви, видаліть його в налаштуваннях API-ключів.',
+      url: API_KEYS_PATH,
+    });
+  });
+
+  test('tells the email of the account that a key acts for the user, its name, its scopes and when it was made, that ending the sessions leaves it working, and leads to the page of the API keys', () => {
+    const email = renderEmail(TYPE, PAYLOAD);
+    const [, created, facts, advice, button] = listParagraphs(email.text);
+
+    assert.equal(email.subject, 'New API key on your account');
+    assert.equal(created, `An API key was created for your ${CONFIG.app.nameFormatted} account: whoever holds it acts for you within its scopes.`);
+    assert.match(facts, /^Name: Nightly import\nScopes: groups:read, users:read\nTime: December 3, 2026 at 12:15\sPM GMT\+2$/);
+    assert.equal(advice, 'If it was you, there is nothing to do. If it was not, delete the key in the settings of the API keys right away: ending your sessions leaves a key working.');
+    assert.equal(button, `It was not me: ${SITE_URL}${API_KEYS_PATH}`);
+    assert.equal(email.html.includes(`href="${SITE_URL}${API_KEYS_PATH}"`), true);
+  });
+
+  test('leaves out a name, scopes and a moment it cannot read: blank, of another type, an empty list or one of no texts, a moment without its zone', () => {
+    [{}, { name: '  ', scopes: [], createdAt: '2026-12-03T10:15:00' }, { name: 42, scopes: 'users:read', createdAt: true }, { scopes: [42] }].forEach((payload) => {
+      const email = renderEmail(TYPE, payload);
+
+      assert.equal(['Name:', 'Scopes:', 'Time:'].some((label) => email.text.includes(label)), false, JSON.stringify(payload));
+      assert.equal(renderWeb(TYPE, payload).body, 'An API key was created for your account. If it was not you, delete it in the settings of the API keys.');
+    });
+  });
+
+  test('tells Telegram the name of the key, the app and what to do if it was not the user, under a title that leads to the page of the API keys', () => {
+    assert.deepEqual(renderTelegram(TYPE, PAYLOAD), {
+      text: [
+        `<b><a href="${SITE_URL}${API_KEYS_PATH}">API key created</a></b>`,
+        `The API key “Nightly import” was created for your ${CONFIG.app.nameFormatted} account: whoever holds it acts for you within its scopes.`,
+        'If it was you, there is nothing to do. If it was not, delete the key in the settings of the API keys right away: ending your sessions leaves a key working.',
+      ].join(PARAGRAPH_SEPARATOR),
+    });
+    assert.deepEqual(listParagraphs(renderTelegram(TYPE, {}, LOCALE.UK).text), [
+      `<b><a href="${SITE_URL}${API_KEYS_PATH}">Створено API-ключ</a></b>`,
+      `Для вашого облікового запису ${CONFIG.app.nameFormatted} створено API-ключ: хто його має, діє від вашого імені в межах його дозволів.`,
+      'Якщо це були ви, нічого робити не треба. Якщо ні, одразу видаліть ключ у налаштуваннях API-ключів: завершення сесій ключ не зупиняє.',
+    ]);
+  });
+
+  test('escapes the name in the HTML of the email and of Telegram, and keeps it as it is in the plain text and on the web', () => {
+    const payload = { ...PAYLOAD, name: UNSAFE_PROVIDER };
+    const email = renderEmail(TYPE, payload);
+    const telegram = renderTelegram(TYPE, payload);
+
+    assert.equal(email.html.includes(ESCAPED_PROVIDER), true);
+    assert.equal(email.html.includes(UNSAFE_PROVIDER), false);
+    assert.equal(email.text.includes(`Name: ${UNSAFE_PROVIDER}`), true);
+    assert.equal(renderWeb(TYPE, payload).body.includes(UNSAFE_PROVIDER), true);
+    assert.equal(telegram.text.includes(`“${ESCAPED_PROVIDER}”`), true);
+    assert.equal(telegram.text.includes(UNSAFE_PROVIDER), false);
+  });
+});
+
 describe('renderNotification(): every Telegram message', () => {
   const TELEGRAM_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.TELEGRAM));
 
@@ -864,6 +935,7 @@ describe('renderNotification(): every Telegram message', () => {
     [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: SESSIONS_PATH,
     [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: TELEGRAM_PATH,
     [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: SESSIONS_PATH,
+    [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: API_KEYS_PATH,
   });
 
   function renderOn(host, type, locale) {
@@ -877,12 +949,13 @@ describe('renderNotification(): every Telegram message', () => {
     }), config).text;
   }
 
-  test('is written for the security notices of an account: a new sign-in method, a changed email, a linked chat and an unlinked one', () => {
+  test('is written for the security notices of an account: a new sign-in method, a changed email, a linked chat, an unlinked one and a new API key', () => {
     assert.deepEqual(TELEGRAM_TYPES, [
       NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
       NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
       NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
       NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
+      NOTIFICATION_TYPE.USER_API_KEY_CREATED,
     ]);
   });
 

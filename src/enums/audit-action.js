@@ -12,4 +12,6 @@ export const AUDIT_ACTION = Object.freeze({
   USER_IDENTITY_LINK: 'user.identity_link',
   USER_CONTACT_CONFIRM: 'user.contact_confirm',
   USER_CONTACT_REMOVE: 'user.contact_remove',
+  API_KEY_CREATE: 'api_key.create',
+  API_KEY_REVOKE: 'api_key.revoke',
 });

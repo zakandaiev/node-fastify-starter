@@ -101,7 +101,7 @@ describe('config.notification', () => {
     assert.equal(buildConfig().notification.defaultLocale, LOCALE.EN);
   });
 
-  test('points to the home page, the sessions, the page of the email and the settings of the notifications, where a chat of Telegram is linked, by paths of the site, which the address of the app makes whole', () => {
+  test('points to the home page, the sessions, the page of the email, the settings of the notifications, where a chat of Telegram is linked, and the page of the API keys, by paths of the site, which the address of the app makes whole', () => {
     const { notification, app } = buildConfig({ APP_HOST: 'example.com' });
 
     assert.deepEqual(notification.links, {
@@ -109,6 +109,7 @@ describe('config.notification', () => {
       sessions: '/settings/sessions',
       email: '/settings/email',
       telegram: '/settings/notifications',
+      apiKeys: '/settings/api-keys',
     });
     Object.values(notification.links).forEach((path) => {
       assert.ok(path.startsWith(PATH_START) && !path.startsWith(`${PATH_START}${PATH_START}`), path);

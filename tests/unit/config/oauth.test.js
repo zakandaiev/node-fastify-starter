@@ -1,6 +1,6 @@
 import { createConfig } from '#config/index.js';
 import { createOauthConfig, toCredentialEnvNames } from '#config/oauth.js';
-import { listPictureUrls } from '#core/auth/oauth/provider.js';
+import { assertOauthConfig, listPictureUrls } from '#core/auth/oauth/provider.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
@@ -173,6 +173,25 @@ describe('config.oauth', () => {
       [provider.authorizationUrl, provider.tokenUrl].forEach((url) => assert.equal(new URL(url).protocol, HTTPS_PROTOCOL, url));
       assert.ok(Object.values(CLIENT_AUTHENTICATION).includes(provider.clientAuthentication), provider.id);
     });
+  });
+
+  test('keeps the sign-in of a native app off without a deep link in APP_NATIVE_REDIRECT_URIS, and on with the list of its links, each as it is written, and a minute for the exchange of a code', () => {
+    const links = ['com.example.app:/oauth', 'https://link.example.com/native'];
+    const { native } = createConfig(createTestEnv({ APP_NATIVE_REDIRECT_URIS: ` ${links.join(' , ')} ,` })).oauth;
+
+    assert.deepEqual(createConfig(createTestEnv()).oauth.native, { redirectUris: [], codeTtl: '1m' });
+    assert.deepEqual(createOauthConfig({}).native, { redirectUris: [], codeTtl: '1m' });
+    assert.deepEqual(native, { redirectUris: links, codeTtl: '1m' });
+    assert.equal(convertStringToSeconds(native.codeTtl), MINUTE_SECONDS);
+    assert.ok(isDeepFrozen(native));
+  });
+
+  test('keeps a deep link APP_NATIVE_REDIRECT_URIS names twice once, so its start check takes what the env check took', () => {
+    const links = ['com.example.app:/oauth', 'https://link.example.com/native'];
+    const { oauth } = createConfig(createTestEnv({ APP_NATIVE_REDIRECT_URIS: [...links, links[0], links[1]].join(',') }));
+
+    assert.deepEqual(oauth.native.redirectUris, links);
+    assert.equal(assertOauthConfig(oauth), true);
   });
 
   test('takes the providers of a test as it is given them: a third provider is one record and no code', () => {

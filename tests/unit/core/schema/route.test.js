@@ -73,6 +73,12 @@ const CAPTCHA_UNLIMITED = 'has security.captcha and security.rateLimit: false: e
 const CAPTCHA_OUT_OF_REACH = 'has security.captcha and is out of reach of the captcha plugin, which guards what is declared after it, in scopes opened after it';
 const LIMIT_OPTION_MESSAGE = 'security.rateLimit requires ban to be null or an integer not below zero, and key and bodyKey functions (request) that give the key';
 
+const KEYED = Object.freeze({ auth: true, scopes: [GROUPS_READ], apiKey: true });
+const API_KEY_FORM = 'has security.apiKey other than true, the one form it takes';
+const API_KEY_WITHOUT_SCOPES = 'has security.apiKey without auth: true and scopes: a key acts by its scopes alone';
+const API_KEY_CAPTCHA = 'has security.apiKey and security.captcha: no page sends a key, and none could solve a captcha for it';
+const API_KEY_SOCKET = 'has security.apiKey and websocket: true: the hub keeps a socket by its session, which a key has none of';
+
 const BODY_KEYED = Object.freeze({ auth: false, rateLimit: Object.freeze({ ...LIMIT, bodyKey: readKey }) });
 const KEY_AND_BODY_KEY_MESSAGE = 'security.rateLimit names key and bodyKey: a route is counted once, before its body is read by key, or after it by bodyKey';
 const BODY_KEY_GUARDS = 'has security.rateLimit.bodyKey, which counts once the body is read: it takes auth: false, no captcha and no "files", whose checks would come before the count';
@@ -300,7 +306,7 @@ function unknownScopeMessage(code) {
 }
 
 function unreadKeyMessage(key) {
-  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha, idempotency`;
+  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha, idempotency, apiKey`;
 }
 
 function unreadLimitKeyMessage(key) {
@@ -1399,6 +1405,75 @@ describe('createRouteHook: security.idempotency', () => {
 
     assert.doesNotThrow(() => checkRoute(createRoute({ method: 'POST', security: IDEMPOTENT })));
     assert.throws(() => checkRoute(createRoute({ method: 'POST', security: { auth: false, idempotency: true } })), { message: `Route POST /api/v1/items ${IDEMPOTENCY_WITHOUT_AUTH}` });
+  });
+});
+
+describe('createRouteHook: security.apiKey', () => {
+  const METHODS = Object.freeze(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+
+  test('the hook takes true behind auth with scopes on any method, a limit and idempotency beside it', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const securities = [
+      KEYED,
+      { ...KEYED, scopes: [[GROUPS_READ, USERS_READ], GROUPS_MANAGE] },
+      { ...KEYED, rateLimit: LIMIT },
+      { ...KEYED, apiKey: undefined },
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      METHODS.forEach((method) => {
+        securities.forEach((security) => {
+          assert.doesNotThrow(() => checkRoute(createRoute({ method, url, security })), `${method} ${url} ${inspect(security)}`);
+        });
+      });
+    });
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: 'POST', security: { ...KEYED, idempotency: true } })));
+  });
+
+  test('the hook refuses any form but true, a route without auth: true or without scopes, one with a captcha and a socket, and names the route', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const refusals = [
+      ...[false, 'true', 1, {}, null].map((apiKey) => [{ security: { ...KEYED, apiKey } }, ` ${API_KEY_FORM}`]),
+      [{ security: { auth: true, apiKey: true } }, ` ${API_KEY_WITHOUT_SCOPES}`],
+      [{ security: { auth: false, scopes: [GROUPS_READ], apiKey: true } }, ` ${API_KEY_WITHOUT_SCOPES}`],
+      [{ method: 'POST', security: { ...KEYED, captcha: CAPTCHA_ACTION.PHONE_CODE } }, ` ${API_KEY_CAPTCHA}`],
+      [{ websocket: true, security: { ...KEYED, rateLimit: LIMIT } }, ` ${API_KEY_SOCKET}`],
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      refusals.forEach(([overrides, reason]) => {
+        const route = createRoute({ url, ...overrides });
+
+        assert.throws(
+          () => checkRoute(route),
+          { name: 'Error', message: `Route ${route.method} ${url}${reason}` },
+          `${url} ${inspect(overrides)}`,
+        );
+      });
+    });
+  });
+
+  test('the hook checks the form of the key before auth and the scopes, and before a socket route is looked at', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.throws(
+      () => checkRoute(createRoute({ websocket: true, security: { auth: false, apiKey: 'yes' } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${API_KEY_FORM}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ websocket: true, security: { auth: false, scopes: [GROUPS_READ], apiKey: true } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${API_KEY_WITHOUT_SCOPES}` },
+    );
+  });
+
+  test('the hook refuses a route that takes a key out of reach of the auth plugin, as it refuses any guarded route there', (t) => {
+    const fastify = createAppWithoutPlugins(t);
+    const { schema } = createRoute();
+
+    assert.throws(
+      () => fastify.get('/api/v1/items', { schema, security: KEYED }, readRow),
+      { name: 'Error', message: `Route GET /api/v1/items ${OUT_OF_REACH}` },
+    );
   });
 });
 

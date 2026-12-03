@@ -1,7 +1,7 @@
 import { resolvePath } from '#config/path.js';
 import { isBlankString, isString } from '#utils/type.js';
 import { normalizePhone } from '#utils/string.js';
-import { isEmail, isWebUrl } from '#utils/validate.js';
+import { isEmail, isNativeRedirectUri, isWebUrl } from '#utils/validate.js';
 import Ajv from 'ajv';
 import {
   accessSync,
@@ -66,6 +66,10 @@ function isOriginList(value) {
   return readEnvList(value).every((item) => isOrigin(item));
 }
 
+function isNativeRedirectList(value) {
+  return readEnvList(value).every((item) => isNativeRedirectUri(item));
+}
+
 // An address other paths are joined to: a query, a fragment or a closing slash would end up inside the joined path.
 function isBaseUrl(value) {
   if (!isWebUrl(value)) {
@@ -106,6 +110,7 @@ const FORMATS = Object.freeze({
   email: isEmail,
   'email-list': isEmailList,
   'origin-list': isOriginList,
+  'native-redirect-list': isNativeRedirectList,
   // A channel with an address fetch() refuses would only show itself as an alert that never came.
   url: isWebUrl,
   'telegram-bot-token': /^[0-9]+:[A-Za-z0-9_-]+$/,
@@ -124,6 +129,7 @@ const FORMATS = Object.freeze({
 const FORMAT_MESSAGES = Object.freeze({
   file: 'must be the path of a file this process can read',
   'base-url': 'must be an http or https URL without credentials, a query, a fragment or a closing slash',
+  'native-redirect-list': 'must be deep links separated by commas, each an https URL or a URL of a reverse-domain scheme such as com.example.app:/oauth, written as new URL() writes it, without credentials, a query or a fragment',
 });
 
 const TEXT = { type: 'string' };
@@ -184,6 +190,8 @@ export const ENV_SCHEMA = Object.freeze({
     APP_JWT_ACCESS_SECRET_PREVIOUS: SIGNING_SECRET,
     APP_JWT_REFRESH_SECRET: SIGNING_SECRET,
     APP_JWT_REFRESH_SECRET_PREVIOUS: SIGNING_SECRET,
+
+    APP_NATIVE_REDIRECT_URIS: { type: 'string', format: 'native-redirect-list' },
 
     APP_RECAPTCHA_SECRET: { type: 'string', format: 'base64url' },
 

@@ -16,7 +16,8 @@ way to give a set of people the same rights.
 - A user holds the scopes of their groups, written into the access token at the sign-in and at every refresh. A route
   names the actions it takes: `scopes: ['users:read', 'users:manage']` takes either, `[['a', 'b']]` both.
 - A write to groups or users reads the rights of its actor from the database again (`assertActorHolds()`): nobody
-  grants a scope they lack or manages a user who holds more.
+  grants a scope they lack or manages a user who holds more. An API key holds action codes, and a write by it is judged
+  by those of them its user still holds.
 
 ## Consequences
 

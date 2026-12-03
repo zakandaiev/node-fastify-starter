@@ -20,8 +20,8 @@ import {
   putMemberSchema,
 } from './controller.js';
 
-const READ = Object.freeze({ auth: true, scopes: [SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE] });
-const MANAGE = Object.freeze({ auth: true, scopes: [SCOPE.GROUPS_MANAGE] });
+const READ = Object.freeze({ auth: true, scopes: [SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE], apiKey: true });
+const MANAGE = Object.freeze({ auth: true, scopes: [SCOPE.GROUPS_MANAGE], apiKey: true });
 
 // A retry of a create after a lost answer gets the group it made, not 422 for the slug that group took.
 const CREATE = Object.freeze({ ...MANAGE, idempotency: true });
@@ -35,6 +35,7 @@ const READ_MEMBERS = Object.freeze({
     [SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ],
     [SCOPE.GROUPS_MANAGE, SCOPE.USERS_MANAGE],
   ],
+  apiKey: true,
 });
 
 export default async function useGroupRoutes(fastify) {

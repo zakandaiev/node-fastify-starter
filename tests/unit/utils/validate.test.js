@@ -8,6 +8,7 @@ import {
   isHostname,
   isLoopbackAddress,
   isLoopbackHostname,
+  isNativeRedirectUri,
   isPhone,
   isPrivateAddress,
   isSafeRedirectPath,
@@ -563,6 +564,71 @@ describe('isSecureWebUrl', () => {
     ].forEach((value) => {
       assert.equal(isSecureWebUrl(value), false, String(value));
     });
+  });
+});
+
+describe('isNativeRedirectUri', () => {
+  test('takes an https app link and a URL of a private-use scheme named by a reverse domain, in the form URL writes them', () => {
+    assertAll(isNativeRedirectUri, [
+      'com.example.app:/oauth',
+      'com.example.app:oauth',
+      'com.example.app://callback/sign-in',
+      'exp+my.app:/oauth',
+      'my.app:',
+      'https://link.example.com/native',
+      'https://link.example.com/',
+      'https://link.example.com:8443/native',
+      'https://xn--80ak6aa92e.com/native',
+      'https://127.0.0.1/native',
+      `https://link.example.com/${'a'.repeat(URL_MAX_LENGTH - 'https://link.example.com/'.length)}`,
+    ], true);
+  });
+
+  test('refuses what URL writes otherwise: the app gets back its own string, never another spelling of it', () => {
+    assertAll(isNativeRedirectUri, [
+      'Com.Example.App:/oauth',
+      'https://link.example.com',
+      'https://LINK.example.com/native',
+      'https://link.example.com:443/native',
+      'https://link.example.com/a/../native',
+      'com.example.app:/o auth',
+      ' com.example.app:/oauth',
+      'com.example.app:/oauth ',
+      'https://лінк.example.com/native',
+    ], false);
+  });
+
+  test('refuses a scheme of the web or of the system and one with no domain in its name: plain http, javascript, data, file and the like', () => {
+    assertAll(isNativeRedirectUri, [
+      'http://link.example.com/native',
+      'http://127.0.0.1/native',
+      SCRIPT_URL,
+      'data:text/html,native',
+      'file:///etc/passwd',
+      'ftp://link.example.com/native',
+      'wss://link.example.com/native',
+      'myapp:/oauth',
+      'mailto:anna@example.com',
+    ], false);
+  });
+
+  test('refuses credentials, a query and a fragment, empty ones too: the code is added to the query, and the link is compared whole', () => {
+    assertAll(isNativeRedirectUri, [
+      'https://user@link.example.com/native',
+      'https://user:pass@link.example.com/native',
+      'com.example.app://user@callback/sign-in',
+      'https://link.example.com/native?app=1',
+      'https://link.example.com/native?',
+      'https://link.example.com/native#top',
+      'https://link.example.com/native#',
+      'com.example.app:/oauth?code=1',
+      'com.example.app:/oauth#',
+    ], false);
+  });
+
+  test('refuses an address longer than URL_MAX_LENGTH, what is no address and what is not a string', () => {
+    assertAll(isNativeRedirectUri, [`https://link.example.com/${'a'.repeat(URL_MAX_LENGTH)}`, '', '/oauth', 'com.example.app', 'not a url'], false);
+    assertAll(isNativeRedirectUri, [...NOT_STRINGS, new URL('https://link.example.com/native')], false);
   });
 });
 

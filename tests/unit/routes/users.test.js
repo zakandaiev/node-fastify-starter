@@ -33,6 +33,7 @@ import {
   assertHeadsRefused,
   assertRefused,
   bothWays,
+  bothWaysAndKey,
   buildOpenApp,
   DEV_ENV,
   describeRefusal,
@@ -81,8 +82,8 @@ after(() => removeTestUploads());
 
 const PUBLIC = Object.freeze({ auth: false });
 const OWN = Object.freeze({ auth: true });
-const READ = freezeDeep({ auth: true, scopes: ['users:read', 'users:manage'] });
-const MANAGE = freezeDeep({ auth: true, scopes: ['users:manage'] });
+const READ = freezeDeep({ auth: true, scopes: ['users:read', 'users:manage'], apiKey: true });
+const MANAGE = freezeDeep({ auth: true, scopes: ['users:manage'], apiKey: true });
 
 const USERS_URL = '/api/v1/users';
 const ME_URL = `${USERS_URL}/me`;
@@ -747,11 +748,11 @@ describe('routes of users: what they refuse before the database', () => {
 });
 
 describe('routes of users: what they say', () => {
-  test('in dev mode the spec documents each under the tag Users with its scopes as role names of the cookie and of the Bearer header, with 401 and 403, and a 409 of exactly the codes its route answers with: none on a read and on an unblock', async (t) => {
+  test('in dev mode the spec documents each under the tag Users with its scopes as role names of the cookie and of the Bearer header, and of an API key on the routes of the other users, with 401 and 403, and a 409 of exactly the codes its route answers with: none on a read and on an unblock', async (t) => {
     const operations = await readDocumentedOperations(t, USERS_URL);
     const own = bothWays([]);
-    const reading = [...bothWays(['users:read']), ...bothWays(['users:manage'])];
-    const changing = bothWays(['users:manage']);
+    const reading = [...bothWaysAndKey(['users:read']), ...bothWaysAndKey(['users:manage'])];
+    const changing = bothWaysAndKey(['users:manage']);
 
     assert.deepEqual(operations.map(([name, operation]) => [name, operation.security]), [
       [`GET ${ME_URL}`, own],

@@ -12,7 +12,7 @@ import { describeAnswer, successBody } from '#root/tests/helper/app.js';
 import {
   assertHeadsRefused,
   assertRefused,
-  bothWays,
+  bothWaysAndKey,
   buildOpenApp,
   describeRefusal,
   expectStatuses,
@@ -43,12 +43,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const PUBLIC = Object.freeze({ auth: false });
-const READ = freezeDeep({ auth: true, scopes: ['groups:read', 'groups:manage'] });
-const MANAGE = freezeDeep({ auth: true, scopes: ['groups:manage'] });
+const READ = freezeDeep({ auth: true, scopes: ['groups:read', 'groups:manage'], apiKey: true });
+const MANAGE = freezeDeep({ auth: true, scopes: ['groups:manage'], apiKey: true });
 const CREATE = freezeDeep({ ...MANAGE, idempotency: true });
 const READ_MEMBERS = freezeDeep({
   auth: true,
   scopes: [['groups:read', 'users:read'], ['groups:read', 'users:manage'], ['groups:manage', 'users:read'], ['groups:manage', 'users:manage']],
+  apiKey: true,
 });
 
 const GROUPS_URL = '/api/v1/groups';
@@ -304,10 +305,10 @@ describe('routes of groups: what the service refuses before the database', () =>
 });
 
 describe('routes of groups: what they say', () => {
-  test('in dev mode the spec documents each with its scopes as role names of the cookie and of the Bearer header, with 401 and 403, a route that may meet a protected group with a 409 of the codes it answers with, the first of them its example, and the create with the optional key that makes it idempotent and its two 409 codes', async (t) => {
+  test('in dev mode the spec documents each with its scopes as role names of the cookie, of the Bearer header and of an API key, with 401 and 403, a route that may meet a protected group with a 409 of the codes it answers with, the first of them its example, and the create with the optional key that makes it idempotent and its two 409 codes', async (t) => {
     const operations = await readDocumentedOperations(t, GROUPS_URL);
-    const reading = [...bothWays(['groups:read']), ...bothWays(['groups:manage'])];
-    const changing = bothWays(['groups:manage']);
+    const reading = [...bothWaysAndKey(['groups:read']), ...bothWaysAndKey(['groups:manage'])];
+    const changing = bothWaysAndKey(['groups:manage']);
 
     assert.deepEqual(operations.map(([name, operation]) => [name, operation.security]), [
       [`GET ${GROUPS_URL}`, reading],
@@ -317,10 +318,10 @@ describe('routes of groups: what they say', () => {
       [`PATCH ${GROUPS_URL}/{id}`, changing],
       [`DELETE ${GROUPS_URL}/{id}`, changing],
       [`GET ${GROUPS_URL}/{groupId}/members`, [
-        ...bothWays(['groups:read', 'users:read']),
-        ...bothWays(['groups:read', 'users:manage']),
-        ...bothWays(['groups:manage', 'users:read']),
-        ...bothWays(['groups:manage', 'users:manage']),
+        ...bothWaysAndKey(['groups:read', 'users:read']),
+        ...bothWaysAndKey(['groups:read', 'users:manage']),
+        ...bothWaysAndKey(['groups:manage', 'users:read']),
+        ...bothWaysAndKey(['groups:manage', 'users:manage']),
       ]],
       [`PUT ${GROUPS_URL}/{groupId}/members/{userId}`, changing],
       [`DELETE ${GROUPS_URL}/{groupId}/members/{userId}`, changing],

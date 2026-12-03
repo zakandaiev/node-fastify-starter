@@ -1,4 +1,9 @@
-import { SCOPE_ALL, SCOPE_CODES, SCOPE_WILDCARD } from '#enums/scope.js';
+import {
+  SCOPE_ACTION_CODES,
+  SCOPE_ALL,
+  SCOPE_CODES,
+  SCOPE_WILDCARD,
+} from '#enums/scope.js';
 import {
   isArray,
   isBoolean,
@@ -6,13 +11,10 @@ import {
   isString,
 } from '#utils/type.js';
 
-// What a route may require: a wildcard grants actions and is none itself.
-const ACTION_CODES = Object.freeze(SCOPE_CODES.filter((code) => !code.endsWith(SCOPE_WILDCARD)));
-
 const REQUIREMENT_FORM = "['a', 'b'] for one of them, [['a', 'b']] for both";
 
 // Array.from() reads a hole of a list as undefined, which is no scope: every() and flat() would skip it.
-function isScopeList(scopes) {
+export function isScopeList(scopes) {
   return isArray(scopes) && Array.from(scopes).every((scope) => isString(scope));
 }
 
@@ -63,7 +65,7 @@ export function readScopeTerms(requirement, signature = 'readScopeTerms(requirem
     throw new TypeError(`${signature} requires a non-empty list of scopes: ${REQUIREMENT_FORM}`);
   }
 
-  const unknown = terms.flat().find((scope) => !ACTION_CODES.includes(scope));
+  const unknown = terms.flat().find((scope) => !SCOPE_ACTION_CODES.includes(scope));
 
   if (unknown !== undefined) {
     throw new TypeError(`${signature} names "${unknown}", which is no action of the scope catalog in src/enums/scope.js: a typo would leave the route to full access alone`);
@@ -95,6 +97,16 @@ export function isEveryScopeGranted(scopes, wanted) {
   assertWantedScopes(wanted, signature);
 
   return grantsEvery(scopes, wanted);
+}
+
+// The list is filtered, not the held scopes: a wildcard or "*" of a user must not come back as a scope of the key.
+export function readGrantedScopes(scopes, wanted) {
+  const signature = 'readGrantedScopes(scopes, wanted)';
+
+  assertScopeList(scopes, signature, HELD_SCOPES);
+  assertWantedScopes(wanted, signature);
+
+  return Array.from(wanted).filter((scope) => grantsEvery(scopes, [scope]));
 }
 
 export function isRequirementMet(scopes, requirement) {

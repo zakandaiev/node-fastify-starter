@@ -1,4 +1,6 @@
+import { readEnvList } from '#config/env.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
+import { unique } from '#utils/array.js';
 import { freezeDeep } from '#utils/object.js';
 
 const CREDENTIAL_PREFIX = 'APP_OAUTH_';
@@ -103,6 +105,15 @@ export function createOauthConfig(env) {
 
       // How far ahead of this clock an auth_date may be: it is set by the clock of Telegram.
       clockSkew: '1m',
+    },
+
+    // The sign-in of a native app through the system browser, on while the list holds a deep link: the callback hands the
+    // finished sign-in to the deep link the app named, by a one-time code the app exchanges for its tokens.
+    native: {
+      redirectUris: unique(readEnvList(env.APP_NATIVE_REDIRECT_URIS)),
+
+      // How long the app has to exchange the code it got.
+      codeTtl: '1m',
     },
   });
 }

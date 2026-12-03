@@ -4,7 +4,7 @@ import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
 import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
-import { isString } from '#utils/type.js';
+import { toTrimmedText } from '#utils/string.js';
 import { toIpAddress } from '#utils/validate.js';
 
 const TEXTS = Object.freeze({
@@ -44,14 +44,6 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
-function readProviderName(value) {
-  const name = isString(value)
-    ? value.trim()
-    : '';
-
-  return name || null;
-}
-
 export default Object.freeze({
   example: Object.freeze({
     providerName: 'Google',
@@ -65,7 +57,7 @@ export default Object.freeze({
 
     return {
       title: texts.summaryTitle,
-      body: texts.summary(readProviderName(payload?.providerName)),
+      body: texts.summary(toTrimmedText(payload?.providerName)),
       url: notification.links.sessions,
     };
   },
@@ -73,7 +65,7 @@ export default Object.freeze({
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
     const texts = readTexts(locale);
-    const providerName = readProviderName(payload?.providerName);
+    const providerName = toTrimmedText(payload?.providerName);
 
     return composeEmail(texts.title, [
       { type: EMAIL_BLOCK.PARAGRAPH, text: texts.linked(app.nameFormatted, providerName) },
@@ -93,7 +85,7 @@ export default Object.freeze({
   telegram(payload, locale) {
     const { app, notification } = getContext().config;
     const texts = readTexts(locale);
-    const providerName = readProviderName(payload?.providerName);
+    const providerName = toTrimmedText(payload?.providerName);
 
     return composeTelegram(texts.summaryTitle, [texts.linked(app.nameFormatted, providerName), texts.advice], {
       url: notification.links.sessions,

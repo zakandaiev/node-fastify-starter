@@ -322,6 +322,30 @@ export async function createDownDb(t, sections = {}) {
   return down;
 }
 
+// What db.query() resolves with, the columns named by the keys of the first row.
+export function toStubResult(rows, affectedRows = rows.length) {
+  const names = rows.length
+    ? Object.keys(rows[0])
+    : [];
+
+  return { rows, fields: names.map((name) => ({ name })), affectedRows };
+}
+
+// The db of a context for a unit test, without a server: query(sql, binding, options) answers each statement as
+// db.query() does, a transaction begins and ends at once, and a name is quoted as the driver of MariaDB quotes it.
+export function createStubDb(query) {
+  const driver = {
+    withConnection: async (fn) => fn({}),
+    begin: async () => true,
+    commit: async () => true,
+    rollback: async () => true,
+    destroy: () => true,
+    quoteName: (name) => `\`${name}\``,
+  };
+
+  return { driver, query };
+}
+
 function createEmptyDatabase(connection, name) {
   return connection.query(`CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`);
 }

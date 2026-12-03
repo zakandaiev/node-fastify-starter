@@ -1,6 +1,7 @@
 import { sendAlertCanary } from '#core/alert/canary.js';
 import { findEnabledChannels } from '#core/alert/channels/index.js';
 import { deleteEndedSessions } from '#core/auth/session.js';
+import { deleteExpiredSignInCodes } from '#core/auth/sign-in-code.js';
 import { checkStuckOutbox, deleteFinishedRows } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { deleteOldRuns } from '#core/scheduler/runs.js';
@@ -50,5 +51,6 @@ export const JOB_HANDLERS = Object.freeze({
   [JOB.STORAGE_CLEANUP]: Object.freeze({ run: removeOrphanFiles, requires: FILE_CLEANUP_SETTINGS, isResumable: true }),
   [JOB.JOB_RUN_CLEANUP]: toRowCleanup(deleteOldRuns),
   [JOB.VERIFICATION_CODE_CLEANUP]: toRowCleanup(deleteOldVerificationCodes),
+  [JOB.SIGN_IN_CODE_CLEANUP]: toRowCleanup(deleteExpiredSignInCodes),
   [JOB.ALERT_CANARY]: Object.freeze({ run: sendAlertCanary, isEnabled: hasAlertChannel, offReason: CANARY_OFF_REASON }),
 });

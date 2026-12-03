@@ -16,14 +16,17 @@ const OPENAPI_VERSION = '3.1.0';
 const INDEX_PATH = '/';
 const BOTH_SLASHES = 'both';
 
-// The same access token rides in either: the cookie in a browser, the header for curl, tests and the Authorize
-// button. Which operation takes them the security of its route tells.
+// The same access token rides in either of the first two: the cookie in a browser, the header for curl, tests and the
+// Authorize button. An API key rides in the header too, on a route that takes one. Which operation takes them the
+// security of its route tells.
 const SECURITY_SCHEMES = Object.freeze({
   cookieAuth: { type: 'apiKey', in: 'cookie', name: COOKIE.ACCESS_TOKEN },
   bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+  apiKeyAuth: { type: 'http', scheme: 'bearer' },
 });
 
-const SECURITY_SCHEME_NAMES = Object.freeze(Object.keys(SECURITY_SCHEMES));
+const TOKEN_SCHEME_NAMES = Object.freeze(['cookieAuth', 'bearerAuth']);
+const KEY_SCHEME_NAMES = Object.freeze([...TOKEN_SCHEME_NAMES, 'apiKeyAuth']);
 
 // What @fastify/swagger documents for a route without a response schema: a map of refusals alone would replace it.
 const DEFAULT_RESPONSE = Object.freeze({ [HTTP_STATUS.OK]: { type: 'null', description: 'Default Response' } });
@@ -39,13 +42,16 @@ function readDocumentedUrl(url, { prefix, routePath, prefixTrailingSlash = BOTH_
 }
 
 // OpenAPI 3.1 lets a requirement of an apiKey or an http scheme name roles: each term of the scopes is one, for
-// either way the token rides in.
-function toSecurityRequirements(scopes) {
+// either way the token rides in, and for an API key where the route takes one.
+function toSecurityRequirements({ scopes, apiKey }) {
   const terms = scopes === undefined
     ? [[]]
     : readScopeTerms(scopes);
+  const names = apiKey === true
+    ? KEY_SCHEME_NAMES
+    : TOKEN_SCHEME_NAMES;
 
-  return terms.flatMap((term) => SECURITY_SCHEME_NAMES.map((name) => ({ [name]: term })));
+  return terms.flatMap((term) => names.map((name) => ({ [name]: term })));
 }
 
 function documentSecurity(schema, security) {
@@ -59,7 +65,7 @@ function documentSecurity(schema, security) {
 
   return {
     ...schema,
-    security: toSecurityRequirements(security.scopes),
+    security: toSecurityRequirements(security),
     response: addErrorResponses(schema?.response ?? DEFAULT_RESPONSE, refusals),
   };
 }

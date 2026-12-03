@@ -56,6 +56,9 @@ const TELEGRAM_USERNAME_KEY = 'APP_TELEGRAM_BOT_USERNAME';
 
 const RECAPTCHA_SECRET_KEY = 'APP_RECAPTCHA_SECRET';
 
+const NATIVE_KEY = 'APP_NATIVE_REDIRECT_URIS';
+const NATIVE_FORMAT_PROBLEM = `  - ${NATIVE_KEY} must be deep links separated by commas, each an https URL or a URL of a reverse-domain scheme such as com.example.app:/oauth, written as new URL() writes it, without credentials, a query or a fragment`;
+
 function getErrorLines(values) {
   try {
     parseEnv(values);
@@ -237,6 +240,36 @@ describe('parseEnv', () => {
 
       assert.ok(lines.includes('  - APP_ADMIN_EMAILS must match format "email-list"'), value);
       assert.equal(lines.join('\n').includes('example.com'), false, value);
+    });
+  });
+
+  test('takes the deep links of a native app separated by commas, with blanks around them and a trailing comma: an https URL or one of a reverse-domain scheme, each as URL writes it', () => {
+    [
+      'com.example.app:/oauth',
+      ' com.example.app:/oauth , https://link.example.org/native ',
+      'https://link.example.org/native,',
+      ' , ',
+    ].forEach((value) => {
+      assert.equal(parseEnv({ ...TEST_ENV, [NATIVE_KEY]: value })[NATIVE_KEY], value, value);
+    });
+  });
+
+  test('refuses a list of deep links with an item of another scheme, another spelling, credentials, a query or a fragment, and does not print it', () => {
+    [
+      'http://link.example.org/native',
+      'org.example.app',
+      'myapp:/oauth',
+      'Org.Example.App:/oauth',
+      'https://link.example.org',
+      'https://user@link.example.org/native',
+      'https://link.example.org/native?app=1',
+      'org.example.app:/oauth#top',
+      'org.example.app:/oauth https://link.example.org/native',
+    ].forEach((value) => {
+      const lines = getErrorLines({ ...TEST_ENV, [NATIVE_KEY]: value });
+
+      assert.ok(lines.includes(NATIVE_FORMAT_PROBLEM), value);
+      assert.equal(lines.join('\n').includes('example.org'), false, value);
     });
   });
 

@@ -47,8 +47,8 @@ import {
 } from './controller.js';
 
 const OWN = Object.freeze({ auth: true });
-const READ = Object.freeze({ auth: true, scopes: [SCOPE.USERS_READ, SCOPE.USERS_MANAGE] });
-const MANAGE = Object.freeze({ auth: true, scopes: [SCOPE.USERS_MANAGE] });
+const READ = Object.freeze({ auth: true, scopes: [SCOPE.USERS_READ, SCOPE.USERS_MANAGE], apiKey: true });
+const MANAGE = Object.freeze({ auth: true, scopes: [SCOPE.USERS_MANAGE], apiKey: true });
 
 function readProfileFiles(uploadConfig) {
   return freezeDeep({

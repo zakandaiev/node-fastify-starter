@@ -37,10 +37,12 @@ const TABLES = Object.freeze({
   [JOB.TASK_CLEANUP]: 'tasks',
   [JOB.JOB_RUN_CLEANUP]: 'job_runs',
   [JOB.VERIFICATION_CODE_CLEANUP]: 'verification_codes',
+  [JOB.SIGN_IN_CODE_CLEANUP]: 'sign_in_codes',
 });
 
 // The old rows of a table and one of now, each in its final status and dated as its cleanup reads its age: when a
-// session expires, when an outbox row was written final, which slot a run was for, when a code was sent.
+// session expires, when an outbox row was written final, which slot a run was for, when a code was sent, when a code of
+// a sign-in expires.
 const AGE = `CURRENT_TIMESTAMP(3) - INTERVAL IF(seq <= ${OLD_ROWS}, ${OLD_DAYS}, 0) DAY`;
 const FILL_SQL = Object.freeze({
   sessions: `
@@ -66,6 +68,11 @@ const FILL_SQL = Object.freeze({
   verification_codes: `
     INSERT INTO verification_codes (user_id, contact_type, address_hash, code_hash, expires_at, created_at)
     SELECT :userId, 'email', SHA2(seq, 256), SHA2(CONCAT(:userId, seq), 256), ${AGE}, ${AGE}
+    FROM seq_1_to_${ALL_ROWS}
+  `,
+  sign_in_codes: `
+    INSERT INTO sign_in_codes (user_id, code_hash, code_challenge, expires_at)
+    SELECT :userId, SHA2(CONCAT(:userId, seq), 256), REPEAT('A', 43), ${AGE}
     FROM seq_1_to_${ALL_ROWS}
   `,
 });

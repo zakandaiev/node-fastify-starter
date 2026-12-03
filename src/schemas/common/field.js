@@ -4,6 +4,7 @@ import { SCHEMA_KEYWORD } from '#enums/schema-keyword.js';
 import { ISO_DATE_LENGTH, ISO_DATE_TIME_MAX_LENGTH, TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
 import { UUID_LENGTH, UUID_REGEXP } from '#utils/id.js';
 import { omit, pick } from '#utils/object.js';
+import { TOKEN_LENGTH, TOKEN_REGEXP } from '#utils/random.js';
 import { readSchemaTypes } from '#utils/schema.js';
 import { PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import {
@@ -31,6 +32,16 @@ export function withDescription(schema, description) {
 // of those spellings, so one object would have several addresses.
 export function uuid(description) {
   return withDescription({ type: 'string', maxLength: UUID_LENGTH, pattern: UUID_REGEXP.source }, description);
+}
+
+// A text of randomToken() or a SHA-256 in base64url, in the one spelling that decodes back to its bytes.
+export function token(description) {
+  return withDescription({
+    type: 'string',
+    minLength: TOKEN_LENGTH,
+    maxLength: TOKEN_LENGTH,
+    pattern: TOKEN_REGEXP.source,
+  }, description);
 }
 
 // Any script, not ASCII only; the address is checked once trimmed, lower-cased and in NFC, the form it is stored in.

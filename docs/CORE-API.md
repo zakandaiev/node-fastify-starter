@@ -91,8 +91,21 @@
 - `async isAdminCandidate(user)`
 - `async isListedEmailUnconfirmed({ userId, email } = {})`
 - `async linkProvider({ userId, providerId, profile, request } = {})`
+- `async signInForNativeApp({ providerId, profile, codeChallenge, request } = {})`
 - `async signInWithEmail({ email, client, request } = {})`
 - `async signInWithProvider({ providerId, profile, client, request } = {})`
+
+## #core/auth/api-key.js
+
+- `assertApiKeyConfig(apiKeyConfig)`
+- `async authenticateApiKey(request)`
+- `async authenticateKeyOrToken(request, reply)`
+- `async createApiKey({ userId, name, scopes, request } = {})`
+- `findKnownApiKeyId(request)`
+- `async listApiKeys(userId)`
+- `readApiKey(request)`
+- `async revokeApiKey({ id, userId, request } = {})`
+- `async revokeUserApiKeys(userId, { actorId, request } = {})`
 
 ## #core/auth/authenticate.js
 
@@ -129,14 +142,19 @@
 ## #core/auth/oauth/flow.js
 
 - `isAllowedTarget(target, config)`
+- `isNativeTarget(target, config)`
 - `readFlowCookies(request)`
-- `setFlowCookies(reply, { path, state, verifier, sid = null, target = null } = {})`
+- `setFlowCookies(reply, { path, state, verifier, sid = null, codeChallenge = null, target = null } = {})`
 - `takeFlowCookies(request, reply, { path } = {})`
 - `toFailureLocation(code, request)`
+- `toNativeLocation(config, { target, code } = {})`
 - `toSuccessLocation(config, { target = null, linkedProviderId = null } = {})`
 
 ## #core/auth/oauth/provider.js
 
+- `CODE_VERIFIER_MAX_LENGTH`
+- `CODE_VERIFIER_MIN_LENGTH`
+- `CODE_VERIFIER_REGEXP`
 - `RESERVED_ROUTE_NAMES`
 - `assertOauthConfig(oauthConfig)`
 - `createAuthorization(provider, { redirectUri } = {})`
@@ -146,6 +164,7 @@
 - `listEnabledProviders(oauthConfig)`
 - `listPictureUrls(provider, { pictureUrl, size } = {})`
 - `readProviderProfile(provider, claims)`
+- `toCodeChallenge(verifier)`
 - `toValidPictureUrl(value)`
 
 ## #core/auth/picture.js
@@ -188,6 +207,14 @@
 - `assertRotateTimeout(authConfig, dbConfig)`
 - `readLifetimes(authConfig)`
 
+## #core/auth/sign-in-code.js
+
+- `assertNativeSettings(config)`
+- `async deleteExpiredSignInCodes({ keepFor, limit } = {})`
+- `async exchangeSignInCode({ code, verifier, client, isAbandoned } = {})`
+- `async issueSignInCode({ userId, codeChallenge } = {})`
+- `readNativeSettings(config)`
+
 ## #core/auth/token.js
 
 - `isAtMaxAge(startedAt)`
@@ -214,6 +241,8 @@
 - `isEveryScopeGranted(scopes, wanted)`
 - `isGrantableScope(scope)`
 - `isRequirementMet(scopes, requirement)`
+- `isScopeList(scopes)`
+- `readGrantedScopes(scopes, wanted)`
 - `readGroupGrants({ isSuperadmin, scopes } = {})`
 - `readScopeTerms(requirement, signature = 'readScopeTerms(requirement)')`
 
@@ -224,7 +253,7 @@
 
 ## #core/authz/scope.js
 
-- `async assertActorHolds(actor, { requirement, scopes } = {})`
+- `async assertActorHolds(actor, { requirement, scopes, ceiling = null } = {})`
 - `async readUserScopes(userId)`
 
 ## #core/cache/index.js
@@ -252,6 +281,10 @@
 - `getContext()`
 - `runInContext(context, fn)`
 - `runOutsideContext(fn)`
+
+## #core/context/memory.js
+
+- `createAppMemory(create)`
 
 ## #core/db/binding.js
 
@@ -649,6 +682,10 @@
 - `NOTIFICATION_TEMPLATES`
 - `findNotificationTemplate(type)`
 
+## #core/notification/templates/user-api-key-created.js
+
+- `default`
+
 ## #core/notification/templates/user-email-changed.js
 
 - `default`
@@ -727,6 +764,7 @@
 - `assertRateLimitConfig(rateLimitConfig)`
 - `assertRouteLimit(limit, name = 'security.rateLimit')`
 - `readAddressKey(request)`
+- `readBodyRefreshLimitKey(request)`
 - `readLimitKey(request)`
 - `readLimitTier(rateLimitConfig, key)`
 - `readPersonLimitKey(request, person)`
@@ -1089,7 +1127,10 @@
 ## #utils/random.js
 
 - `ALPHABET`
+- `TOKEN_LENGTH`
+- `TOKEN_REGEXP`
 - `isSpreadRatio(ratio)`
+- `isToken(value)`
 - `pick(items)`
 - `randomInt(min, max)`
 - `randomString(length = STRING_LENGTH, alphabet = ALPHABET.ALPHANUMERIC)`
@@ -1145,6 +1186,7 @@
 - `normalizePhone(value, options = {})`
 - `stripHtml(value)`
 - `toMailbox(value)`
+- `toTrimmedText(value)`
 - `truncate(value, maxLength, suffix = TRUNCATE_SUFFIX)`
 
 ## #utils/type.js
@@ -1181,6 +1223,7 @@
 - `isHostname(value)`
 - `isLoopbackAddress(address)`
 - `isLoopbackHostname(hostname)`
+- `isNativeRedirectUri(value)`
 - `isPhone(value, options)`
 - `isPrivateAddress(address)`
 - `isSafeRedirectPath(value)`

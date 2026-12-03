@@ -10,6 +10,9 @@ export const TABLE = Object.freeze({
   TASKS: 'tasks',
   JOB_RUNS: 'job_runs',
   VERIFICATION_CODES: 'verification_codes',
+  SIGN_IN_CODES: 'sign_in_codes',
+  API_KEYS: 'api_keys',
+  API_KEY_SCOPES: 'api_key_scopes',
 });
 
 // The tables whose rows a delete in a table reaches through a foreign key (ON DELETE CASCADE or SET NULL): the server
@@ -22,8 +25,11 @@ export const TABLE_DEPENDENTS = Object.freeze({
     TABLE.NOTIFICATIONS,
     TABLE.TASKS,
     TABLE.VERIFICATION_CODES,
+    TABLE.SIGN_IN_CODES,
+    TABLE.API_KEYS,
   ]),
   [TABLE.GROUPS]: Object.freeze([TABLE.GROUP_SCOPES, TABLE.USER_GROUPS]),
+  [TABLE.API_KEYS]: Object.freeze([TABLE.API_KEY_SCOPES]),
 });
 
 // The columns that hold a key of the upload storage: a file none of them names is an orphan of the storage cleanup. A

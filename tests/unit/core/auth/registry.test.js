@@ -14,7 +14,7 @@ import { createLogger } from '#core/logger/index.js';
 import { createRedis } from '#core/redis/index.js';
 import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig, PROCESS_KEY_PREFIX } from '#root/tests/helper/config.js';
-import { createDownDb } from '#root/tests/helper/db.js';
+import { createDownDb, createStubDb, toStubResult } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
 import {
   createFakeRedis,
@@ -163,31 +163,20 @@ function deliverMessages(messages, replies = {}) {
   };
 }
 
-function toResult(rows) {
-  return { rows, fields: [{ name: 'expires_at' }], affectedRows: rows.length };
-}
-
 function answerLive() {
-  return toResult([{ expires_at: addToDate(nowUtc(), SESSION_LIFE) }]);
+  return toStubResult([{ expires_at: addToDate(nowUtc(), SESSION_LIFE) }]);
 }
 
 function answerNothing() {
-  return toResult([]);
+  return toStubResult([]);
 }
 
 function answerNever() {
   throw new Error('The database was not to be asked');
 }
 
-function createStubDb(answer) {
+function createSessionDb(answer) {
   const questions = [];
-  const driver = {
-    withConnection: async (fn) => fn({}),
-    begin: async () => true,
-    commit: async () => true,
-    rollback: async () => true,
-    destroy: () => true,
-  };
 
   async function query(sql, binding, options) {
     questions.push({ ...binding, ...options });
@@ -195,7 +184,7 @@ function createStubDb(answer) {
     return answer(binding.sid);
   }
 
-  return { db: { driver, query }, questions };
+  return { db: createStubDb(query), questions };
 }
 
 function questionOf(sid) {
@@ -247,7 +236,7 @@ function openProcess(t, {
 async function openOnFake(t, { respond, answer = answerNever, ...options }) {
   const fake = await createFakeRedis(t, respond);
   const proxy = await createTcpProxy(t, { host: LOOPBACK, port: fake.port });
-  const stub = createStubDb(answer);
+  const stub = createSessionDb(answer);
   const opened = openProcess(t, { ...options, env: proxy.env, db: stub.db });
 
   opened.redis.connect();
@@ -264,7 +253,7 @@ async function openOnFake(t, { respond, answer = answerNever, ...options }) {
 function openWithoutRedis(answer) {
   const sink = createLogSink();
   const config = createTestConfig({ auth: AUTH, logger: { level: 'info', stream: sink.stream } });
-  const stub = createStubDb(answer);
+  const stub = createSessionDb(answer);
   const context = createContext({ config, log: createLogger(config.logger), db: stub.db });
 
   return {
@@ -330,7 +319,7 @@ describe('isSessionAlive: what Redis says', () => {
     const cases = LIFETIMES.map((lifetime) => ({ ...lifetime, sid: uuidv7() }));
     const { check, fake } = await openOnFake(t, {
       respond: answerWith({ ...TRANSACTION_TAKEN, get: ABSENT }),
-      answer: (sid) => toResult([{ expires_at: toDate(FROZEN_DATE_MS + cases.find((item) => item.sid === sid).leftMs) }]),
+      answer: (sid) => toStubResult([{ expires_at: toDate(FROZEN_DATE_MS + cases.find((item) => item.sid === sid).leftMs) }]),
     });
 
     assert.deepEqual(await mapSeries(cases.map((item) => item.sid), check), cases.map(() => true));
@@ -399,7 +388,7 @@ describe('isSessionAlive: a Redis that fails', () => {
 
   test('leaves every check to the database while Redis is down', async (t) => {
     const [live, missing] = createSids(2);
-    const stub = createStubDb((sid) => (sid === live ? answerLive() : answerNothing()));
+    const stub = createSessionDb((sid) => (sid === live ? answerLive() : answerNothing()));
     const { check, redis } = openProcess(t, { db: stub.db });
 
     redis.connect();
@@ -822,7 +811,7 @@ describe('markSessionsRevoked', () => {
 
   test('names the sessions a Redis that is down was not told of in one error line, and its own process refuses them', async (t) => {
     const sids = createSids(2);
-    const stub = createStubDb(answerLive);
+    const stub = createSessionDb(answerLive);
     const {
       check, markRevoked, redis, sink,
     } = openProcess(t, { db: stub.db });

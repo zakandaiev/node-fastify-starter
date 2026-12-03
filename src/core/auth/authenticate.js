@@ -6,7 +6,7 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { freezeDeep } from '#utils/object.js';
 
-// The options of an AppError of a refused token or session.
+// The options of an AppError of a refused token, session or API key.
 export const AUTH_CHALLENGE = freezeDeep({ headers: { [HEADER.WWW_AUTHENTICATE]: 'Bearer' } });
 
 export async function authenticateRequest(request) {

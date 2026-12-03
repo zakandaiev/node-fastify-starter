@@ -88,8 +88,8 @@ never from the request.
 
 `src/routes/v1/invoices/` serves `/api/v1/invoices`. `index.js` gives each route a schema and a `security`, or the app
 does not start: `fastify.post('/', { schema: postInvoiceSchema, security: { auth: true } }, postInvoice)`.
-`{ auth: false }` is public; `scopes: ['a', 'b']` takes either, `[['a', 'b']]` both. `controller.js` holds each handler
-with its schema:
+`{ auth: false }` is public; `scopes: ['a', 'b']` takes either, `[['a', 'b']]` both; `apiKey: true` beside `scopes` lets
+an [API key](GUIDE.md#910-api-keys) call the route. `controller.js` holds each handler with its schema:
 
 ```js
 export async function postInvoice(request, reply) {
@@ -504,6 +504,20 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `isClientErrorStatus()` of `src/core/http/index.js`, `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`,
   `IDEMPOTENCY_KEY`, the `idempotency` of `POST /api/v1/groups`, the idempotency keys in the eviction advice of
   `src/core/health/index.js`, `tests/helper/idempotency.js` and the tests that name them.
+- **The sign-in of native apps** is off while `APP_NATIVE_REDIRECT_URIS` is empty: `/api/v1/auth/token` and
+  `/token/refresh` are `404`. Gone: `native` of `src/config/oauth.js` with `assertNative()`, `CODE_VERIFIER_*` and
+  `toCodeChallenge()` beyond the provider's own use in `src/core/auth/oauth/provider.js`, the native mode of
+  `src/core/auth/oauth/flow.js`, `src/core/auth/sign-in-code.js`, `signInForNativeApp()` of `account.js`, `postToken`,
+  `postTokenRefresh` and their schemas, `TOKEN` of `AUTH_ROUTE`, `readBodyRefreshLimitKey()`, `refreshTokenMaxLength`,
+  `isNativeRedirectUri()` with its env format, the job `sign_in_code.cleanup` and the tests that name them; a migration
+  drops `sign_in_codes`.
+- **API keys** reach only routes with `security.apiKey`. Gone: `src/core/auth/api-key.js`, `src/config/api-key.js`,
+  `src/routes/v1/api-keys/`, `src/schemas/entity/api-key.js`, `apiKey` of `SECURITY_KEYS` with `assertApiKey()`, the
+  opt-ins of the groups and users routes, the hook choice of `src/plugins/130.auth.js`, `apiKeyAuth` of
+  `src/plugins/200.swagger.js`, the key of `readLimitKey()` and `readLimitTier()`, `ceiling` of `assertActorHolds()`
+  with the `request` the groups and users services pass it, `revokeUserApiKeys()` in `blockUser()`, `API_KEY_LIMIT`, the
+  `api_key.*` audit actions, the template `user.api_key_created` with `links.apiKeys`, and the tests that name them; a
+  migration drops `api_key_scopes`, `api_keys` and `audit_logs.api_key_id`.
 - **The live stream** of the inbox costs one Redis publish per inbox notification until a page opens it. The WebSocket
   kit, which uses its hub, goes first. Gone: `src/plugins/220.realtime.js`, `src/core/realtime/`,
   `src/config/realtime.js`, `src/enums/realtime-event.js`, `src/utils/sse.js`, `createEndGate()` of

@@ -5,6 +5,7 @@ import {
   runInContext,
   runOutsideContext,
 } from '#core/context/index.js';
+import { createAppMemory } from '#core/context/memory.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -171,6 +172,44 @@ describe('runInContext', () => {
       runInContext(inner, () => assert.equal(getContext(), inner));
 
       assert.equal(getContext(), outer);
+    });
+  });
+});
+
+describe('createAppMemory', () => {
+  function createMemory() {
+    return createAppMemory(() => ({ entries: new Map() }));
+  }
+
+  test('makes the memory of an app once, under its Redis, and under its database where it has no Redis', () => {
+    const { findMemory, getMemory } = createMemory();
+    const redis = {};
+    const db = {};
+    const memory = findMemory({ redis, db }, 'probe()');
+
+    memory.entries.set('key', 1);
+
+    assert.equal(findMemory({ redis }, 'probe()'), memory);
+    assert.equal(getMemory(redis), memory);
+    assert.notEqual(findMemory({ db }, 'probe()'), memory);
+    assert.equal(findMemory({ db }, 'probe()'), getMemory(db));
+  });
+
+  test('keeps the memories of two apps of one process apart, and those of two modules apart for one app', () => {
+    const first = createMemory();
+    const second = createMemory();
+    const redis = {};
+
+    assert.notEqual(first.findMemory({ redis: {} }, 'probe()'), first.findMemory({ redis: {} }, 'probe()'));
+    assert.notEqual(first.findMemory({ redis }, 'probe()'), second.findMemory({ redis }, 'probe()'));
+  });
+
+  test('requires a function that makes a memory, and a context with Redis or a database, naming the call', () => {
+    const { findMemory } = createMemory();
+
+    [undefined, null, {}].forEach((create) => assert.throws(() => createAppMemory(create), TypeError));
+    [undefined, null, {}, { redis: null, db: null }].forEach((services) => {
+      assert.throws(() => findMemory(services, 'probe(sid)'), { name: 'TypeError', message: /^probe\(sid\) requires the redis or the db of a context/ });
     });
   });
 });

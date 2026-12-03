@@ -1,5 +1,6 @@
 import { writeAudit } from '#core/audit/index.js';
 import { isAdminCandidate, isListedEmailUnconfirmed } from '#core/auth/account.js';
+import { revokeUserApiKeys } from '#core/auth/api-key.js';
 import { revokeAllSessions, SESSION_TRANSACTION } from '#core/auth/session.js';
 import { assertOtherUser, lockAccount, lockActorAndUser } from '#core/auth/user.js';
 import { assertActorHolds, readUserScopes } from '#core/authz/scope.js';
@@ -228,11 +229,15 @@ async function readHeldScopes(user) {
 }
 
 // Every scope the user holds, before the change and after it: otherwise managing users would switch full access on
-// or off for others.
-async function assertManagedBy(actor, users) {
+// or off for others. A request by an API key holds no more than the codes of its key.
+async function assertManagedBy(actor, users, request) {
   const scopes = await mapSeries(users, (user) => readHeldScopes(user));
 
-  return assertActorHolds(actor, { requirement: MANAGE_REQUIREMENT, scopes: scopes.flat() });
+  return assertActorHolds(actor, {
+    requirement: MANAGE_REQUIREMENT,
+    scopes: scopes.flat(),
+    ceiling: request?.apiKey?.scopes ?? null,
+  });
 }
 
 export function listUsers(payload) {
@@ -255,7 +260,7 @@ async function changeUser(id, patch, { actorId, request }) {
   const { actor, user } = await lockActorAndUser({ actorId, userId: id });
   const after = applyPatch(user, patch);
 
-  await assertManagedBy(actor, [user, after]);
+  await assertManagedBy(actor, [user, after], request);
 
   const fields = readChangedFields(user, after);
 
@@ -309,7 +314,7 @@ async function changeStatus(user, status, { actorId, request }) {
 
 // The sessions end even when the status is blocked already: a session may have been made around a block written
 // outside this API. They end first: their marks then come right after the commit, ahead of the bumps of the cache,
-// which wait for its Redis.
+// which wait for its Redis. The API keys go with them: an unblock must not bring back a key made during the incident.
 export async function blockUser({ id, actorId, request } = {}) {
   assertManagedCall({ id, actorId }, 'blockUser({ id, actorId, request })');
 
@@ -317,8 +322,9 @@ export async function blockUser({ id, actorId, request } = {}) {
     const { actor, user } = await lockActorAndUser({ actorId, userId: id });
 
     await assertAdminGroupsKept(user);
-    await assertManagedBy(actor, [user]);
+    await assertManagedBy(actor, [user], request);
     await revokeAllSessions(id);
+    await revokeUserApiKeys(id, { actorId, request });
 
     return user.status === USER_STATUS.BLOCKED
       ? findUser(id)
@@ -332,7 +338,7 @@ export async function unblockUser({ id, actorId, request } = {}) {
   return withTransaction(async () => {
     const { actor, user } = await lockActorAndUser({ actorId, userId: id });
 
-    await assertManagedBy(actor, [user]);
+    await assertManagedBy(actor, [user], request);
 
     return user.status === USER_STATUS.ACTIVE
       ? findUser(id)
@@ -368,7 +374,7 @@ export async function removeUser({ id, actorId, request } = {}) {
     const { actor, user } = await lockActorAndUser({ actorId, userId: id });
 
     await assertAdminGroupsKept(user);
-    await assertManagedBy(actor, [user]);
+    await assertManagedBy(actor, [user], request);
 
     return removeLocked(user, { actorId, request });
   }, SESSION_TRANSACTION);

@@ -1,8 +1,11 @@
 import { createRateLimitConfig } from '#config/rate-limit.js';
+import { authenticateApiKey } from '#core/auth/api-key.js';
+import { createContext, runInContext } from '#core/context/index.js';
 import {
   assertRateLimitConfig,
   assertRouteLimit,
   readAddressKey,
+  readBodyRefreshLimitKey,
   readLimitKey,
   readLimitTier,
   readPersonLimitKey,
@@ -12,6 +15,8 @@ import {
 } from '#core/rate-limit/index.js';
 import { COOKIE } from '#enums/cookie.js';
 import { HEADER } from '#enums/header.js';
+import { SCOPE } from '#enums/scope.js';
+import { createKeyDb, createKeyText, toKeyBearer } from '#root/tests/helper/api-key.js';
 import { TEST_ENV } from '#root/tests/helper/config.js';
 import { issueFor } from '#root/tests/helper/guard.js';
 import { buildDownApp, runInApp, toBearer } from '#root/tests/helper/session.js';
@@ -242,6 +247,34 @@ describe('readLimitKey', () => {
     assert.deepEqual(readKeys(fastify, readLimitKey, requests), sameFor(requests, `user:${userId}`));
   });
 
+  test('gives an API key this process has checked one key "api-key:<id>" from any address, and the address key to one it has not checked and to a key in a cookie: the limiter never asks the database', async (t) => {
+    const fastify = await buildDownApp(t);
+    const stub = createKeyDb();
+    const context = createContext({ ...fastify.context, redis: null, db: stub.db });
+    const [checked, unchecked] = [createKeyText(), createKeyText()];
+    const { id } = stub.addKey(checked, { scopes: [SCOPE.USERS_READ] });
+
+    function readIn(request) {
+      return runInContext(context, () => readLimitKey({ headers: {}, ip: ADDRESS, ...request }));
+    }
+
+    stub.addKey(unchecked, { scopes: [SCOPE.USERS_READ] });
+
+    assert.equal(readIn({ headers: toKeyBearer(checked) }), 'ip:8.8.8.8');
+
+    await runInContext(context, () => authenticateApiKey({ headers: toKeyBearer(checked) }));
+
+    const asked = stub.listKinds();
+
+    assert.deepEqual([
+      readIn({ headers: toKeyBearer(checked) }),
+      readIn({ headers: toKeyBearer(checked), ip: IPV6_ADDRESS }),
+      readIn({ headers: toKeyBearer(unchecked) }),
+      readIn({ headers: toCookie(COOKIE.ACCESS_TOKEN, checked) }),
+    ], [`api-key:${id}`, `api-key:${id}`, 'ip:8.8.8.8', 'ip:8.8.8.8']);
+    assert.deepEqual(stub.listKinds(), asked);
+  });
+
   test('keys a guest by the address, also one with a refresh cookie alone: an IPv4 as it is, an IPv6 by its /64, one that is no IP as unknown', async (t) => {
     const fastify = await buildDownApp(t);
     const { refreshToken } = issueFor(fastify);
@@ -348,6 +381,63 @@ describe('readRefreshLimitKey', () => {
   });
 });
 
+describe('readBodyRefreshLimitKey', () => {
+  test('gives a valid refresh token in the body "user:<id>:<address>", the address read as the address key reads it', async (t) => {
+    const fastify = await buildDownApp(t);
+    const { userId, refreshToken } = issueFor(fastify);
+    const body = { refreshToken };
+
+    assert.deepEqual([
+      readKey(fastify, readBodyRefreshLimitKey, { body }),
+      readKey(fastify, readBodyRefreshLimitKey, { body, ip: OTHER_ADDRESS }),
+      readKey(fastify, readBodyRefreshLimitKey, { body, ip: IPV6_ADDRESS }),
+      readKey(fastify, readBodyRefreshLimitKey, { body, ip: 'garbage' }),
+    ], [
+      `user:${userId}:8.8.8.8`,
+      `user:${userId}:8.8.4.4`,
+      `user:${userId}:${IPV6_NETWORK}`,
+      `user:${userId}:unknown`,
+    ]);
+  });
+
+  test('gives the address key for a body of any type the parser gives before the schema, without a token it can trust: garbage, an access token, signed with another secret, expired, one that is no text', async (t) => {
+    const fastify = await buildDownApp(t);
+    const userId = uuidv7();
+    const { refreshToken, accessToken } = issueFor(fastify, [], { userId });
+    const bodies = {
+      'no body': undefined,
+      'a body of null': null,
+      'a text body': refreshToken,
+      'a list body': [refreshToken],
+      'a number body': 42,
+      'no token': {},
+      garbage: { refreshToken: 'garbage' },
+      'an empty token': { refreshToken: '' },
+      'an access token': { refreshToken: accessToken },
+      'signed with another secret': { refreshToken: forge(REFRESH, userId, { secret: FOREIGN_SECRET }) },
+      expired: { refreshToken: forge(REFRESH, userId, { isExpired: true }) },
+      'a list of the token': { refreshToken: [refreshToken] },
+      'a number': { refreshToken: 42 },
+      'an object': { refreshToken: { token: refreshToken } },
+    };
+    const requests = mapValues(bodies, (body) => ({ body }));
+
+    assert.deepEqual(readKeys(fastify, readBodyRefreshLimitKey, requests), sameFor(requests, 'ip:8.8.8.8'));
+  });
+
+  test('takes the refresh token from the body alone: neither its cookie nor a Bearer header beside a body without one stands in for it', async (t) => {
+    const fastify = await buildDownApp(t);
+    const { refreshToken } = issueFor(fastify);
+    const requests = {
+      'the refresh cookie': { headers: toCookie(COOKIE.REFRESH_TOKEN, refreshToken), body: {} },
+      'a Bearer header': { headers: toBearer(refreshToken), body: {} },
+    };
+
+    assert.deepEqual(readKeys(fastify, readBodyRefreshLimitKey, requests), sameFor(requests, 'ip:8.8.8.8'));
+    assert.equal(readKey(fastify, readRefreshLimitKey, { headers: toCookie(COOKIE.REFRESH_TOKEN, refreshToken), body: { refreshToken: 'garbage' } }).startsWith('user:'), true);
+  });
+});
+
 describe('the keys of a request of the app', () => {
   test('are those of what the request carries: the address a trusted proxy names or that of the socket, and the cookies of the browser', async (t) => {
     const fastify = await buildDownApp(t);
@@ -370,11 +460,14 @@ describe('the keys of a request of the app', () => {
 });
 
 describe('readLimitTier', () => {
-  test('gives a key of a user the user tier and any other key the guest tier, as the config holds them', () => {
+  test('gives a key of a user and one of an API key, which acts for a user, the user tier and any other key the guest tier, as the config holds them', () => {
     const userId = uuidv7();
     const keys = {
       [`user:${userId}`]: 'user',
       [`user:${userId}:8.8.8.8`]: 'user',
+      [`api-key:${userId}`]: 'user',
+      [`ip:api-key:${userId}`]: 'guest',
+      [`API-KEY:${userId}`]: 'guest',
       'ip:8.8.8.8': 'guest',
       'ip:unknown': 'guest',
       [`ip:user:${userId}`]: 'guest',

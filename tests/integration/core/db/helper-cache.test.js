@@ -44,6 +44,9 @@ const USERS_REACH = Object.freeze({
   [TABLE.NOTIFICATIONS]: 1,
   [TABLE.TASKS]: 1,
   [TABLE.VERIFICATION_CODES]: 1,
+  [TABLE.SIGN_IN_CODES]: 1,
+  [TABLE.API_KEYS]: 1,
+  [TABLE.API_KEY_SCOPES]: 1,
 });
 const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const ANNA = Object.freeze({ email: 'anna@example.com', firstName: 'Anna' });
@@ -319,7 +322,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
     await run(() => invalidateCacheTables(WATCHED_TABLES));
   });
 
-  test('invalidateAfterWrite bumps with users the versions of user_identities, user_groups, sessions, notifications, tasks and verification_codes, not that of audit_logs, with groups those of group_scopes and user_groups, and a table both reach once', async () => {
+  test('invalidateAfterWrite bumps with users the versions of user_identities, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, not that of audit_logs, with groups those of group_scopes and user_groups, and a table both reach once', async () => {
     const users = await bumpAfter([TABLE.USERS]);
     const groups = await bumpAfter([TABLE.GROUPS]);
     const both = await bumpAfter([TABLE.GROUPS, TABLE.USERS]);

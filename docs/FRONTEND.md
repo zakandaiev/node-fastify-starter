@@ -149,6 +149,68 @@ While the server has a bot and the Mini App sign-in is on, the page the bot open
 - A Mini App sign-in links no chat for notifications ([Linking Telegram](#linking-telegram)); its session shows the
   webview's User-Agent in `GET /api/v1/sessions`.
 
+## Native apps
+
+While the server lists deep links in `APP_NATIVE_REDIRECT_URIS`, an iOS or Android app signs in through the system
+browser and holds its own tokens; otherwise `POST /api/v1/auth/token` answers `404`. Call the API through a native HTTP
+stack (URLSession, OkHttp, React Native, Flutter, CapacitorHttp): a WebView's `fetch` sends an `Origin` the server
+refuses.
+
+1. **For each sign-in**, make a fresh verifier (32 random bytes in base64url) and its challenge,
+   `BASE64URL(SHA256(verifier))`. Keep the verifier until the deep link comes, in storage that outlives the process.
+2. **Open** `/api/v1/auth/<id>?codeChallenge=<challenge>&redirectUri=<deep link>` in `ASWebAuthenticationSession` or
+   a Custom Tab, never in a WebView. The ids come from `GET /api/v1/auth/providers`; `<deep link>` is an item of the
+   list, character for character.
+3. **The browser comes back** to `<deep link>?code=<code>`, or `?authError=<code>` with the codes of
+   [Signing in](#signing-in) (`VALIDATION_ERROR` is a bug of the app). No deep link (the sheet closed, over 10 minutes
+   at the provider, a cleared cookie jar) is a cancel: drop the verifier and start again. Take a deep link only while
+   its sign-in is pending.
+4. **Exchange at once**: `POST /api/v1/auth/token` with `{ "code", "codeVerifier" }` gives `data: { id, scopes,
+   accessToken, refreshToken, accessExpiresIn, refreshExpiresIn }`, the lifetimes in seconds from the answer. The
+   code lives a minute.
+   - `401 AUTHENTICATION_ERROR`: the code is unknown, expired, spent or of another verifier: sign in again.
+   - `403 AUTHORIZATION_ERROR`: the account is blocked.
+   - `429`, `503`, `500` or a dropped connection: send the same body again while the code lives; a `401` then means
+     the first exchange landed and its answer was lost: sign in again.
+5. **Keep both tokens** in the Keychain (`…ThisDeviceOnly`, not synchronizable) or the Keystore, out of backups: a
+   restored copy refreshes as a thief. Send `Authorization: Bearer <accessToken>` to every route, streams and sockets
+   too, and a `User-Agent` that names the app and the device, such as `Notes/2.1 (iPhone15,2; iOS 18.2)`: the session
+   list shows the one of the last refresh.
+6. **Refresh** before `accessExpiresIn` runs out, or once after an `AUTHENTICATION_ERROR` from another route:
+   `POST /api/v1/auth/token/refresh` with `{ "refreshToken" }` gives the same answer. One refresh at a time for the
+   whole app, its extensions too; store the new pair before using it; refresh in the foreground or under a
+   background-task assertion.
+   - `SESSION_REVOKED`: delete the tokens and sign in.
+   - `AUTHENTICATION_ERROR`: if the stored token changed meanwhile, another refresh won: use it; otherwise sign in.
+   - `429`, `503`: keep the token and retry after `Retry-After`.
+   - `500` or a dropped connection: refresh once more with the same token; `SESSION_REVOKED` on it means sign in.
+   - A refresh token works once: no layer may repeat these requests by itself (OkHttp
+     `retryOnConnectionFailure(false)`, no retry interceptor), or the second use ends the session as a theft.
+7. **Sign out**: `POST /api/v1/auth/logout` with a live access token (refresh first if it has run out), then delete
+   the tokens whatever the answer. `GET` and `DELETE /api/v1/sessions` take the Bearer token too.
+
+- **Deep links.** A reverse-domain scheme (`com.example.app:/oauth`) works on every OS version, but another app on the
+  device may claim it ([SECURITY](SECURITY.md#another-app-can-claim-a-custom-scheme)). A claimed `https://` link is
+  caught by `ASWebAuthenticationSession.Callback.https` (iOS 17.4+) and Android App Links; it lives on a host that
+  serves no page of the site, and the page there opens the app with the same query and loads no third-party script,
+  as a browser may keep the link.
+- An app links no other provider: linking is done on the site.
+- **Development**: the iOS simulator reaches the API on `localhost`; an Android emulator after
+  `adb reverse tcp:4173 tcp:4173`.
+
+## API keys
+
+A settings page of the user's keys, `/settings/api-keys` (the link of the notice `user.api_key_created`), works with the
+session; a key never reaches these routes, the profile or the sessions.
+
+- `GET /api/v1/api-keys` gives `data: [{ id, name, scopes, lastUsedAt, createdAt }]`, newest first; `lastUsedAt` is
+  `null` until the first use and moves at most once an hour.
+- `POST /api/v1/api-keys` with `{ "name", "scopes" }` answers `201` with `data.key` once: show it with a copy button
+  and say it will not be shown again; never store it. `scopes` are action codes the user holds (`GET /api/v1/auth/me`;
+  `users:*` holds every `users:` action, `*` every action), never a wildcard. `403 AUTHORIZATION_ERROR`: a scope the
+  user does not hold; `409 API_KEY_LIMIT`: 10 keys already.
+- `DELETE /api/v1/api-keys/:id` (`204`) is the only way to stop a key: signing out and ending every session leave it.
+
 ## Rights
 
 `scopes` are codes such as `groups:read`. A code is granted by itself, by `*` (full access) or by `<resource>:*`
