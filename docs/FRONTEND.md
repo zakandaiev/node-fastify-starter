@@ -307,8 +307,9 @@ answers a form `415`.
 - `413`: over 16 KB of text, 50 fields and files, or 12 MB in all; a proxy's `413` has no envelope. `503` with
   `Retry-After`: busy with other uploads. A refused form stores nothing.
 
-`avatarUrl` is the full address of the file under `/upload/`, or `null`. An address never changes its content and is
-cached for a year: show the latest `avatarUrl`, never a cache-busting query. Whoever has the address gets the file. A
+`avatarUrl` is the full address of the file, under `/upload/` or in an S3 bucket, or `null`. An address never changes
+its content and is cached for a year: show the latest `avatarUrl`, never a cache-busting query. Whoever has the address
+gets the file. An S3 address is signed and lives 3.5 days at least: keep it no longer, take a fresh one from the API. A
 provider's picture fills an empty avatar a moment after a sign-up, a merge or a link.
 
 ## Notifications
@@ -457,8 +458,8 @@ await fetch('/api/v1/users/me/phone/code', {
   proxy passes the page's `Origin` on: add the dev server (`http://localhost:5173`) to `APP_CORS_ORIGINS`, or name it in
   `APP_HOST` behind a proxy. Without a proxy, fetch the API with `credentials: 'include'`, or no cookie is sent or kept.
 - **Proxy**: forward the address of the browser and keep `Host`, or every device that reaches the dev server counts as
-  this machine. `avatarUrl` is built on `APP_PROTOCOL` and `APP_HOST`: when they name the dev server, proxy `/upload`
-  too. `ws: true` passes a socket on.
+  this machine. On the disk, `avatarUrl` is built on `APP_PROTOCOL` and `APP_HOST`: when they name the dev server, proxy
+  `/upload` too. `ws: true` passes a socket on.
 
 ```js
 // vite.config.js

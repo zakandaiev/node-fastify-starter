@@ -3,6 +3,7 @@ import {
   REDIRECT_PATH_MAX_LENGTH,
   URL_MAX_LENGTH,
   ipInCidr,
+  isBaseUrl,
   isCidr,
   isEmail,
   isHostname,
@@ -11,6 +12,8 @@ import {
   isNativeRedirectUri,
   isPhone,
   isPrivateAddress,
+  isS3Bucket,
+  isS3Region,
   isSafeRedirectPath,
   isSecureWebUrl,
   isWebUrl,
@@ -28,6 +31,9 @@ const NUL = String.fromCharCode(0);
 const DEL = String.fromCharCode(0x7F);
 const TAB = String.fromCharCode(9);
 const LINE_FEED = String.fromCharCode(10);
+const CARRIAGE_RETURN = String.fromCharCode(13);
+const NO_BREAK_SPACE = String.fromCharCode(0xA0);
+const NEXT_LINE = String.fromCharCode(0x85);
 const BACKSLASH = String.fromCharCode(0x5C);
 const SCRIPT_URL = ['javascript', 'alert(1)'].join(':');
 
@@ -567,6 +573,63 @@ describe('isSecureWebUrl', () => {
   });
 });
 
+describe('isBaseUrl', () => {
+  test('takes an http or https address other paths are joined to, with a path or without one', () => {
+    assertAll(isBaseUrl, [
+      'https://s3.eu-central-1.amazonaws.com',
+      'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
+      'http://127.0.0.1:9000',
+      'https://storage.example.com/s3',
+      'https://api-gateway.kyivstar.ua/sandbox/rest/v1',
+    ], true);
+  });
+
+  test('refuses a query, a fragment and a closing slash, which would end up inside the joined path, empty ones too: search and hash read them empty', () => {
+    assertAll(isBaseUrl, [
+      'https://s3.test?x=1',
+      'https://s3.test#x',
+      'https://s3.test?',
+      'https://s3.test#',
+      'https://s3.test/?',
+      'https://s3.test/#',
+      'https://storage.example.com/s3?',
+      'https://s3.test/',
+      'https://storage.example.com/s3/',
+    ], false);
+    assert.deepEqual([new URL('https://s3.test?').search, new URL('https://s3.test#').hash], ['', '']);
+  });
+
+  test('refuses a backslash, which URL reads as a slash: a closing one would end up inside the joined path', () => {
+    assertAll(isBaseUrl, ['https://s3.test\\', 'https://storage.example.com/s3\\', 'https://s3.test\\s3'], false);
+    assert.equal(new URL('https://s3.test\\').href, 'https://s3.test/');
+  });
+
+  test('refuses whitespace and controls anywhere: URL drops them at the ends, and tabs and line breaks everywhere, so a closing slash would hide behind them', () => {
+    assertAll(isBaseUrl, [
+      'https://s3.test/ ',
+      'https://s3.test ',
+      ' https://s3.test',
+      `https://s3.test/${TAB}`,
+      `https://s3.test/${LINE_FEED}`,
+      `https://s3.test/${CARRIAGE_RETURN}${LINE_FEED}`,
+      `https://s3.test/s3${TAB}`,
+      'https://s3.test/a b',
+      `https://s3.test/s3${NUL}`,
+      `${NUL}https://s3.test`,
+      `https://s3.test/a${NUL}b`,
+      `https://s3.test/s3${DEL}`,
+      `https://s3.test/s3${NEXT_LINE}`,
+      `https://s3.test/s3${NO_BREAK_SPACE}`,
+    ], false);
+    assert.deepEqual([new URL('https://s3.test/ ').href, new URL(`https://s3.test/${LINE_FEED}`).href], ['https://s3.test/', 'https://s3.test/']);
+  });
+
+  test('refuses credentials, another scheme, what is not an address and what is not a string, though its text would be one', () => {
+    assertAll(isBaseUrl, ['https://user:pass@s3.test', 'https://user@s3.test', 'ftp://s3.test', 's3.test', 'not a url', ''], false);
+    assertAll(isBaseUrl, [...NOT_STRINGS, ['https://s3.test'], { toString: () => 'https://s3.test' }, new URL('https://s3.test')], false);
+  });
+});
+
 describe('isNativeRedirectUri', () => {
   test('takes an https app link and a URL of a private-use scheme named by a reverse domain, in the form URL writes them', () => {
     assertAll(isNativeRedirectUri, [
@@ -699,5 +762,65 @@ describe('isSafeRedirectPath', () => {
     const inputs = [`/${'a'.repeat(HOSTILE_LENGTH)}`, '/'.repeat(HOSTILE_LENGTH), `/${BACKSLASH.repeat(HOSTILE_LENGTH)}`];
 
     assert.ok(measure(() => assertAll(isSafeRedirectPath, inputs, false)) < INSTANT_MS);
+  });
+});
+
+describe('isS3Region', () => {
+  test('takes lower-case letters, digits and inner hyphens, as AWS, R2, MinIO and Garage name a region', () => {
+    assertAll(isS3Region, ['eu-central-1', 'us-east-1', 'us-gov-west-1', 'auto', 'garage'], true);
+  });
+
+  test('refuses upper case, a hyphen first or last, any other character, a space or a line feed around it and an empty text', () => {
+    assertAll(isS3Region, [
+      '',
+      'EU',
+      'Eu-central-1',
+      '-eu',
+      'eu-',
+      'eu_central_1',
+      'eu central 1',
+      'eu-central-1/s3',
+      ' us-east-1',
+      'us-east-1 ',
+      `us-east-1${LINE_FEED}`,
+      'eu-центр-1',
+    ], false);
+  });
+
+  test('refuses what is not a string, though its text would be a region', () => {
+    assertAll(isS3Region, [...NOT_STRINGS, 42, ['us-east-1'], { toString: () => 'us-east-1' }], false);
+  });
+});
+
+describe('isS3Bucket', () => {
+  test('takes 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last', () => {
+    assertAll(isS3Bucket, ['abc', '123', 'my-bucket', 'a.b-c', '1.2.3', 'logs.example.com', 'nfs-test-0194d6a4-7c3e-7d5f-8a9b-0c1d2e3f4a5b', 'a'.repeat(63)], true);
+  });
+
+  test('refuses a name too short or too long, upper case, a dot or a hyphen first or last, "..", any other character and an IPv4 address', () => {
+    assertAll(isS3Bucket, [
+      '',
+      'ab',
+      'a'.repeat(64),
+      'My-Bucket',
+      'MYBUCKET',
+      '-bucket',
+      'bucket-',
+      '.bucket',
+      'bucket.',
+      'a..b',
+      'logs..example.com',
+      'my_bucket',
+      'my bucket',
+      'bucket/uploads',
+      `bucket${LINE_FEED}`,
+      'bücket',
+      '192.168.1.1',
+      '10.0.0.1',
+    ], false);
+  });
+
+  test('refuses what is not a string, though its text would be a name', () => {
+    assertAll(isS3Bucket, [...NOT_STRINGS, 123456, ['my-bucket'], { toString: () => 'my-bucket' }], false);
   });
 });

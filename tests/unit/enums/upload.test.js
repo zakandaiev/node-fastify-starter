@@ -1,5 +1,6 @@
 import { FILE_CHECK } from '#enums/file-check.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
+import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import { camelToSnakeKey } from '#utils/case.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -34,5 +35,16 @@ describe('IMAGE_PROFILE', () => {
 
   test('every name is its profile in upper snake case', () => {
     Object.entries(IMAGE_PROFILE).forEach(([name, profile]) => assert.equal(name, toEnumName(profile)));
+  });
+});
+
+describe('STORAGE_DRIVER', () => {
+  test('names the drivers of config.upload.storage: the disk of the app and S3', () => {
+    assert.deepEqual(STORAGE_DRIVER, { LOCAL: 'local', S3: 's3' });
+    assert.ok(Object.isFrozen(STORAGE_DRIVER));
+  });
+
+  test('every name is its driver in upper snake case', () => {
+    Object.entries(STORAGE_DRIVER).forEach(([name, driver]) => assert.equal(name, toEnumName(driver)));
   });
 });

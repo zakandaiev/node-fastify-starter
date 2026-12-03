@@ -1,7 +1,8 @@
-import { IMAGE_OUTPUT_FORMATS } from '#core/image/profile.js';
+import { toContentDisposition } from '#core/storage/disposition.js';
 import { STORAGE_KEY_MAX_LENGTH, STORAGE_KEY_REGEXP } from '#core/storage/key.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
+import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import { pathParams } from '#schemas/common/request.js';
 import { convertStringToMs } from '#utils/date.js';
 import fastifyStatic from '@fastify/static';
@@ -9,15 +10,9 @@ import fp from 'fastify-plugin';
 import nodePath from 'node:path';
 
 // Another driver serves its files from an address of its own.
-const SERVED_DRIVER = 'local';
+const SERVED_DRIVER = STORAGE_DRIVER.LOCAL;
 
 const PUBLIC_PREFIX = '/';
-
-const INLINE = 'inline';
-const ATTACHMENT = 'attachment';
-
-// Only an image the app has encoded itself is shown in place: any other file is saved, never opened on this origin.
-const INLINE_EXTENSIONS = Object.freeze(Object.values(IMAGE_OUTPUT_FORMATS).map(({ extension }) => extension));
 
 const FILE_HEADERS = Object.freeze({
   [HEADER.X_CONTENT_TYPE_OPTIONS]: 'nosniff',
@@ -45,9 +40,7 @@ function readExtension(filePath) {
 function setFileHeaders(reply, filePath) {
   reply.headers({
     ...FILE_HEADERS,
-    [HEADER.CONTENT_DISPOSITION]: INLINE_EXTENSIONS.includes(readExtension(filePath))
-      ? INLINE
-      : ATTACHMENT,
+    [HEADER.CONTENT_DISPOSITION]: toContentDisposition(readExtension(filePath)),
   });
 }
 

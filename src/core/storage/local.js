@@ -1,6 +1,14 @@
+import {
+  assertListOptions,
+  assertStorageBytes,
+  assertStorageKey,
+  STORAGE_OPERATION,
+  STORAGE_SIGNATURE,
+  toStorageError,
+} from '#core/storage/adapter.js';
 import { isStorageKey } from '#core/storage/key.js';
-import { isNonEmptyString, isPositiveInteger, isString } from '#utils/type.js';
-import { isWebUrl } from '#utils/validate.js';
+import { isNonEmptyString, isString } from '#utils/type.js';
+import { isBaseUrl } from '#utils/validate.js';
 import {
   access,
   mkdir,
@@ -10,7 +18,6 @@ import {
   unlink,
 } from 'node:fs/promises';
 import nodePath from 'node:path';
-import { isUint8Array } from 'node:util/types';
 
 // "x": the open fails on a file that is there, so a key is never written over.
 const NEW_FILE_FLAG = 'wx';
@@ -19,23 +26,7 @@ const NEW_FILE_FLAG = 'wx';
 const MISSING_CODES = Object.freeze(['ENOENT', 'ENOTDIR']);
 const UNKNOWN_CODE = 'UNKNOWN';
 
-const OPERATION = Object.freeze({
-  WRITE: 'write a file',
-  READ: 'read a file',
-  DELETE: 'delete a file',
-  CHECK: 'check a file',
-  LIST: 'list the files',
-});
-
-const SIGNATURE = Object.freeze({
-  FACTORY: 'createLocalStorage({ root, publicPath, baseUrl })',
-  PUT: 'storage.put(key, bytes)',
-  GET: 'storage.get(key)',
-  DELETE: 'storage.delete(key)',
-  EXISTS: 'storage.exists(key)',
-  LIST: 'storage.list({ after, limit })',
-  URL: 'storage.url(key)',
-});
+const FACTORY_SIGNATURE = 'createLocalStorage({ root, publicPath, baseUrl })';
 
 // A listing sorts the names it holds and keeps the smallest once they pass this many times its limit: memory stays
 // bounded, and a sort comes once for each limit of names, not for each name.
@@ -43,32 +34,28 @@ const LIST_BUFFER_FACTOR = 2;
 
 // Segments of letters, digits, "_" and "-": an address that needs no encoding, and no dot segment to lead out of it.
 const PUBLIC_PATH_REGEXP = /^(?:\/[\w-]+)+\/$/;
-const URL_PATH_SEPARATOR = '/';
 
 function assertOptions({ root, publicPath, baseUrl }) {
   if (!isNonEmptyString(root) || !nodePath.isAbsolute(root)) {
-    throw new TypeError(`${SIGNATURE.FACTORY} requires root to be an absolute path: a relative one would follow the working directory of the process`);
+    throw new TypeError(`${FACTORY_SIGNATURE} requires root to be an absolute path: a relative one would follow the working directory of the process`);
   }
 
   if (!isString(publicPath) || !PUBLIC_PATH_REGEXP.test(publicPath)) {
-    throw new TypeError(`${SIGNATURE.FACTORY} requires publicPath to start and end with "/" and to hold segments of letters, digits, "_" and "-", such as "/upload/"`);
+    throw new TypeError(`${FACTORY_SIGNATURE} requires publicPath to start and end with "/" and to hold segments of letters, digits, "_" and "-", such as "/upload/"`);
   }
 
-  if (!isWebUrl(baseUrl) || baseUrl.endsWith(URL_PATH_SEPARATOR)) {
-    throw new TypeError(`${SIGNATURE.FACTORY} requires baseUrl to be an http or https URL that does not end with "/", such as config.app.url`);
-  }
-}
-
-function assertKey(key, signature) {
-  if (!isStorageKey(key)) {
-    throw new TypeError(`${signature} requires a key made by toStorageKey(extension)`);
+  if (!isBaseUrl(baseUrl)) {
+    throw new TypeError(`${FACTORY_SIGNATURE} requires baseUrl to pass isBaseUrl(), as config.app.url does`);
   }
 }
 
-// The text of an error of fs names the path, and with it the UUID of the file: an alert told by its message would
-// never repeat.
-function toStorageError(operation, error) {
-  return new Error(`Storage failed to ${operation}: ${error?.code ?? UNKNOWN_CODE}`, { cause: error });
+// The text of an error of fs names the path, and with it the UUID of the file: only its code goes into the message.
+function toFileError(operation, error) {
+  const code = isNonEmptyString(error?.code)
+    ? error.code
+    : UNKNOWN_CODE;
+
+  return toStorageError(operation, code, error);
 }
 
 function toFilePath(state, key) {
@@ -114,35 +101,32 @@ async function runOnFile(operation, action, missingResult) {
       return missingResult;
     }
 
-    throw toStorageError(operation, error);
+    throw toFileError(operation, error);
   }
 }
 
 async function put(state, key, bytes) {
-  assertKey(key, SIGNATURE.PUT);
-
-  if (!isUint8Array(bytes)) {
-    throw new TypeError(`${SIGNATURE.PUT} requires the bytes of the file as a Buffer or a Uint8Array`);
-  }
+  assertStorageKey(key, STORAGE_SIGNATURE.PUT);
+  assertStorageBytes(bytes);
 
   try {
     await prepareRoot(state);
     await writeNewFile(toFilePath(state, key), bytes);
   } catch (error) {
-    throw toStorageError(OPERATION.WRITE, error);
+    throw toFileError(STORAGE_OPERATION.WRITE, error);
   }
 }
 
 async function get(state, key) {
-  assertKey(key, SIGNATURE.GET);
+  assertStorageKey(key, STORAGE_SIGNATURE.GET);
 
-  return runOnFile(OPERATION.READ, () => readFile(toFilePath(state, key)), null);
+  return runOnFile(STORAGE_OPERATION.READ, () => readFile(toFilePath(state, key)), null);
 }
 
 async function remove(state, key) {
-  assertKey(key, SIGNATURE.DELETE);
+  assertStorageKey(key, STORAGE_SIGNATURE.DELETE);
 
-  return runOnFile(OPERATION.DELETE, async () => {
+  return runOnFile(STORAGE_OPERATION.DELETE, async () => {
     await unlink(toFilePath(state, key));
 
     return true;
@@ -150,9 +134,9 @@ async function remove(state, key) {
 }
 
 async function exists(state, key) {
-  assertKey(key, SIGNATURE.EXISTS);
+  assertStorageKey(key, STORAGE_SIGNATURE.EXISTS);
 
-  return runOnFile(OPERATION.CHECK, async () => {
+  return runOnFile(STORAGE_OPERATION.CHECK, async () => {
     await access(toFilePath(state, key));
 
     return true;
@@ -224,16 +208,16 @@ async function readKeys(dir, { after, limit }) {
   }
 }
 
-async function list(state, { after = null, limit } = {}) {
-  if (!isPositiveInteger(limit) || (after !== null && !isStorageKey(after))) {
-    throw new TypeError(`${SIGNATURE.LIST} requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)`);
-  }
+// The signal is read outside runOnFile: the reason of an abort is thrown as it is, not as a failure of the disk.
+async function list(state, { after = null, limit, signal } = {}) {
+  assertListOptions({ after, limit, signal });
+  signal?.throwIfAborted();
 
-  return runOnFile(OPERATION.LIST, async () => readKeys(await opendir(state.root), { after, limit }), []);
+  return runOnFile(STORAGE_OPERATION.LIST, async () => readKeys(await opendir(state.root), { after, limit }), []);
 }
 
 function url(state, key) {
-  assertKey(key, SIGNATURE.URL);
+  assertStorageKey(key, STORAGE_SIGNATURE.URL);
 
   return `${state.urlPrefix}${key}`;
 }

@@ -902,9 +902,22 @@
 - `REQUEST_PARTS`
 - `mapRequestSchemas(routeSchema, transform)`
 
+## #core/storage/adapter.js
+
+- `STORAGE_OPERATION`
+- `STORAGE_SIGNATURE`
+- `assertListOptions({ after, limit, signal } = {})`
+- `assertStorageBytes(bytes)`
+- `assertStorageKey(key, signature)`
+- `toStorageError(operation, reason, cause)`
+
 ## #core/storage/cleanup.js
 
 - `async removeOrphanFiles({ settings, signal, cursor = null } = {})`
+
+## #core/storage/disposition.js
+
+- `toContentDisposition(extension)`
 
 ## #core/storage/index.js
 
@@ -921,6 +934,10 @@
 ## #core/storage/local.js
 
 - `createLocalStorage({ root, publicPath, baseUrl } = {})`
+
+## #core/storage/s3.js
+
+- `createS3Storage({ s3, maxAge, urlTtl, timeout } = {})`
 
 ## #core/task/drain.js
 
@@ -1056,7 +1073,7 @@
 - `encodeBase64Url(value)`
 - `encodeFormValue(text)`
 - `encodeHex(value)`
-- `encodeUrlComponent(text)`
+- `encodeUrlComponent(text, { isStrict = false } = {})`
 - `encodeUrlPath(text)`
 - `isBase64Url(value)`
 - `isHex(value)`
@@ -1102,6 +1119,7 @@
 - `MIME_WHITELIST`
 - `detectMime(bytes)`
 - `extFromMime(mime)`
+- `mimeFromExt(extension)`
 - `toMimeEssence(mime)`
 
 ## #utils/object.js
@@ -1164,6 +1182,15 @@
 - `toJsonTree(value)`
 - `writeValueText(value, format)`
 
+## #utils/sigv4.js
+
+- `PRESIGN_EXPIRES_MAX_SECONDS`
+- `UNSIGNED_PAYLOAD`
+- `isCredentialScopePart(value)`
+- `isS3Endpoint(value)`
+- `presignUrl({ method, url, query = {}, credentials, region, service, date, expiresIn } = {})`
+- `signRequest({ method, url, query = {}, headers = {}, payloadHash, credentials, region, service, date } = {})`
+
 ## #utils/sse.js
 
 - `SERVER_EVENT_COMMENT`
@@ -1176,6 +1203,7 @@
 - `convertStringToBytes(value)`
 - `cutAddressTail(value, mark = '')`
 - `cutAddressTails(value)`
+- `decodeXmlEntities(text)`
 - `escapeHtml(value)`
 - `escapeLikePattern(value)`
 - `escapeRegExp(value)`
@@ -1218,6 +1246,7 @@
 - `REDIRECT_PATH_MAX_LENGTH`
 - `URL_MAX_LENGTH`
 - `ipInCidr(address, cidr)`
+- `isBaseUrl(value)`
 - `isCidr(value)`
 - `isEmail(value)`
 - `isHostname(value)`
@@ -1226,6 +1255,8 @@
 - `isNativeRedirectUri(value)`
 - `isPhone(value, options)`
 - `isPrivateAddress(address)`
+- `isS3Bucket(value)`
+- `isS3Region(value)`
 - `isSafeRedirectPath(value)`
 - `isSecureWebUrl(value)`
 - `isWebUrl(value)`

@@ -4,6 +4,7 @@ import {
   convertStringToBytes,
   cutAddressTail,
   cutAddressTails,
+  decodeXmlEntities,
   escapeHtml,
   escapeLikePattern,
   escapeRegExp,
@@ -407,6 +408,61 @@ describe('stripHtml', () => {
       const { result, elapsedMs } = measure(() => stripHtml(html));
 
       assert.equal(result, expected);
+      assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
+    });
+  });
+});
+
+describe('decodeXmlEntities', () => {
+  test('decodes the five entities XML predefines', () => {
+    assert.equal(decodeXmlEntities('&amp; &lt; &gt; &quot; &apos;'), '& < > " \'');
+    assert.equal(decodeXmlEntities('<Key>a&amp;b&lt;c&gt;.png</Key>'), '<Key>a&b<c>.png</Key>');
+  });
+
+  test('decodes a reference to a character, decimal or hex in either case of its digits, as S3 and MinIO write them', () => {
+    assert.equal(decodeXmlEntities('&#34;9b2cf535f27731c974343645a3985328&#34;'), '"9b2cf535f27731c974343645a3985328"');
+    assert.equal(decodeXmlEntities('&#39;&#x9;&#xA;&#xD;&#13;&#10;'), '\'\t\n\r\r\n');
+    assert.equal(decodeXmlEntities('&#x22;&#x2a;&#x2A;&#0034;&#x0022;'), '"**""');
+  });
+
+  test('decodes a character outside the basic plane into its surrogate pair', () => {
+    assert.equal(decodeXmlEntities('&#x1F600; &#128512;'), `${GRIN} ${GRIN}`);
+    assert.equal(decodeXmlEntities('&#x10FFFF;'), String.fromCodePoint(0x10FFFF));
+  });
+
+  test('leaves a reference to what XML 1.0 does not call a character as written: NUL, a control, a surrogate, U+FFFE, U+FFFF, past U+10FFFF', () => {
+    const text = '&#0; &#x0; &#1; &#x1F; &#xD800; &#xDFFF; &#55296; &#xFFFE; &#xFFFF; &#x110000; &#1114112; &#99999999999999999999;';
+
+    assert.equal(decodeXmlEntities(text), text);
+  });
+
+  test('leaves any other entity, one in another case, an unfinished one and a malformed reference as written', () => {
+    const text = '&nbsp; &copy; &AMP; &Quot; &amp &lt &#34 &#; &#x; &#X22; &#xG; &#-1; &#+34; &# 34; &#12a; & &&';
+
+    assert.equal(decodeXmlEntities(text), text);
+  });
+
+  test('decodes once: an escaped entity becomes the entity, not the character', () => {
+    assert.equal(decodeXmlEntities('&amp;lt; &amp;#34; &amp;amp;'), '&lt; &#34; &amp;');
+    assert.equal(decodeXmlEntities('&#38;lt;'), '&lt;');
+  });
+
+  test('leaves a text without entities as it is', () => {
+    assert.equal(decodeXmlEntities(''), '');
+    assert.equal(decodeXmlEntities('0194c3a2-7b1e-7f00-8000-0123456789ab.webp'), '0194c3a2-7b1e-7f00-8000-0123456789ab.webp');
+  });
+
+  test('requires a string', () => {
+    [null, undefined, 34, ['&amp;'], Buffer.from('&amp;'), { toString: () => '&amp;' }].forEach((value) => {
+      assert.throws(() => decodeXmlEntities(value), { name: 'TypeError', message: 'decodeXmlEntities(text) requires a string' }, inspect(value));
+    });
+  });
+
+  test('reads a hostile text in linear time: unfinished references and long runs of digits', () => {
+    [`&#${'1'.repeat(HOSTILE_REPEATS)}`, '&#1'.repeat(HOSTILE_REPEATS), '&amp'.repeat(HOSTILE_REPEATS), `&#x${'f'.repeat(HOSTILE_REPEATS)};`].forEach((text) => {
+      const { result, elapsedMs } = measure(() => decodeXmlEntities(text));
+
+      assert.equal(result, text);
       assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
     });
   });

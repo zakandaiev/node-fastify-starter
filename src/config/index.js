@@ -37,7 +37,7 @@ export function createConfig(env) {
     oauth: createOauthConfig(env),
     apiKey: createApiKeyConfig(),
     http: createHttpConfig(),
-    upload: createUploadConfig(),
+    upload: createUploadConfig(env),
     notification: createNotificationConfig(env),
     verification: createVerificationConfig(),
     realtime: createRealtimeConfig(),

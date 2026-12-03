@@ -1,6 +1,6 @@
 import { cutAddressTail, normalizeEmail, normalizePhone } from '#utils/string.js';
 import { isNonEmptyString, isString, toString } from '#utils/type.js';
-import { BlockList, isIP } from 'node:net';
+import { BlockList, isIP, isIPv4 } from 'node:net';
 
 export const EMAIL_MAX_LENGTH = 254;
 // Minimal on purpose: the real filter is the delivery of a message. A label of the domain holds what a host takes, as
@@ -25,6 +25,12 @@ const REDIRECT_PATH_REGEXP = /^\/(?!\/)[\x21-\x5b\x5d-\x7e]*$/;
 // pathname "//evil.com", which a page that redirects to its pathname sends to another host.
 const DOT_SEGMENT_REGEXP = /^(?:\.|%2e){1,2}$/i;
 const PATH_SEPARATOR = '/';
+const BACKSLASH = '\\';
+const WHITESPACE_OR_CONTROL_REGEXP = /[\s\p{Cc}]/v;
+
+const S3_REGION_REGEXP = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+// The general naming rules of AWS for a bucket, its reserved prefixes and suffixes aside.
+const S3_BUCKET_REGEXP = /^(?!.*\.\.)[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
 const LOCALHOST = 'localhost';
 const IPV6_HOSTNAME_REGEXP = /^\[(.*)\]$/;
@@ -260,6 +266,18 @@ export function isSecureWebUrl(value) {
   return protocol === HTTPS_PROTOCOL || isLoopbackHostname(hostname);
 }
 
+// An address other paths are joined to: a query, a fragment or a closing slash would end up inside the joined path. The
+// marks are sought in the text: an empty query or fragment leaves search and hash empty, URL reads a backslash as a
+// slash, and it drops the spaces and controls a closing slash could hide behind.
+export function isBaseUrl(value) {
+  return isWebUrl(value)
+    && !WHITESPACE_OR_CONTROL_REGEXP.test(value)
+    && !value.includes(QUERY_MARK)
+    && !value.includes(FRAGMENT_MARK)
+    && !value.includes(BACKSLASH)
+    && !value.endsWith(PATH_SEPARATOR);
+}
+
 // Where a native app takes back the end of its sign-in: an https app link, or a private-use scheme named by a reverse
 // domain name (RFC 8252 §7.1), which no browser or system scheme is. Only in the form URL writes it, so the app gets back
 // its own string; there an empty query or fragment keeps its mark, while search and hash read empty.
@@ -288,4 +306,12 @@ export function isSafeRedirectPath(value) {
     && value.length <= REDIRECT_PATH_MAX_LENGTH
     && REDIRECT_PATH_REGEXP.test(value)
     && !hasDotSegment(value);
+}
+
+export function isS3Region(value) {
+  return isString(value) && S3_REGION_REGEXP.test(value);
+}
+
+export function isS3Bucket(value) {
+  return isString(value) && S3_BUCKET_REGEXP.test(value) && !isIPv4(value);
 }

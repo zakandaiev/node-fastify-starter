@@ -75,6 +75,14 @@ jobs:
       - name: Set the password of Redis
         run: docker exec ${{ job.services.redis.id }} redis-cli CONFIG SET requirepass redis
 
+      # A service container takes no command, and MinIO starts on "server /data": the tests reach it at a fixed address.
+      - name: Start MinIO
+        run: |
+          docker run --detach --publish 127.0.0.1:9000:9000 \
+            --env MINIO_ROOT_USER=minioadmin --env MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+          timeout 60 sh -c 'until curl --fail --silent --show-error http://127.0.0.1:9000/minio/health/live; do sleep 1; done'
+
       - run: npm ci
 
       - run: npm test

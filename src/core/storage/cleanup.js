@@ -95,20 +95,34 @@ async function walkBatches(batches, index, walk) {
   return walkBatches(batches, index + 1, { ...walk, count, cursor: batches[index].at(-1) });
 }
 
+// A stop or the deadline heard during the listing ends the run as one heard between batches does: capped, the rest left
+// to the next run.
+async function listKeys(listing) {
+  try {
+    return { keys: await getStorage().list(listing), isStopped: false };
+  } catch (error) {
+    if (listing.signal?.aborted && error === listing.signal.reason) {
+      return { keys: [], isStopped: true };
+    }
+
+    throw error;
+  }
+}
+
 export async function removeOrphanFiles({ settings, signal, cursor = null } = {}) {
   assertRun({ settings, signal, cursor });
 
   const { batchSize, maxBatches, minAge } = settings;
   const limit = batchSize * maxBatches;
   const nowMs = (await now()).getTime();
-  const keys = await getStorage().list({ after: cursor, limit });
-  const walked = await walkBatches(chunk(keys, batchSize), 0, {
+  const listed = await listKeys({ after: cursor, limit, signal });
+  const walked = await walkBatches(chunk(listed.keys, batchSize), 0, {
     signal,
     age: { nowMs, minAgeMs: convertStringToMs(minAge) },
     count: 0,
     cursor,
   });
-  const isCapped = walked.isStopped || keys.length === limit;
+  const isCapped = listed.isStopped || walked.isStopped || listed.keys.length === limit;
 
   return {
     count: walked.count,

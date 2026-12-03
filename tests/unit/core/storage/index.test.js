@@ -1,3 +1,4 @@
+import { createUploadConfig } from '#config/upload.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createStorage, getStorage } from '#core/storage/index.js';
 import { toStorageKey } from '#core/storage/key.js';
@@ -14,6 +15,14 @@ import { after, describe, test } from 'node:test';
 const BASE_URL = 'https://app.test';
 const SECTION = Object.freeze({ driver: 'local', publicPath: '/upload/', maxAge: '365d' });
 const METHODS = ['put', 'get', 'delete', 'exists', 'list', 'url'];
+
+const S3_ENV = Object.freeze({
+  APP_S3_ENDPOINT: 'http://127.0.0.1:9000',
+  APP_S3_REGION: 'us-east-1',
+  APP_S3_BUCKET: 'nfs-unit-bucket',
+  APP_S3_ACCESS_KEY_ID: 'unit-access-key',
+  APP_S3_SECRET_ACCESS_KEY: 'unit-secret-key',
+});
 
 const log = Object.freeze({});
 
@@ -66,16 +75,37 @@ describe('createStorage', () => {
   });
 
   test('refuses a driver it does not know, a name of the prototype of an object included', () => {
-    const drivers = [undefined, null, '', 's3', 'Local', 'LOCAL', ' local', 'local ', 1, '__proto__', 'constructor', 'toString', 'hasOwnProperty', { toString: () => 'local' }];
+    const drivers = [undefined, null, '', 'gcs', 'S3', 'Local', 'LOCAL', ' local', 'local ', 's3 ', 1, '__proto__', 'constructor', 'toString', 'hasOwnProperty', { toString: () => 'local' }];
 
     drivers.forEach((driver) => {
       assert.throws(() => createStorage({ ...SECTION, root: createRootPath(), driver }, { baseUrl: BASE_URL }), {
         name: 'TypeError',
-        message: /^config\.upload\.storage requires a driver of local: received /,
+        message: /^config\.upload\.storage requires a driver of local, s3: received /,
       });
     });
 
-    assert.throws(() => createStorage({ ...SECTION, root: createRootPath(), driver: 's3' }), /received 's3'$/);
+    assert.throws(() => createStorage({ ...SECTION, root: createRootPath(), driver: 'gcs' }), /received 'gcs'$/);
+  });
+
+  test('makes the adapter of S3 for the driver "s3", from the section the config gives with the settings of the env, and touches no disk for it', () => {
+    const section = { ...createUploadConfig(S3_ENV).storage, root: createRootPath() };
+    const storage = createStorage(section, { baseUrl: BASE_URL });
+    const key = toStorageKey('webp');
+    const address = new URL(storage.url(key));
+
+    assert.ok(Object.isFrozen(storage));
+    assert.deepEqual(Object.keys(storage).toSorted(), METHODS.toSorted());
+    assert.equal(`${address.origin}${address.pathname}`, `${S3_ENV.APP_S3_ENDPOINT}/${S3_ENV.APP_S3_BUCKET}/${key}`);
+    assert.equal(address.searchParams.get('X-Amz-SignedHeaders'), 'host');
+    assert.equal(existsSync(section.root), false);
+  });
+
+  test('refuses at once an S3 section its driver cannot work with', () => {
+    const { storage: section } = createUploadConfig(S3_ENV);
+
+    assert.throws(() => createStorage({ ...section, s3: null }, { baseUrl: BASE_URL }), { name: 'TypeError', message: /requires s3, the settings/ });
+    assert.throws(() => createStorage({ ...section, s3: { ...section.s3, bucket: 'No_Bucket' } }, { baseUrl: BASE_URL }), { name: 'TypeError', message: /requires s3\.bucket/ });
+    assert.throws(() => createStorage({ ...section, urlTtl: '8d' }, { baseUrl: BASE_URL }), { name: 'TypeError', message: /requires urlTtl in whole seconds/ });
   });
 
   test('refuses at once a section its driver cannot work with', () => {

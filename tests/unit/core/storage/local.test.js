@@ -29,8 +29,9 @@ const PADDING = 'xx';
 const BYTES = Buffer.from('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n', 'latin1');
 const OTHER_BYTES = Buffer.from('%PDF-2.0\n', 'latin1');
 
-const LIST_SIGNATURE = 'storage.list({ after, limit })';
+const LIST_SIGNATURE = 'storage.list({ after, limit, signal })';
 const LIST_REFUSAL = `${LIST_SIGNATURE} requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)`;
+const SIGNAL_REFUSAL = `${LIST_SIGNATURE} requires signal to be an AbortSignal`;
 
 // More than twice the limit of the listings that read them: the names held are sorted and cut on the way.
 const MANY_KEYS = 30;
@@ -183,17 +184,32 @@ describe('createLocalStorage', () => {
     });
   });
 
-  test('requires the base URL of the app, which the public path follows', () => {
+  test('requires the base URL of the app, which the public path follows, as isBaseUrl() takes it', () => {
     const root = createRootPath();
 
     ['https://app.test', 'http://127.0.0.1:4173', 'https://api.example.com:8443'].forEach((baseUrl) => {
       assert.doesNotThrow(() => createLocalStorage({ root, publicPath: PUBLIC_PATH, baseUrl }));
     });
 
-    [undefined, null, '', 'app.test', '//app.test', 'ftp://app.test', 'https://app.test/', 'https://user:secret@app.test', 'file:///srv/upload', 1].forEach((baseUrl) => {
+    [
+      undefined,
+      null,
+      '',
+      'app.test',
+      '//app.test',
+      'ftp://app.test',
+      'https://app.test/',
+      'https://app.test?',
+      'https://app.test#',
+      'https://app.test\\',
+      'https://app.test/ ',
+      'https://user:secret@app.test',
+      'file:///srv/upload',
+      1,
+    ].forEach((baseUrl) => {
       assert.throws(() => createLocalStorage({ root, publicPath: PUBLIC_PATH, baseUrl }), {
         name: 'TypeError',
-        message: 'createLocalStorage({ root, publicPath, baseUrl }) requires baseUrl to be an http or https URL that does not end with "/", such as config.app.url',
+        message: 'createLocalStorage({ root, publicPath, baseUrl }) requires baseUrl to pass isBaseUrl(), as config.app.url does',
       }, String(baseUrl));
     });
   });
@@ -433,7 +449,7 @@ describe('list', () => {
     await assertClosed(3);
   });
 
-  test('refuses a limit that is not a positive integer and an after that is not a key, before it reads anything', async (t) => {
+  test('refuses a limit that is not a positive integer, an after that is not a key and a signal that is not an AbortSignal, before it reads anything', async (t) => {
     const { storage } = openStorage();
 
     await storage.put(toStorageKey('png'), BYTES);
@@ -446,7 +462,27 @@ describe('list', () => {
       ...limits.map((limit) => assert.rejects(storage.list({ limit }), { name: 'TypeError', message: LIST_REFUSAL })),
       ...cursors.map((cursor) => assert.rejects(storage.list({ after: cursor, limit: 1 }), { name: 'TypeError', message: LIST_REFUSAL })),
       assert.rejects(storage.list(), { name: 'TypeError', message: LIST_REFUSAL }),
+      assert.rejects(storage.list({ limit: 1, signal: {} }), { name: 'TypeError', message: SIGNAL_REFUSAL }),
     ]);
+    assert.equal(reading.mock.callCount(), 0);
+  });
+
+  test('throws the reason of its signal once that has aborted, as it is and before it reads the root', async (t) => {
+    const { storage } = openStorage();
+    const [key] = await putKeys(storage, 1);
+    const controller = new AbortController();
+
+    assert.deepEqual(await storage.list({ limit: 1, signal: controller.signal }), [key]);
+
+    const reading = t.mock.method(await readDirPrototype(), 'read');
+
+    controller.abort();
+
+    await assert.rejects(storage.list({ limit: 1, signal: controller.signal }), (error) => {
+      assert.equal(error, controller.signal.reason);
+
+      return true;
+    });
     assert.equal(reading.mock.callCount(), 0);
   });
 });

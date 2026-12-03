@@ -55,6 +55,15 @@ after(() => rm(directory, REMOVE_OPTIONS));
 const STORAGE = Object.freeze({ ...createUploadConfig().storage });
 const BASE_URL = 'https://app.test';
 
+const S3_ENV = Object.freeze({
+  APP_S3_ENDPOINT: 'https://s3.eu-central-1.amazonaws.com',
+  APP_S3_REGION: 'eu-central-1',
+  APP_S3_BUCKET: 'nfs-unit-bucket',
+  APP_S3_ACCESS_KEY_ID: 'AKIAIOSFODNN7EXAMPLE',
+  APP_S3_SECRET_ACCESS_KEY: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+});
+const S3_STORAGE = createUploadConfig(S3_ENV).storage;
+
 const PDF = 'application/pdf';
 const WEBP = 'image/webp';
 
@@ -264,9 +273,21 @@ describe('multipart plugin', () => {
     assert.deepEqual(findLogLines(sink, STORAGE_MESSAGE).map((line) => [line.level, line.storage]), [[LOG_LEVEL.INFO, { driver: 'local', publicPath: '/upload/' }]]);
   });
 
+  test('says at the start that it stores in S3 by the driver and the bucket alone, never a key or the secret', async (t) => {
+    const sink = createLogSink();
+    const fastify = await buildDownApp(t, { logger: { level: 'info', stream: sink.stream }, upload: { storage: S3_STORAGE } });
+    const key = `${uuidv7()}.webp`;
+    const text = JSON.stringify(sink.lines);
+
+    assert.equal(fastify.context.storage, fastify.storage);
+    assert.equal(new URL(fastify.storage.url(key)).pathname, `/${S3_ENV.APP_S3_BUCKET}/${key}`);
+    assert.deepEqual(findLogLines(sink, STORAGE_MESSAGE).map((line) => [line.level, line.storage]), [[LOG_LEVEL.INFO, { driver: 's3', bucket: S3_ENV.APP_S3_BUCKET }]]);
+    [S3_ENV.APP_S3_ACCESS_KEY_ID, S3_ENV.APP_S3_SECRET_ACCESS_KEY].forEach((value) => assert.equal(text.includes(value), false));
+  });
+
   test('does not start with an upload section it cannot work with', async () => {
     await assert.rejects(buildTestApp({ upload: { maxParts: 0 } }), /^TypeError: config\.upload requires maxParts and maxActiveFiles to be positive integers$/);
-    await assert.rejects(buildTestApp({ upload: { storage: { ...STORAGE, maxAge: '0s' } } }), /config\.upload\.storage requires maxAge to be above zero/);
+    await assert.rejects(buildTestApp({ upload: { storage: { ...STORAGE, maxAge: '0s' } } }), /config\.upload\.storage requires maxAge, urlTtl, timeout to be above zero/);
     await assert.rejects(buildTestApp({ upload: { storage: { ...STORAGE, publicPath: 'upload' } } }), /requires publicPath/);
   });
 

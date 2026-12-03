@@ -560,12 +560,15 @@ The avatar of `PATCH /api/v1/users/me` is the only file field; the copy of a pro
 With no file field left, the machinery goes too: `src/plugins/180.multipart.js` and `serveUploads()` of
 `190.static.js`; `src/core/{upload,image,storage}/` and `src/core/schema/files.js`; the job `storage.cleanup`
 (`STORAGE_CLEANUP`, its record and settings, `assertFilesKept()`); `src/config/upload.js`,
-`src/enums/{image-profile,file-check}.js` and `STORAGE_KEY_COLUMNS`; `sharp` and `@fastify/multipart`; the `upload`
-volume, folder and ignores (`docker-compose.yml`, `Dockerfile`, `.gitignore`, `eslint.config.js`). This lists what still
-names them:
+`src/enums/{image-profile,file-check,storage-driver}.js` and `STORAGE_KEY_COLUMNS`; `src/utils/sigv4.js`, the
+`APP_S3_*` with `isS3Region()` and `isS3Bucket()` of `src/utils/validate.js`; what only S3 calls: `isBinary` of
+`fetchUpstream()` in `src/core/http/index.js`, `IF_NONE_MATCH`, `mimeFromExt()`, `decodeXmlEntities()` and `isStrict` of
+`encodeUrlComponent()`; `sharp` and `@fastify/multipart`; the `upload` volume, folder and ignores (`docker-compose.yml`,
+`Dockerfile`, `.gitignore`, `eslint.config.js`); the `minio` service and volume of `docker-compose.yml` and its step in
+`.github/workflows/ci.yml`. This lists what still names them:
 
 ```sh
-grep -rlE "#(core|config)/(upload|image|storage)|config\.upload|multipart|STORAGE_CLEANUP|PROCESS_UPLOAD_ROOT" src scripts tests
+grep -rlE "#(core|config)/(upload|image|storage)|config\.upload|multipart|STORAGE_CLEANUP|PROCESS_UPLOAD_ROOT|storage-driver|sigv4|SigV4|APP_S3|isS3|helper/s3|minio|MinIO|IF_NONE_MATCH|mimeFromExt|decodeXmlEntities" src scripts tests .env.example docker-compose.yml .github
 ```
 
 ## Back up the database
@@ -580,7 +583,8 @@ host that reaches the database: the starter runs none of it.
   and every query of its table waits behind it.
 - Without `--databases` the dump loads under any name, `_migrations` included. Add `--routines` and `--events` once a
   migration makes one.
-- `config.upload.storage.root` (`upload/` of the working directory) is copied right after the dump.
+- `config.upload.storage.root` (`upload/` of the working directory) is copied right after the dump. A bucket keeps
+  its own copies: turn on versioning, with a lifecycle rule that expires old versions, or a deleted file stays.
 
 Each night, from the scheduler of the host:
 

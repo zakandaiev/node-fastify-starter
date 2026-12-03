@@ -15,7 +15,8 @@ these must not change the code that uses them.
   providers in `src/config/oauth.js`, `ALERT_CHANNELS`, `NOTIFICATION_CHANNELS`, `NOTIFICATION_PROVIDERS` (who sends a
   channel's messages, in the order of its failover) and `STORAGE_DRIVERS` in `src/core/`.
 - A provider or a channel is on when its settings are there, and several may be on at once; the `web` channel of
-  notifications always is. The storage is the driver `config.upload.storage.driver` names (`local`).
+  notifications always is. The storage is the driver `config.upload.storage.driver` names (`local`, or `s3` once a
+  bucket is set).
 - What a module adds takes the same shape: `NOTIFICATION_TEMPLATES`, `TASK_HANDLERS`, `JOB_HANDLERS`, `HEALTH_CHECK`.
 
 ## Consequences

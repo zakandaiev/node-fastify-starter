@@ -13,7 +13,14 @@ import {
   removeTestUploads,
   toStorageKeyAt,
 } from '#root/tests/helper/multipart.js';
-import { mapSeries } from '#utils/async.js';
+import {
+  createTestBucket,
+  listObjectNames,
+  placeObject,
+  toMinioSettings,
+  toS3UploadSection,
+} from '#root/tests/helper/s3.js';
+import { createTimeoutError, mapSeries } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
 import assert from 'node:assert/strict';
@@ -28,6 +35,7 @@ import {
 } from 'node:test';
 
 const testDb = await createTestDb();
+const testBucket = await createTestBucket();
 const { up } = bindMigrator(testDb);
 
 const MIN_AGE = '1d';
@@ -72,9 +80,10 @@ function nameByUser(key) {
   return testDb.readRows('INSERT INTO users (id, avatar_key) VALUES (:id, :key)', { id: uuidv7(), key });
 }
 
-// A root of the test's own, and the storage of the context through "wrap" when a test needs to see its calls.
-function openStore(t, { wrap = (storage) => storage, level = 'warn' } = {}) {
-  const pool = testDb.open({ upload: createUploadSection() }, t);
+// A root of the test's own, or the storage of the upload section given, and the storage of the context through "wrap"
+// when a test needs to see its calls.
+function openStore(t, { wrap = (storage) => storage, level = 'warn', upload = createUploadSection() } = {}) {
+  const pool = testDb.open({ upload }, t);
   const { config } = pool;
   const storage = createStorage(config.upload.storage, { baseUrl: config.app.url });
   const sink = createLogSink();
@@ -86,7 +95,7 @@ function openStore(t, { wrap = (storage) => storage, level = 'warn' } = {}) {
   });
 
   async function store(keys) {
-    await Promise.all(keys.map((key) => storage.put(key, BYTES)));
+    await runInContext(context, () => Promise.all(keys.map((key) => storage.put(key, BYTES))));
 
     return keys;
   }
@@ -101,6 +110,13 @@ function openStore(t, { wrap = (storage) => storage, level = 'warn' } = {}) {
 
 async function readStored(root) {
   return (await listStored(root)).toSorted();
+}
+
+// A bucket of the test's own in place of the root, as the worker runs the job with APP_S3_* set.
+async function openBucketStore(t) {
+  const bucket = await testBucket.createBucket(t);
+
+  return { bucket, ...openStore(t, { upload: toS3UploadSection(toMinioSettings(bucket)) }) };
 }
 
 describe('removeOrphanFiles', { skip: testDb.skip }, () => {
@@ -136,7 +152,7 @@ describe('removeOrphanFiles', { skip: testDb.skip }, () => {
     assert.deepEqual(await readStored(root), [third]);
   });
 
-  test('stops before the next batch once its signal aborts, with the last key it went through, and a signal aborted before removes nothing', async (t) => {
+  test('stops before the next batch once its signal aborts, with the last key it went through', async (t) => {
     const controller = new AbortController();
     const { root, store, clean } = openStore(t, {
       wrap: (storage) => ({
@@ -152,8 +168,69 @@ describe('removeOrphanFiles', { skip: testDb.skip }, () => {
     const [first, ...rest] = await store(await toOldKeys(4));
 
     assert.deepEqual(await clean({ settings, signal: controller.signal }), { count: 1, isCapped: true, cursor: first });
-    assert.deepEqual(await clean({ settings, signal: AbortSignal.abort(), cursor: first }), { count: 0, isCapped: true, cursor: first });
     assert.deepEqual(await readStored(root), rest);
+  });
+
+  test('hands its signal to the listing, and ends capped where it began, removing nothing, when the signal was aborted before the run', async (t) => {
+    const signal = AbortSignal.abort();
+    const listed = [];
+    const { root, store, clean } = openStore(t, {
+      wrap: (storage) => ({
+        ...storage,
+        async list(options) {
+          listed.push(options.signal);
+
+          return storage.list(options);
+        },
+      }),
+    });
+    const keys = await store(await toOldKeys(2));
+
+    assert.deepEqual(await clean({ settings: WIDE, signal }), { count: 0, isCapped: true, cursor: null });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0], signal);
+    assert.deepEqual(await readStored(root), keys);
+  });
+
+  test('ends capped at its cursor when the deadline of the run aborts its signal during the listing, as a timeout of the scheduler does, and removes nothing', async (t) => {
+    const controller = new AbortController();
+    const { root, store, clean } = openStore(t, {
+      wrap: (storage) => ({
+        ...storage,
+        async list(options) {
+          controller.abort(createTimeoutError('The job "storage.cleanup" ran past its timeout'));
+
+          return storage.list(options);
+        },
+      }),
+    });
+    const keys = await store(await toOldKeys(3));
+
+    assert.deepEqual(await clean({ settings: WIDE, signal: controller.signal, cursor: keys[0] }), { count: 0, isCapped: true, cursor: keys[0] });
+    assert.deepEqual(await readStored(root), keys);
+  });
+
+  test('fails with a failure of the listing that is not the reason of its signal, aborted or not, a lookalike of the reason among them, and removes nothing', async (t) => {
+    const controller = new AbortController();
+    const failing = { error: new Error('Storage failed to list the files: EIO') };
+    const { root, store, clean } = openStore(t, {
+      wrap: (storage) => ({
+        ...storage,
+        async list() {
+          throw failing.error;
+        },
+      }),
+    });
+    const keys = await store(await toOldKeys(1));
+
+    await assert.rejects(clean({ settings: WIDE, signal: controller.signal }), (error) => error === failing.error);
+    controller.abort();
+    await assert.rejects(clean({ settings: WIDE, signal: controller.signal }), (error) => error === failing.error);
+
+    failing.error = new DOMException(controller.signal.reason.message, controller.signal.reason.name);
+
+    await assert.rejects(clean({ settings: WIDE, signal: controller.signal }), (error) => error === failing.error);
+    assert.deepEqual(await readStored(root), keys);
   });
 
   test('goes on past a file it fails to remove, with a warning that names the file, and counts only what it removed', async (t) => {
@@ -220,5 +297,38 @@ describe('removeOrphanFiles', { skip: testDb.skip }, () => {
 
     await Promise.all(calls.map(([options, message]) => assert.rejects(clean(options), { name: 'TypeError', message })));
     assert.deepEqual(await readStored(root), keys);
+  });
+});
+
+describe('removeOrphanFiles on S3', { skip: testDb.skip || testBucket.skip }, () => {
+  test('deletes an old object no row names, and keeps one a row names, a young one and an object of another name', async (t) => {
+    const { bucket, store, clean } = await openBucketStore(t);
+    const [orphan, named] = await toOldKeys(2);
+    const young = toStorageKey('png');
+
+    await store([orphan, named, young]);
+    await placeObject(bucket, FOREIGN_NAME);
+    await nameByUser(named);
+
+    assert.deepEqual(await clean({ settings: WIDE }), { count: 1, isCapped: false, cursor: null });
+    assert.deepEqual(await listObjectNames(bucket), [named, young, FOREIGN_NAME]);
+  });
+
+  test('walks the bucket with its cursor from one run to the next, and starts over once a run has reached its end', async (t) => {
+    const { bucket, store, clean } = await openBucketStore(t);
+    const settings = { batchSize: 1, maxBatches: 2, minAge: MIN_AGE };
+    const [, second, third, fourth] = await store(await toOldKeys(5));
+
+    await nameByUser(third);
+
+    const runs = await mapSeries([null, second, fourth, null], (cursor) => clean({ settings, cursor }));
+
+    assert.deepEqual(runs, [
+      { count: 2, isCapped: true, cursor: second },
+      { count: 1, isCapped: true, cursor: fourth },
+      { count: 1, isCapped: false, cursor: null },
+      { count: 0, isCapped: false, cursor: null },
+    ]);
+    assert.deepEqual(await listObjectNames(bucket), [third]);
   });
 });

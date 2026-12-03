@@ -61,3 +61,9 @@ export function extFromMime(mime) {
 
   return format?.extension ?? null;
 }
+
+export function mimeFromExt(extension) {
+  const format = REGISTRY.find((item) => item.extension === extension);
+
+  return format?.type ?? null;
+}

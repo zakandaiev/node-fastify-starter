@@ -13,6 +13,7 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
+import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import { toMimeEssence } from '#utils/mime.js';
 import fastifyMultipart from '@fastify/multipart';
 import fp from 'fastify-plugin';
@@ -83,6 +84,13 @@ function removeAfterFailure(request, reply, done) {
   done();
 }
 
+// The bucket alone, never the s3 section whole: it holds the secret key.
+function describeStorage({ driver, publicPath, s3 }) {
+  return driver === STORAGE_DRIVER.S3
+    ? { driver, bucket: s3.bucket }
+    : { driver, publicPath };
+}
+
 async function useMultipart(fastify) {
   const { app, upload } = fastify.config;
 
@@ -101,7 +109,7 @@ async function useMultipart(fastify) {
   fastify.addHook('preValidation', readFiles);
   fastify.addHook('onSend', holdAnswer);
   fastify.addHook('onResponse', removeAfterFailure);
-  fastify.log.info({ storage: { driver: upload.storage.driver, publicPath: upload.storage.publicPath } }, STORAGE_MESSAGE);
+  fastify.log.info({ storage: describeStorage(upload.storage) }, STORAGE_MESSAGE);
 }
 
 export default fp(useMultipart, { name: 'multipart' });

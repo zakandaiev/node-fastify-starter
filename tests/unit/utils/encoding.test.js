@@ -68,6 +68,13 @@ const NOT_BYTES = [null, undefined, 0, 255, true, {}, [1, 2], new ArrayBuffer(2)
 const NOT_STRINGS = [null, undefined, 0, 12, true, {}, ['YQ'], ['ab'], Buffer.from('YQ'), Buffer.from('ab')];
 const LONE_SURROGATE = String.fromCharCode(0xD800);
 
+const PRINTABLE_ASCII_FIRST = 0x20;
+const PRINTABLE_ASCII_COUNT = 95;
+const PRINTABLE_ASCII = String.fromCharCode(...Array.from({ length: PRINTABLE_ASCII_COUNT }, (unused, index) => PRINTABLE_ASCII_FIRST + index));
+const UNRESERVED = Array.from(PRINTABLE_ASCII).filter((char) => /[\w.~-]/.test(char)).join('');
+const PERCENT_ESCAPE_REGEXP = /%[0-9A-F]{2}/g;
+const ESCAPE_LENGTH = 3;
+
 const FORM_TEXTS = Object.freeze([
   'To=%2B380671234567&Body=Hi+there',
   'a=1&b=2&a=3&a=4',
@@ -365,6 +372,41 @@ describe('encodeUrlComponent and decodeUrlComponent', () => {
   test('encodeUrlComponent requires a string', () => {
     NOT_STRINGS.forEach((value) => {
       assert.throws(() => encodeUrlComponent(value), { name: 'TypeError', message: 'encodeUrlComponent(text) requires a string' });
+    });
+  });
+});
+
+describe('encodeUrlComponent: isStrict', () => {
+  test("also escapes ! ' ( ) *, in upper-case hex as the rest", () => {
+    assert.equal(encodeUrlComponent("!'()*", { isStrict: true }), '%21%27%28%29%2A');
+    assert.equal(encodeUrlComponent('a b/c?d+e=f&g$h;фото', { isStrict: true }), 'a%20b%2Fc%3Fd%2Be%3Df%26g%24h%3B%D1%84%D0%BE%D1%82%D0%BE');
+  });
+
+  test('keeps the unreserved characters of RFC 3986 alone, escapes every other printable one and decodes back', () => {
+    const encoded = encodeUrlComponent(PRINTABLE_ASCII, { isStrict: true });
+    const kept = encoded.replace(PERCENT_ESCAPE_REGEXP, '');
+
+    assert.equal(kept, UNRESERVED);
+    assert.equal(encoded.length, UNRESERVED.length + (PRINTABLE_ASCII.length - UNRESERVED.length) * ESCAPE_LENGTH);
+    assert.equal(decodeUrlComponent(encoded), PRINTABLE_ASCII);
+  });
+
+  test('writes a lone surrogate as U+FFFD as well', () => {
+    assert.equal(encodeUrlComponent(`(${LONE_SURROGATE})`, { isStrict: true }), '%28%EF%BF%BD%29');
+  });
+
+  test('is off by default: the text is written as encodeURIComponent() writes it', () => {
+    [encodeUrlComponent(PRINTABLE_ASCII), encodeUrlComponent(PRINTABLE_ASCII, {}), encodeUrlComponent(PRINTABLE_ASCII, { isStrict: false })].forEach((encoded) => {
+      assert.equal(encoded, encodeURIComponent(PRINTABLE_ASCII));
+    });
+  });
+
+  test('requires isStrict to be a boolean', () => {
+    ['true', 1, 0, null].forEach((isStrict) => {
+      assert.throws(() => encodeUrlComponent('a', { isStrict }), {
+        name: 'TypeError',
+        message: 'encodeUrlComponent(text, { isStrict }) requires isStrict to be a boolean',
+      }, String(isStrict));
     });
   });
 });

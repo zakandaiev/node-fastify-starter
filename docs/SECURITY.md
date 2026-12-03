@@ -11,7 +11,7 @@ Protections hold when:
 
 `Authorization: Bearer` also takes the access token (curl, servers, [native apps](FRONTEND.md#native-apps)) and, on the
 routes that opt in, an [API key](GUIDE.md#910-api-keys).
-The app trusts its environment, database, Redis and upload folder; nothing is encrypted at rest.
+The app trusts its environment, database, Redis and upload folder or bucket; nothing is encrypted at rest.
 
 ## What is protected
 
@@ -71,8 +71,8 @@ The app trusts its environment, database, Redis and upload folder; nothing is en
   public addresses pinned after DNS, each redirect checked, size and time capped; `fetchUpstream()` and `fetchJson()`
   only for your config's addresses.
 - **[Files](GUIDE.md#14-files):** type by the first bytes (JPEG, PNG, WebP, PDF), names by the server, limits in
-  `src/config/upload.js`; images re-encoded without metadata; served with `nosniff`, non-images as downloads. A
-  public route with `files` takes a guest's files.
+  `src/config/upload.js`; images re-encoded without metadata; non-images as downloads, with `nosniff` from the disk
+  (an S3 object cannot carry it). A public route with `files` takes a guest's files.
 - **[Headers](GUIDE.md#20-more-on-security):** helmet; in production a CSP of `default-src 'none'`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS.
 - **Audit:** `writeAudit()` records the actions of `src/enums/audit-action.js` in the change's transaction, without
@@ -200,8 +200,9 @@ sharp decodes images in the API and the worker, beside their secrets: the limits
 ### Database and Redis traffic is plain by default
 
 MariaDB uses TLS only with `APP_DATABASE_CA`, and then `APP_DATABASE_HOST` must be a name, not an IP; Redis has no
-TLS; alert channels may be `http://`. **Do:** keep both on a private network, set `APP_DATABASE_CA` across one you do
-not own, tunnel to a remote Redis, use https for alerts.
+TLS; alert channels and `APP_S3_ENDPOINT` may be `http://`. **Do:** keep both on a private network, set
+`APP_DATABASE_CA` across one you do not own, tunnel to a remote Redis, use https for alerts and for S3 beyond a private
+network.
 
 ### An email a manager sets is trusted
 
@@ -227,8 +228,11 @@ text to the alert channels. **Do:** read a frontend report as a stranger's text,
 
 ### Uploaded files are public by address
 
-`GET /upload/<key>` needs no token; the UUIDv7 key cannot be guessed but tells the upload time. **Do:** keep private
-documents out of the core's storage, which serves every key; serve them from a route that checks the owner.
+`GET /upload/<key>` needs no token; the UUIDv7 key cannot be guessed but tells the upload time. On S3 the address is
+signed and ends within 7 days, but until then anyone who has it reads the file, and it shows the access key id. **Do:**
+keep private documents out of the core's storage, which serves every key; serve them from a route that checks the
+owner. Keep the bucket private, and give the app's key only `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
+`s3:ListBucket` on it.
 
 ### A new scope code may be held already
 
@@ -317,5 +321,5 @@ Rules for your code:
 - Log `log.error({ err }, 'message')`, data in the object: message text and child-logger bindings are not masked by key.
 - Keep the level at `info` (`src/config/logger.js`): `debug` writes every SQL value.
 - Name each secret of an upstream call in `secrets`.
-- A tracer on the `mysql2:query` diagnostics channel sees SQL values.
+- A tracer on the `mysql2:query` diagnostics channel sees SQL values: mask them.
 - A secret an upstream echoes escaped (`\uXXXX`, HTML entities) reaches the error of `fetchJson()` unmasked.

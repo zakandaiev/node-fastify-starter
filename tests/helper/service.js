@@ -11,6 +11,13 @@ const SERVICE_ENV_KEYS = Object.freeze({
   redis: { host: 'APP_REDIS_HOST', port: 'APP_REDIS_PORT' },
 });
 
+// No setting of the app names it: the wdt module, CI and docker-compose.yml all publish MinIO here.
+const FIXED_ADDRESSES = Object.freeze({
+  minio: Object.freeze({ host: '127.0.0.1', port: 9000 }),
+});
+
+const SERVICE_NAMES = Object.freeze([...Object.keys(SERVICE_ENV_KEYS), ...Object.keys(FIXED_ADDRESSES)]);
+
 function openSocket({ host, port }) {
   return new Promise((resolve) => {
     const socket = net.connect({ host, port });
@@ -56,14 +63,19 @@ export async function readGreeting(address, command = '') {
   }
 }
 
-export function getServiceAddress(name, env = createTestEnv()) {
-  const keys = SERVICE_ENV_KEYS[name];
-
-  if (!keys) {
-    throw new Error(`Unknown service "${name}": expected one of ${Object.keys(SERVICE_ENV_KEYS).join(', ')}`);
+export function getServiceAddress(name, env) {
+  if (Object.hasOwn(FIXED_ADDRESSES, name)) {
+    return FIXED_ADDRESSES[name];
   }
 
-  return { host: env[keys.host], port: env[keys.port] };
+  if (!Object.hasOwn(SERVICE_ENV_KEYS, name)) {
+    throw new Error(`Unknown service "${name}": expected one of ${SERVICE_NAMES.join(', ')}`);
+  }
+
+  const keys = SERVICE_ENV_KEYS[name];
+  const serviceEnv = env ?? createTestEnv();
+
+  return { host: serviceEnv[keys.host], port: serviceEnv[keys.port] };
 }
 
 export async function findUnavailableServices(names, env = createTestEnv()) {
@@ -80,7 +92,7 @@ export async function getServiceSkip(names, { isRequired = isCi(), env } = {}) {
     return false;
   }
 
-  const reason = `${unavailable.join(', ')} not reachable: start the local services with "docker compose up --wait mariadb redis"`;
+  const reason = `${unavailable.join(', ')} not reachable: start the local services with "docker compose up --wait ${unavailable.join(' ')}"`;
 
   if (isRequired) {
     throw new Error(`Integration tests must not be skipped here, but ${reason}`);

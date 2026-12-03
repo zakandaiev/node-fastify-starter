@@ -1,4 +1,4 @@
-import { isArray, isString } from '#utils/type.js';
+import { isArray, isBoolean, isString } from '#utils/type.js';
 import { isUint8Array } from 'node:util/types';
 
 const BASE64URL = 'base64url';
@@ -9,6 +9,16 @@ const BASE64URL_OPTIONS = Object.freeze({ alphabet: BASE64URL, omitPadding: true
 const HEX_REGEXP = /^(?:[0-9A-Fa-f]{2})*$/;
 const PLUS_REGEXP = /\+/g;
 const SPACE = ' ';
+
+// encodeURIComponent() leaves these raw, though RFC 3986 reserves them: SigV4 keeps only the unreserved characters.
+const STRICT_ESCAPES = Object.freeze({
+  '!': '%21',
+  "'": '%27',
+  '(': '%28',
+  ')': '%29',
+  '*': '%2A',
+});
+const STRICT_ESCAPE_REGEXP = /[!'()*]/g;
 
 const QUERY_MARK = '?';
 const PAIR_SEPARATOR = '&';
@@ -73,10 +83,18 @@ function assertText(value, name) {
 }
 
 // encodeURIComponent() throws on a lone surrogate: it is written as U+FFFD, as URL and URLSearchParams write it.
-export function encodeUrlComponent(text) {
+export function encodeUrlComponent(text, { isStrict = false } = {}) {
   assertText(text, 'encodeUrlComponent');
 
-  return encodeURIComponent(text.toWellFormed());
+  if (!isBoolean(isStrict)) {
+    throw new TypeError('encodeUrlComponent(text, { isStrict }) requires isStrict to be a boolean');
+  }
+
+  const encoded = encodeURIComponent(text.toWellFormed());
+
+  return isStrict
+    ? encoded.replace(STRICT_ESCAPE_REGEXP, (char) => STRICT_ESCAPES[char])
+    : encoded;
 }
 
 // null for a broken escape, which decodeURIComponent() throws on.

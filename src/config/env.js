@@ -1,7 +1,15 @@
 import { resolvePath } from '#config/path.js';
 import { isBlankString, isString } from '#utils/type.js';
 import { normalizePhone } from '#utils/string.js';
-import { isEmail, isNativeRedirectUri, isWebUrl } from '#utils/validate.js';
+import { isCredentialScopePart, isS3Endpoint } from '#utils/sigv4.js';
+import {
+  isBaseUrl,
+  isEmail,
+  isNativeRedirectUri,
+  isS3Bucket,
+  isS3Region,
+  isWebUrl,
+} from '#utils/validate.js';
 import Ajv from 'ajv';
 import {
   accessSync,
@@ -70,17 +78,6 @@ function isNativeRedirectList(value) {
   return readEnvList(value).every((item) => isNativeRedirectUri(item));
 }
 
-// An address other paths are joined to: a query, a fragment or a closing slash would end up inside the joined path.
-function isBaseUrl(value) {
-  if (!isWebUrl(value)) {
-    return false;
-  }
-
-  const url = new URL(value);
-
-  return url.search === '' && url.hash === '' && !value.endsWith(ROOT_PATH);
-}
-
 export function isTwilioServiceSid(value) {
   return isString(value) && TWILIO_SERVICE_SID_REGEXP.test(value);
 }
@@ -123,13 +120,21 @@ const FORMATS = Object.freeze({
   'twilio-sender': isTwilioSender,
   'sms-alpha-sender': SMS_ALPHA_SENDER_REGEXP,
   'base-url': isBaseUrl,
+  's3-endpoint': isS3Endpoint,
+  's3-region': isS3Region,
+  's3-bucket': isS3Bucket,
+  's3-access-key-id': isCredentialScopePart,
   file: isReadableFile,
 });
 
 const FORMAT_MESSAGES = Object.freeze({
   file: 'must be the path of a file this process can read',
-  'base-url': 'must be an http or https URL without credentials, a query, a fragment or a closing slash',
+  'base-url': 'must be an http or https URL without credentials, whitespace, a control character, a query, a fragment, a backslash or a closing slash',
+  's3-endpoint': 'must be an http or https URL without credentials, whitespace, a control character, a query, a fragment, a backslash or a closing slash, whose path holds escapes of UTF-8 only and no escaped "/"',
   'native-redirect-list': 'must be deep links separated by commas, each an https URL or a URL of a reverse-domain scheme such as com.example.app:/oauth, written as new URL() writes it, without credentials, a query or a fragment',
+  's3-region': 'must be a region of lower-case letters, digits and inner hyphens, such as eu-central-1, us-east-1 or auto',
+  's3-bucket': 'must be a bucket name of 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last, without ".." and not an IPv4 address',
+  's3-access-key-id': 'must be an access key id of printable ASCII without spaces and without "/"',
 });
 
 const TEXT = { type: 'string' };
@@ -186,6 +191,12 @@ export const ENV_SCHEMA = Object.freeze({
     APP_CACHE_REDIS_USER: TEXT,
     APP_CACHE_REDIS_PASSWORD: TEXT,
 
+    APP_S3_ENDPOINT: { type: 'string', format: 's3-endpoint' },
+    APP_S3_REGION: { type: 'string', format: 's3-region' },
+    APP_S3_BUCKET: { type: 'string', format: 's3-bucket' },
+    APP_S3_ACCESS_KEY_ID: { type: 'string', format: 's3-access-key-id' },
+    APP_S3_SECRET_ACCESS_KEY: TEXT,
+
     APP_JWT_ACCESS_SECRET: SIGNING_SECRET,
     APP_JWT_ACCESS_SECRET_PREVIOUS: SIGNING_SECRET,
     APP_JWT_REFRESH_SECRET: SIGNING_SECRET,
@@ -220,13 +231,19 @@ export const ENV_SCHEMA = Object.freeze({
 
     APP_LOG_API_KEY: TEXT,
   },
-  // A setting of the cache Redis without its host would leave the cache in the main Redis without a word,
-  // and half of the settings of a channel would leave the channel off the same way.
+  // A setting of the cache Redis without its host would leave the cache in the main Redis without a word, half of the
+  // settings of a channel would leave the channel off the same way, and those of S3 without its bucket would leave the
+  // files on the disk of the app.
   dependencies: {
     APP_CACHE_REDIS_HOST: ['APP_CACHE_REDIS_PORT'],
     APP_CACHE_REDIS_PORT: ['APP_CACHE_REDIS_HOST'],
     APP_CACHE_REDIS_USER: ['APP_CACHE_REDIS_HOST'],
     APP_CACHE_REDIS_PASSWORD: ['APP_CACHE_REDIS_HOST'],
+    APP_S3_BUCKET: ['APP_S3_ENDPOINT', 'APP_S3_REGION', 'APP_S3_ACCESS_KEY_ID', 'APP_S3_SECRET_ACCESS_KEY'],
+    APP_S3_ENDPOINT: ['APP_S3_BUCKET'],
+    APP_S3_REGION: ['APP_S3_BUCKET'],
+    APP_S3_ACCESS_KEY_ID: ['APP_S3_BUCKET'],
+    APP_S3_SECRET_ACCESS_KEY: ['APP_S3_BUCKET'],
     APP_SMTP_HOST: ['APP_SMTP_PORT', 'APP_SMTP_FROM'],
     APP_SMTP_PORT: ['APP_SMTP_HOST'],
     APP_SMTP_FROM: ['APP_SMTP_HOST'],

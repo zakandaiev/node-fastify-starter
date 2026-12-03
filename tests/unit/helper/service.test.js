@@ -83,8 +83,16 @@ describe('getServiceAddress', () => {
     assert.deepEqual(getServiceAddress('redis', env), { host: HOST, port: env.APP_REDIS_PORT });
   });
 
-  test('rejects an unknown service', () => {
-    assert.throws(() => getServiceAddress('postgres'), /Unknown service "postgres"/);
+  test('gives MinIO the address the wdt module, CI and docker-compose.yml publish it at, whatever env says', async (t) => {
+    const env = await createEnv(t);
+
+    assert.deepEqual(getServiceAddress('minio', env), { host: HOST, port: 9000 });
+    assert.deepEqual(getServiceAddress('minio'), { host: HOST, port: 9000 });
+  });
+
+  test('rejects an unknown service, a name of the prototype of an object among them', () => {
+    assert.throws(() => getServiceAddress('postgres'), { message: 'Unknown service "postgres": expected one of mariadb, redis, minio' });
+    assert.throws(() => getServiceAddress('constructor'), /Unknown service "constructor"/);
   });
 });
 
@@ -104,11 +112,18 @@ describe('getServiceSkip', () => {
     assert.equal(await getServiceSkip(['mariadb'], { env, isRequired: true }), false);
   });
 
-  test('returns the reason to skip when a service is down', async (t) => {
+  test('returns the reason to skip when a service is down, with the command that starts the services down', async (t) => {
     const env = await createEnv(t);
-    const reason = await getServiceSkip(['mariadb', 'redis'], { env, isRequired: false });
+    const bothDown = { ...env, APP_DATABASE_PORT: String(await getFreePort()) };
 
-    assert.match(reason, /^redis not reachable/);
+    assert.equal(
+      await getServiceSkip(['mariadb', 'redis'], { env, isRequired: false }),
+      'redis not reachable: start the local services with "docker compose up --wait redis"',
+    );
+    assert.equal(
+      await getServiceSkip(['mariadb', 'redis'], { env: bothDown, isRequired: false }),
+      'mariadb, redis not reachable: start the local services with "docker compose up --wait mariadb redis"',
+    );
   });
 
   test('throws instead of skipping where skipping is not allowed', async (t) => {

@@ -68,6 +68,29 @@ services:
     logging: *logging
     restart: unless-stopped
 
+  # For the tests only: "docker compose up --wait minio" starts it, the stack never does. Its root account is the one
+  # tests/helper/s3.js signs with.
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    command: [server, /data]
+    profiles: [test]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio:/data
+    ports:
+      - 127.0.0.1:9000:9000
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:9000/minio/health/live]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    logging: *logging
+    restart: unless-stopped
+
   migrate:
     <<: *app
     command: [node, scripts/migrate.js, --direction=up]
@@ -166,4 +189,5 @@ services:
 volumes:
   mariadb:
   redis:
+  minio:
   upload:

@@ -317,6 +317,22 @@ function readHeaders(options, defaults, signature) {
   };
 }
 
+function readIsBinary(options, { signature, isTextOnly }) {
+  if (options.isBinary === undefined) {
+    return false;
+  }
+
+  if (isTextOnly) {
+    throw new TypeError(`${signature} reads the answer as text: isBinary is an option of fetchUpstream`);
+  }
+
+  if (!isBoolean(options.isBinary)) {
+    throw new TypeError(`${signature} requires isBinary to be a boolean`);
+  }
+
+  return options.isBinary;
+}
+
 // fetch() writes only the six common methods in upper case: a "patch" would go out as it is and be refused.
 function readMethod(options, body, signature) {
   const method = options.method ?? DEFAULT_METHOD;
@@ -334,7 +350,7 @@ function readMethod(options, body, signature) {
   return name;
 }
 
-function readOptions(url, options, { signature, headers = {} }) {
+function readOptions(url, options, { signature, headers = {}, isTextOnly = false }) {
   assertServiceOptions(options, signature);
 
   if (options.maxBytes !== undefined && !isPositiveInteger(options.maxBytes)) {
@@ -358,6 +374,7 @@ function readOptions(url, options, { signature, headers = {} }) {
     body,
     timeoutMs: readTimeout(options.timeout, config.http.timeout, signature),
     maxBytes: options.maxBytes ?? config.http.maxResponseBytes,
+    isBinary: readIsBinary(options, { signature, isTextOnly }),
   };
 }
 
@@ -482,6 +499,12 @@ export function logUpstreamFailure(call, failure) {
   }, FAILED_MESSAGE);
 }
 
+function readContent(call, bytes) {
+  return call.isBinary
+    ? { bytes }
+    : { text: UTF8_DECODER.decode(bytes) };
+}
+
 // A redirect is an answer like any other, never followed: fetch() would turn the POST of a 301, 302 or 303 into
 // a GET without its body, and the 200 of that GET would read as a delivery; a 307 would send the body elsewhere.
 async function send(call, signal, startedAt) {
@@ -502,7 +525,7 @@ async function send(call, signal, startedAt) {
   return {
     status: response.status,
     headers: response.headers,
-    text: UTF8_DECODER.decode(bytes),
+    ...readContent(call, bytes),
     durationMs,
   };
 }
@@ -539,7 +562,7 @@ async function runCall(call) {
 // and an UpstreamError that names the call is its cause.
 export async function fetchUpstream(url, options = {}) {
   return runCall(readOptions(url, options, {
-    signature: 'fetchUpstream(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret })',
+    signature: 'fetchUpstream(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret, isBinary })',
   }));
 }
 
@@ -574,6 +597,7 @@ export async function fetchJson(url, options = {}) {
   const call = readOptions(url, options, {
     signature: 'fetchJson(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret })',
     headers: { [HEADER.ACCEPT]: MEDIA_TYPE.JSON },
+    isTextOnly: true,
   });
   const result = await runCall(call);
   const { config } = getContext();

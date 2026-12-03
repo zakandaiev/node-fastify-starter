@@ -59,6 +59,44 @@ const RECAPTCHA_SECRET_KEY = 'APP_RECAPTCHA_SECRET';
 const NATIVE_KEY = 'APP_NATIVE_REDIRECT_URIS';
 const NATIVE_FORMAT_PROBLEM = `  - ${NATIVE_KEY} must be deep links separated by commas, each an https URL or a URL of a reverse-domain scheme such as com.example.app:/oauth, written as new URL() writes it, without credentials, a query or a fragment`;
 
+const BASE_URL_PROBLEM = 'must be an http or https URL without credentials, whitespace, a control character, a query, a fragment, a backslash or a closing slash';
+const LINE_FEED = String.fromCharCode(10);
+
+const S3_ENDPOINT_KEY = 'APP_S3_ENDPOINT';
+const S3_REGION_KEY = 'APP_S3_REGION';
+const S3_BUCKET_KEY = 'APP_S3_BUCKET';
+const S3_ACCESS_KEY_ID_KEY = 'APP_S3_ACCESS_KEY_ID';
+const S3_SECRET_KEY = 'APP_S3_SECRET_ACCESS_KEY';
+
+const S3_ENDPOINT_PROBLEM = `${BASE_URL_PROBLEM}, whose path holds escapes of UTF-8 only and no escaped "/"`;
+const S3_REGION_PROBLEM = 'must be a region of lower-case letters, digits and inner hyphens, such as eu-central-1, us-east-1 or auto';
+const S3_BUCKET_PROBLEM = 'must be a bucket name of 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last, without ".." and not an IPv4 address';
+const S3_ACCESS_KEY_ID_PROBLEM = 'must be an access key id of printable ASCII without spaces and without "/"';
+
+// Never a real account, the example keys of the AWS documentation and the root user of a fresh MinIO among them: an env
+// test only reads them.
+const S3_ENV = Object.freeze({
+  [S3_ENDPOINT_KEY]: 'https://s3.eu-central-1.amazonaws.com',
+  [S3_REGION_KEY]: 'eu-central-1',
+  [S3_BUCKET_KEY]: 'nfs-uploads',
+  [S3_ACCESS_KEY_ID_KEY]: 'AKIAIOSFODNN7EXAMPLE',
+  [S3_SECRET_KEY]: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+});
+const S3_R2_ENV = Object.freeze({
+  [S3_ENDPOINT_KEY]: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
+  [S3_REGION_KEY]: 'auto',
+  [S3_BUCKET_KEY]: 'nfs.uploads',
+  [S3_ACCESS_KEY_ID_KEY]: 'fedcba9876543210fedcba9876543210',
+  [S3_SECRET_KEY]: 'r2-secret-access-key',
+});
+const S3_MINIO_ENV = Object.freeze({
+  [S3_ENDPOINT_KEY]: 'http://127.0.0.1:9000',
+  [S3_REGION_KEY]: 'us-east-1',
+  [S3_BUCKET_KEY]: 'a.b-c',
+  [S3_ACCESS_KEY_ID_KEY]: 'minioadmin',
+  [S3_SECRET_KEY]: 'minioadmin',
+});
+
 function getErrorLines(values) {
   try {
     parseEnv(values);
@@ -78,10 +116,14 @@ function assertTaken(key, values, env = {}) {
   values.forEach((value) => assert.equal(parseEnv({ ...TEST_ENV, ...env, [key]: value })[key], value, `${key}=${value}`));
 }
 
-function assertFormatRefused(key, format, values, env = {}) {
+function assertRefused(key, problem, values, env = {}) {
   values.forEach((value) => {
-    assert.ok(getErrorLines({ ...TEST_ENV, ...env, [key]: value }).includes(`  - ${key} must match format "${format}"`), `${key}=${value}`);
+    assert.ok(getErrorLines({ ...TEST_ENV, ...env, [key]: value }).includes(`  - ${key} ${problem}`), `${key}=${value}`);
   });
+}
+
+function assertFormatRefused(key, format, values, env = {}) {
+  assertRefused(key, `must match format "${format}"`, values, env);
 }
 
 function describeDependency(key, setKey) {
@@ -303,6 +345,119 @@ describe('parseEnv', () => {
     assert.deepEqual(getErrorLines({ ...TEST_ENV, APP_CACHE_REDIS_HOST: ' ', APP_CACHE_REDIS_PORT: '' }), []);
   });
 
+  test('takes the five settings of S3 as they are written, for AWS, Cloudflare R2 and MinIO alike', () => {
+    [S3_ENV, S3_R2_ENV, S3_MINIO_ENV].forEach((values) => {
+      const env = parseEnv({ ...TEST_ENV, ...values });
+
+      Object.entries(values).forEach(([key, value]) => assert.equal(env[key], value, key));
+    });
+  });
+
+  test('takes the address of S3 only as an http or https URL without credentials, whitespace, a control character, a query, a fragment, a backslash or a closing slash, with a path the signer takes: the bucket and the key are joined to it', () => {
+    assertTaken(S3_ENDPOINT_KEY, [S3_ENV[S3_ENDPOINT_KEY], S3_MINIO_ENV[S3_ENDPOINT_KEY], 'https://storage.example.com/s3'], S3_ENV);
+    assertRefused(S3_ENDPOINT_KEY, S3_ENDPOINT_PROBLEM, [
+      'https://s3.eu-central-1.amazonaws.com/',
+      'https://storage.example.com/s3/',
+      's3.eu-central-1.amazonaws.com',
+      'ftp://s3.eu-central-1.amazonaws.com',
+      'https://key:secret@s3.eu-central-1.amazonaws.com',
+      'https://s3.eu-central-1.amazonaws.com?x-id=PutObject',
+      'https://s3.eu-central-1.amazonaws.com#bucket',
+      'https://s3.test?',
+      'https://s3.test#',
+      'https://s3.test/?',
+      'https://s3.test\\',
+      'https://s3.test/ ',
+      'https://s3.test ',
+      `https://s3.test/${LINE_FEED}`,
+      'https://s3.test/s3%2Fb',
+      'https://s3.test/%E0',
+      'not a url',
+    ], S3_ENV);
+  });
+
+  test('takes the region of S3 only as lower-case letters, digits and inner hyphens, such as eu-central-1, us-east-1 or auto', () => {
+    assertTaken(S3_REGION_KEY, ['eu-central-1', 'us-east-1', 'auto', 'us-gov-west-1', 'garage'], S3_ENV);
+    assertRefused(S3_REGION_KEY, S3_REGION_PROBLEM, [
+      'EU',
+      'Eu-central-1',
+      'EU-CENTRAL-1',
+      '-x',
+      'eu-central-1-',
+      'eu_central_1',
+      'eu central 1',
+      'eu-central-1/s3',
+      ' us-east-1',
+      'us-east-1 ',
+      'eu-центр-1',
+    ], S3_ENV);
+  });
+
+  test('takes the bucket of S3 only as 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last, without ".." and not an IPv4 address', () => {
+    assertTaken(S3_BUCKET_KEY, ['my-bucket', 'a.b-c', 'abc', '123', '1.2.3', 'logs.example.com', 'nfs-test-0194d6a4-7c3e-7d5f-8a9b-0c1d2e3f4a5b', 'a'.repeat(63)], S3_ENV);
+    assertRefused(S3_BUCKET_KEY, S3_BUCKET_PROBLEM, [
+      'ab',
+      'a'.repeat(64),
+      'My-Bucket',
+      'MYBUCKET',
+      'a..b',
+      'logs..example.com',
+      '192.168.1.1',
+      '-bucket',
+      'bucket-',
+      '.bucket',
+      'bucket.',
+      'my_bucket',
+      'my bucket',
+      'bucket/uploads',
+      'bücket',
+    ], S3_ENV);
+  });
+
+  test('takes the access key id of S3 as printable ASCII without spaces and without "/", which divides the credential scope of a signature', () => {
+    assertTaken(S3_ACCESS_KEY_ID_KEY, ['AKIAIOSFODNN7EXAMPLE', 'minioadmin', S3_R2_ENV[S3_ACCESS_KEY_ID_KEY], 'GK31c2f218a2e44f485b94239e', 'key+id=1~!'], S3_ENV);
+    assertRefused(S3_ACCESS_KEY_ID_KEY, S3_ACCESS_KEY_ID_PROBLEM, [
+      'AKIA/EXAMPLE',
+      'AKIA EXAMPLE',
+      ' AKIAIOSFODNN7EXAMPLE',
+      'AKIAIOSFODNN7EXAMPLE ',
+      `AKIA${String.fromCharCode(9)}EXAMPLE`,
+      `AKIA${String.fromCharCode(0x7F)}EXAMPLE`,
+      'ключ',
+    ], S3_ENV);
+  });
+
+  test('takes S3 only with all five of its settings: any of them without the bucket would leave the files on the disk of the app without a word', () => {
+    const { [S3_BUCKET_KEY]: bucket, ...withoutBucket } = S3_ENV;
+    const others = Object.keys(withoutBucket);
+
+    assert.deepEqual(getProblems({ [S3_BUCKET_KEY]: bucket }), others.map((key) => describeDependency(key, S3_BUCKET_KEY)));
+    assert.deepEqual(getProblems(withoutBucket), others.map((key) => describeDependency(S3_BUCKET_KEY, key)));
+    others.forEach((key) => {
+      assert.deepEqual(getProblems({ [key]: S3_ENV[key] }), [describeDependency(S3_BUCKET_KEY, key)], key);
+      assert.deepEqual(getProblems({ ...S3_ENV, [key]: '' }), [describeDependency(key, S3_BUCKET_KEY)], key);
+    });
+    assert.deepEqual(getProblems(S3_ENV), []);
+    assert.deepEqual(getProblems(Object.fromEntries(Object.keys(S3_ENV).map((key) => [key, ' ']))), []);
+  });
+
+  test('never prints the value of a setting of S3 in the error', () => {
+    const values = {
+      [S3_ENDPOINT_KEY]: 'https://secret-host.example.com/',
+      [S3_REGION_KEY]: 'Secret-Region',
+      [S3_BUCKET_KEY]: 'Secret_Bucket',
+      [S3_ACCESS_KEY_ID_KEY]: 'secret key id',
+      [S3_SECRET_KEY]: 'secret-access-key-value',
+    };
+    const text = getErrorLines({ ...TEST_ENV, ...values }).join('\n');
+    const secretAlone = getErrorLines({ ...TEST_ENV, [S3_SECRET_KEY]: values[S3_SECRET_KEY] }).join('\n');
+
+    [S3_ENDPOINT_KEY, S3_REGION_KEY, S3_BUCKET_KEY, S3_ACCESS_KEY_ID_KEY].forEach((key) => assert.match(text, new RegExp(`${key} must be `)));
+    Object.values(values).forEach((value) => assert.equal(text.includes(value), false, value));
+    assert.ok(secretAlone.includes(describeDependency(S3_BUCKET_KEY, S3_SECRET_KEY)));
+    assert.equal(secretAlone.includes(values[S3_SECRET_KEY]), false);
+  });
+
   test('takes the settings of SMTP: a host, a port as a plain integer between 1 and 65535, a user, a password and the From address', () => {
     const env = parseEnv({ ...TEST_ENV, ...SMTP_ENV, ...SMTP_CREDENTIALS_ENV });
 
@@ -430,9 +585,9 @@ describe('parseEnv', () => {
     ], KYIVSTAR_TEST_ENV);
   });
 
-  test('takes the API address of Kyivstar only as an http or https URL without credentials, a query, a fragment or a closing slash, the paths of a send are joined to it, its sandbox and mock servers among them', () => {
+  test('takes the API address of Kyivstar only as an http or https URL without credentials, whitespace, a control character, a query, a fragment, a backslash or a closing slash, the paths of a send are joined to it, its sandbox and mock servers among them', () => {
     assertTaken(KYIVSTAR_URL_KEY, [KYIVSTAR_SANDBOX_URL, 'https://api-gateway.kyivstar.ua/mock/rest/v1', 'http://127.0.0.1:9000/kyivstar/rest/v1'], KYIVSTAR_TEST_ENV);
-    [
+    assertRefused(KYIVSTAR_URL_KEY, BASE_URL_PROBLEM, [
       'ftp://api-gateway.kyivstar.ua/rest/v1',
       'api-gateway.kyivstar.ua/rest/v1',
       'not a url',
@@ -441,10 +596,13 @@ describe('parseEnv', () => {
       'https://api-gateway.kyivstar.ua/',
       'https://api-gateway.kyivstar.ua/rest/v1?x=1',
       'https://api-gateway.kyivstar.ua/rest/v1#v1',
-    ].forEach((value) => {
-      assert.ok(getErrorLines({ ...TEST_ENV, ...KYIVSTAR_TEST_ENV, [KYIVSTAR_URL_KEY]: value })
-        .includes(`  - ${KYIVSTAR_URL_KEY} must be an http or https URL without credentials, a query, a fragment or a closing slash`), value);
-    });
+      'https://s3.test?',
+      'https://s3.test#',
+      'https://s3.test/?',
+      'https://api-gateway.kyivstar.ua/rest/v1\\',
+      'https://api-gateway.kyivstar.ua/rest/v1/ ',
+      `https://api-gateway.kyivstar.ua/rest/v1/${LINE_FEED}`,
+    ], KYIVSTAR_TEST_ENV);
   });
 
   test('takes Twilio only with its account SID, its auth token and its sender, and the token or the sender only with the SID: half of the settings would leave the provider off without a word', () => {

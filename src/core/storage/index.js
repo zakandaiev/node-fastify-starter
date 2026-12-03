@@ -1,13 +1,16 @@
 import { getContext } from '#core/context/index.js';
 import { createLocalStorage } from '#core/storage/local.js';
+import { createS3Storage } from '#core/storage/s3.js';
+import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import { isObject, isString } from '#utils/type.js';
 import { inspect } from 'node:util';
 
 // A driver makes the adapter { put, get, delete, exists, list, url } of the storage section and the base URL of the app:
-// another backend is one more entry here. list({ after, limit }) gives the keys of the store in ascending order, past
-// "after" and at most "limit" of them, as S3 lists with StartAfter and MaxKeys: the storage cleanup walks it so.
+// another backend is one more entry here. The storage cleanup walks list({ after, limit, signal }): the keys past "after"
+// in ascending order, at most "limit", as S3 lists with StartAfter and MaxKeys; once the signal aborts, it throws its reason.
 const STORAGE_DRIVERS = Object.freeze({
-  local: createLocalStorage,
+  [STORAGE_DRIVER.LOCAL]: createLocalStorage,
+  [STORAGE_DRIVER.S3]: createS3Storage,
 });
 
 export function createStorage(storageConfig, { baseUrl } = {}) {

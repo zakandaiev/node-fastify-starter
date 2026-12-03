@@ -4,6 +4,7 @@ import {
   MIME_WHITELIST,
   detectMime,
   extFromMime,
+  mimeFromExt,
   toMimeEssence,
 } from '#utils/mime.js';
 import assert from 'node:assert/strict';
@@ -580,5 +581,36 @@ describe('extFromMime', () => {
     assert.equal(extFromMime(`image/jpeg${' '.repeat(LONG_STRING_LENGTH)}`), 'jpg');
     assert.equal(extFromMime(`image/jpeg${';a="b"'.repeat(LONG_STRING_LENGTH / 10)}`), 'jpg');
     assert.ok(performance.now() - startedAt < INSTANT_MS);
+  });
+});
+
+describe('mimeFromExt', () => {
+  test('returns the type of every extension of the registry', () => {
+    assert.equal(mimeFromExt('jpg'), 'image/jpeg');
+    assert.equal(mimeFromExt('png'), 'image/png');
+    assert.equal(mimeFromExt('webp'), 'image/webp');
+    assert.equal(mimeFromExt('gif'), 'image/gif');
+    assert.equal(mimeFromExt('pdf'), 'application/pdf');
+  });
+
+  test('mirrors extFromMime: each turns back what the other gives', () => {
+    MIME_EXTENSIONS.forEach((extension) => {
+      assert.equal(extFromMime(mimeFromExt(extension)), extension);
+    });
+    MIME_WHITELIST.forEach((type) => {
+      assert.equal(mimeFromExt(extFromMime(type)), type);
+    });
+  });
+
+  test('takes an extension exactly as the registry spells it: another case, a dot, an alias or a file name is none', () => {
+    ['JPG', 'Png', '.jpg', 'jpeg', ' jpg', 'jpg ', 'photo.jpg', 'svg', 'exe', '', '__proto__', 'constructor', 'toString'].forEach((extension) => {
+      assert.equal(mimeFromExt(extension), null, JSON.stringify(extension));
+    });
+  });
+
+  test('returns null for what is not a string', () => {
+    [null, undefined, 0, true, {}, [], ['jpg'], Buffer.from('jpg'), { toString: () => 'jpg' }].forEach((extension) => {
+      assert.equal(mimeFromExt(extension), null);
+    });
   });
 });

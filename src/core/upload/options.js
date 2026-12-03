@@ -28,7 +28,7 @@ const CONFIG_KEYS = Object.freeze([
   'avatarMaxSize',
   'image',
 ]);
-const STORAGE_DURATION_KEYS = Object.freeze(['maxAge']);
+const STORAGE_DURATION_KEYS = Object.freeze(['maxAge', 'urlTtl', 'timeout']);
 
 const FILES_LABEL = '"files"';
 const FILES_KEYS = Object.freeze(['fields', 'maxFiles', 'totalMaxSize']);
@@ -90,7 +90,8 @@ function assertConfigCounts(uploadConfig) {
 }
 
 // At the start: a limit nobody can read would show itself only on the first upload, as a 500. The storage section is the
-// driver's to check, all but maxAge, which the static plugin sends.
+// driver's to check, all but its durations: the static plugin sends maxAge, and the section holds them under either
+// driver.
 export function assertUploadConfig(uploadConfig) {
   if (!isObject(uploadConfig) || !isObject(uploadConfig.storage)) {
     throw new TypeError(`assertUploadConfig(uploadConfig) requires ${CONFIG_NAME} with its storage section`);

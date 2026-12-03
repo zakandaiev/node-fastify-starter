@@ -2,6 +2,7 @@ import { createConfig } from '#config/index.js';
 import { PAGINATION } from '#config/pagination.js';
 import { absPath } from '#config/path.js';
 import { SCHEMA_LIMITS } from '#config/schema.js';
+import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import packageData from '#root/package.json' with { type: 'json' };
 import { createTestConfig, createTestEnv, PROCESS_UPLOAD_ROOT } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
@@ -134,9 +135,10 @@ describe('createTestConfig', () => {
     assert.throws(() => createTestConfig({ unknown: {} }), /no "unknown" section/);
   });
 
-  test('stores the files of a test in a folder of its own process under the temporary folder, never in the repository', () => {
+  test('stores the files of a test through the local driver in a folder of its own process under the temporary folder, never in the repository', () => {
     const { storage } = createTestConfig().upload;
 
+    assert.equal(storage.driver, STORAGE_DRIVER.LOCAL);
     assert.deepEqual(storage, { ...createConfig(createTestEnv()).upload.storage, root: PROCESS_UPLOAD_ROOT });
     assert.equal(isInside(tmpdir(), PROCESS_UPLOAD_ROOT), true);
     assert.equal(uuidVersion(PROCESS_UPLOAD_ROOT.slice(-UUID_LENGTH)), UUID_V7);

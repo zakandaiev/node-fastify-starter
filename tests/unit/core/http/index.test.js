@@ -28,6 +28,7 @@ import { createRawServer, readByteByByte } from '#root/tests/helper/net.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import { toMimeEssence } from '#utils/mime.js';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import http from 'node:http';
 import { describe, test } from 'node:test';
@@ -54,6 +55,9 @@ const STREAM_INTERVAL_MS = 5;
 const SECRET = 'secret-0123456789';
 const BODY_TEXT = 'upstream-body-text';
 const CRLF = '\r\n';
+
+const NOT_UTF8_BYTES = Buffer.from([0x00, 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0xED, 0xA0, 0x80, 0x0A]);
+const BINARY_BODY_BYTES = 256 * 1024;
 
 // A label over 63 characters: the lookup of such a name fails without a query.
 const UNRESOLVABLE_SITE = `${'a'.repeat(64)}.test`;
@@ -459,6 +463,67 @@ describe('fetchUpstream: the ceiling of the body', () => {
   });
 });
 
+describe('fetchUpstream: bytes', () => {
+  test('resolves with the bytes of the answer, never decoded, in place of its text', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(NOT_UTF8_BYTES);
+    });
+    const result = await run(() => fetchUpstream(`${upstream.url}/v1/file`, { service: SERVICE, isBinary: true }));
+
+    assert.deepEqual(Object.keys(result).sort(), ['bytes', 'durationMs', 'headers', 'status']);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('content-type'), 'application/octet-stream');
+    assert.ok(Buffer.isBuffer(result.bytes));
+    assert.deepEqual(result.bytes, NOT_UTF8_BYTES);
+    assert.notDeepEqual(Buffer.from(new TextDecoder().decode(NOT_UTF8_BYTES)), NOT_UTF8_BYTES);
+  });
+
+  test('keeps every byte of a body of exactly maxBytes that comes in many chunks', async (t) => {
+    const { run } = openContext();
+    const body = randomBytes(BINARY_BODY_BYTES);
+    const upstream = await createUpstream(t, (request, response) => {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(body);
+    });
+    const { bytes } = await run(() => fetchUpstream(`${upstream.url}/v1/file`, { service: SERVICE, isBinary: true, maxBytes: BINARY_BODY_BYTES }));
+
+    assert.equal(bytes.length, BINARY_BODY_BYTES);
+    assert.equal(bytes.equals(body), true);
+  });
+
+  test('gives empty bytes for an answer without a body: a 204 and an answer to HEAD', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => {
+      response.writeHead(request.method === 'HEAD' ? 200 : 204, { 'content-length': String(MAX_BYTES) });
+      response.end();
+    });
+    const results = await Promise.all(['HEAD', 'DELETE'].map((method) => run(() => fetchUpstream(`${upstream.url}/v1/file`, { service: SERVICE, method, isBinary: true }))));
+
+    assert.deepEqual(results.map(({ status, bytes }) => [status, Buffer.isBuffer(bytes), bytes.length]), [[200, true, 0], [204, true, 0]]);
+  });
+
+  test('keeps the ceiling of the body: an answer over maxBytes rejects with "too-large"', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => response.end(Buffer.alloc(MAX_BYTES + 1)));
+    const error = await rejectionOf(run(() => fetchUpstream(`${upstream.url}/v1/file`, { service: SERVICE, isBinary: true, maxBytes: MAX_BYTES })));
+
+    assert.equal(assertUpstreamFailure(error, 'too-large').maxBytes, MAX_BYTES);
+  });
+
+  test('gives the text without isBinary or with isBinary false, as before', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => response.end(BODY_TEXT));
+    const results = await Promise.all([{}, { isBinary: false }].map((options) => run(() => fetchUpstream(`${upstream.url}/v1/text`, { service: SERVICE, ...options }))));
+
+    results.forEach((result) => {
+      assert.deepEqual(Object.keys(result).sort(), ['durationMs', 'headers', 'status', 'text']);
+      assert.equal(result.text, BODY_TEXT);
+    });
+  });
+});
+
 describe('fetchUpstream: an address it refuses', () => {
   test('refuses with "invalid-url" what is not a URL, an ftp: address and one with credentials, before any request', async (t) => {
     const { run, sink } = openContext();
@@ -600,6 +665,15 @@ describe('fetchUpstream: options', () => {
       name: 'TypeError',
       message: /requires secrets to be a list of non-empty strings/,
     });
+  });
+
+  test('requires isBinary to be a boolean, and names it among the options', async () => {
+    const { run } = openContext();
+
+    await Promise.all(['true', 1, 0, null].map((isBinary) => assert.rejects(run(() => fetchUpstream(URL_TEXT, { service: SERVICE, isBinary })), {
+      name: 'TypeError',
+      message: 'fetchUpstream(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret, isBinary }) requires isBinary to be a boolean',
+    }, String(isBinary))));
   });
 });
 
@@ -997,6 +1071,17 @@ describe('fetchJson', () => {
       name: 'TypeError',
       message: /takes either json or body/,
     });
+  });
+
+  test('refuses isBinary before any request: JSON is read from the text', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, answerJson(200, '{}'));
+
+    await Promise.all([true, false].map((isBinary) => assert.rejects(run(() => fetchJson(`${upstream.url}/v1/items`, { service: SERVICE, isBinary })), {
+      name: 'TypeError',
+      message: 'fetchJson(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret }) reads the answer as text: isBinary is an option of fetchUpstream',
+    }, String(isBinary))));
+    assert.deepEqual(upstream.requests, []);
   });
 
   test('requires headers to be a plain object and the name of the service', async () => {

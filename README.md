@@ -2,11 +2,11 @@
 
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
 with no build step. People sign in through OIDC providers such as Google and Telegram, or from a Telegram Mini App,
-without passwords. Included: cookie sessions, groups and scopes, users, files and images, email, SMS, Telegram and
-inbox notifications with a user's switches, emails and phones confirmed by a one-time code, SMS providers with failover
-and delivery reports, the inbox pushed live over SSE on a Redis bus, a WebSocket kit, reCAPTCHA v3 and
-`Idempotency-Key` on chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks, migrations,
-Swagger, Docker, CI.
+without passwords. Included: cookie sessions, groups and scopes, users, files and images on the disk or in S3, email,
+SMS, Telegram and inbox notifications with a user's switches, emails and phones confirmed by a one-time code, SMS
+providers with failover and delivery reports, the inbox pushed live over SSE on a Redis bus, a WebSocket kit,
+reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks,
+migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
@@ -98,8 +98,8 @@ Next:
 
 `npm test` uses the same services (host, port, user and password of `.env`, none blank), with a database and a Redis
 key prefix per test file: the database of `.env` stays untouched. Their accounts need rights to create databases,
-accounts and ACL users, as those of compose have. Without the services integration tests are skipped; with `CI` set,
-a skip fails.
+accounts and ACL users, as those of compose have. The S3 tests also need MinIO: `docker compose up --wait minio`.
+Without the services integration tests are skipped; with `CI` set, a skip fails.
 
 ## The whole stack in Docker
 

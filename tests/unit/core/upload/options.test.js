@@ -68,10 +68,12 @@ describe('assertUploadConfig', () => {
     });
   });
 
-  test('refuses a maxAge of the storage section that is no duration above zero: the driver does not read it, the static plugin sends it', () => {
-    assert.throws(() => assertUploadConfig(withUpload({ storage: { ...UPLOAD.storage, maxAge: '0s' } })), /^TypeError: config\.upload\.storage requires maxAge to be above zero$/);
-    [undefined, '365', 365].forEach((maxAge) => {
-      assert.throws(() => assertUploadConfig(withUpload({ storage: { ...UPLOAD.storage, maxAge } })), /convertStringToMs\(value\) requires a number with a unit/);
+  test('refuses a maxAge, a urlTtl or a timeout of the storage section that is no duration above zero: the section holds them under either driver', () => {
+    ['maxAge', 'urlTtl', 'timeout'].forEach((key) => {
+      assert.throws(() => assertUploadConfig(withUpload({ storage: { ...UPLOAD.storage, [key]: '0s' } })), /^TypeError: config\.upload\.storage requires maxAge, urlTtl, timeout to be above zero$/, key);
+      [undefined, '365', 365].forEach((duration) => {
+        assert.throws(() => assertUploadConfig(withUpload({ storage: { ...UPLOAD.storage, [key]: duration } })), /convertStringToMs\(value\) requires a number with a unit/, `${key}: ${duration}`);
+      });
     });
   });
 

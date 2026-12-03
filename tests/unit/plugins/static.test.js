@@ -35,6 +35,14 @@ const UPLOAD_ROOT = nodePath.join(directory, 'upload');
 const PUBLIC_ROOT = nodePath.join(directory, 'public');
 const STORAGE = Object.freeze({ ...createUploadConfig().storage, root: UPLOAD_ROOT });
 
+const S3_STORAGE = createUploadConfig({
+  APP_S3_ENDPOINT: 'https://s3.eu-central-1.amazonaws.com',
+  APP_S3_REGION: 'eu-central-1',
+  APP_S3_BUCKET: 'nfs-unit-bucket',
+  APP_S3_ACCESS_KEY_ID: 'AKIAIOSFODNN7EXAMPLE',
+  APP_S3_SECRET_ACCESS_KEY: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+}).storage;
+
 const PUBLIC_PATH = '/upload/';
 const BARE_PUBLIC_PATH = '/upload';
 const OTHER_PUBLIC_PATH = '/media/';
@@ -156,8 +164,8 @@ function assertNotFound(response, url) {
   assert.deepEqual(response.json(), errorBody(response, 'NOT_FOUND_ERROR', 'Not found'), url);
 }
 
-async function declareRoutes(t) {
-  const config = createTestConfig({ upload: { storage: STORAGE } });
+async function declareRoutes(t, storage = STORAGE) {
+  const config = createTestConfig({ upload: { storage } });
   const fastify = Fastify();
   const routes = [];
 
@@ -291,6 +299,16 @@ describe('static plugin: GET /upload/:key', () => {
     const routes = await declareRoutes(t);
 
     assert.deepEqual(routes, [{ method: ['GET', 'HEAD'], url: '/upload/:key', security: { auth: false, rateLimit: false } }]);
+  });
+
+  test('declares no route under S3, whose files have signed addresses of their own: a file on the disk is not served either', async (t) => {
+    const fastify = await buildStaticApp(t, { storage: S3_STORAGE });
+    const url = `${PUBLIC_PATH}${await storeFile('webp')}`;
+    const [get, head] = await Promise.all(['GET', 'HEAD'].map((method) => fastify.inject({ method, url })));
+
+    assert.deepEqual(await declareRoutes(t, S3_STORAGE), []);
+    assertNotFound(get, url);
+    assert.equal(head.statusCode, 404);
   });
 
   test('is left out of the API docs of dev mode', async (t) => {

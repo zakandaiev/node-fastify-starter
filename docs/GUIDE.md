@@ -70,6 +70,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_DATABASE_CA` | | TLS to MariaDB ([§26]) |
 | `APP_REDIS_HOST`, `_PORT`, `_USER`, `_PASSWORD` | host, port required | the main Redis ([§26]) |
 | `APP_CACHE_REDIS_HOST`, `_PORT`, `_USER`, `_PASSWORD` | | a Redis of its own for the cache ([§6.5]) |
+| `APP_S3_ENDPOINT`, `_REGION`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | | files in an S3 bucket instead of `upload/` ([§14]) |
 | `APP_JWT_ACCESS_SECRET`, `APP_JWT_REFRESH_SECRET` | required | base64url, 32 characters at least (`npm run keygen`) |
 | `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
 | `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
@@ -87,7 +88,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
   error at once. No script uses `--env-file`.
 - Set together: the cache Redis host and port; the SMTP host, port and `APP_SMTP_FROM`, and its user with its password
   (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the alert bot's token and chat id; the
-  channel bot's token and username; a provider's id and secret; an SMS provider's credentials and sender. With `APP_DATABASE_CA`, `APP_DATABASE_HOST`
+  channel bot's token and username; a provider's id and secret; an SMS provider's credentials and sender; all five
+  `APP_S3_*`. With `APP_DATABASE_CA`, `APP_DATABASE_HOST`
   must be a name, not an IP.
 
 ### 4.2 Config and tests
@@ -689,13 +691,19 @@ route, no table of files. The row keeps the storage key (`users.avatar_key`); th
 - Auth runs before the body. **The type comes from the bytes**, never the name; SVG and text are refused.
 - **Images** (sharp): JPEG, PNG and WebP only, pixels capped, re-encoded upright, scaled and without metadata; the
   original never reaches the disk.
-- A key is a UUIDv7 with the type's extension; the address is the only secret. `GET /upload/:key` serves without auth
-  or limiter, with a 365-day `immutable` cache.
+- A key is a UUIDv7 with the type's extension; the address is the only secret. On the disk, `GET /upload/:key` serves
+  without auth or limiter, with a 365-day `immutable` cache.
 - **Cleanup**: a request answered 400 or more removes its files. Run the service through `commitUploadedFiles()`:
   once it commits, the files belong to the row. Remove a file its row no longer names in `afterCommit()`.
 - **One storage root, one database**: `storage.cleanup` removes files older than a day that no column of
-  `STORAGE_KEY_COLUMNS` (`src/enums/table.js`) names. A column missing from that list loses its files. Storage is
-  `local` (`upload/`); S3 is module 25.
+  `STORAGE_KEY_COLUMNS` (`src/enums/table.js`) names. A column missing from that list loses its files. The root is
+  `upload/`, or the bucket of `APP_S3_*`.
+- **S3** (AWS, R2, MinIO, any store of the S3 API with conditional writes): the app signs its calls itself (SigV4, no
+  SDK), path-style, 30 s each. The bucket stays private: `avatarUrl` is a signed `GET` of 7 days, signed at the start
+  of a 3.5-day window, so it stays the same within the window and lives 3.5 days at least; there is no `/upload/`
+  route. An object keeps its type, `Content-Disposition` and the 365-day cache; a put never writes over a key
+  (`If-None-Match: *`). The app's key needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
+  that bucket alone.
 
 ## 15. Notifications, the outbox and the worker
 
@@ -1007,7 +1015,8 @@ The [README](../README.md) lists the scripts.
 a test; a route, its happy path and main refusal.
 
 - `tests/unit/` needs no service. `tests/integration/` runs on real MariaDB and Redis: each file gets its own database
-  (`createTestDb()`) and Redis key prefix; nothing runs `FLUSH`.
+  (`createTestDb()`) and Redis key prefix; nothing runs `FLUSH`. The S3 tests take MinIO on `127.0.0.1:9000`
+  (`docker compose up --wait minio`) and a bucket per file (`createTestBucket()`); no test reads `APP_S3_*`.
 - `tests/helper/session.js` signs in for real to test a protected route.
 - Without the services integration tests are skipped with a message; with `CI` set a skip fails the run.
 
@@ -1019,7 +1028,7 @@ there is writable. `.dockerignore` is an allow-list: `.env*`, keys, `docs/` and 
 `HEALTHCHECK` (every process of the image would inherit it): compose has the checks.
 
 **`docker-compose.yml`**, for local development and CI: `mariadb:12.3.4`, `redis:8.12.0-alpine3.23`, and `migrate`,
-`seed`, `api` and `worker` from the image.
+`seed`, `api` and `worker` from the image; `minio` (profile `test`) for the tests alone.
 
 - `migrate` then `seed` run once; `api` and `worker` start after them. They read the host's `.env`, with the database
   and Redis hosts replaced by service names.
@@ -1031,7 +1040,8 @@ there is writable. `.dockerignore` is an allow-list: `.env*`, keys, `docs/` and 
 - `docker compose up --wait` returns once `/health/ready` of the API and the worker pass.
 
 **CI** (`.github/workflows/ci.yml`, every push and pull request): lint; tests on MariaDB and Redis service containers
-(a service container takes no command, so a step sets the Redis password with `redis-cli CONFIG SET requirepass`);
+(a service container takes no command, so a step sets the Redis password with `redis-cli CONFIG SET requirepass`, and
+another starts MinIO);
 `npm audit --omit=dev`; then the image: build, `docker compose up --wait`, `/health/ready`, a stop of `api` and
 `worker` that must exit `0`.
 
@@ -1053,19 +1063,16 @@ Outside the core, in any order; the number names a module in a request to build 
 | 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
 | 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
 | 24 | `Idempotency-Key` | built: [§11](#11-guards-in-one-line) |
-| 25 | S3 storage | a second storage adapter with signed URLs |
-| 26 | Remote dev sign-in | TOTP or a static key, plus a CIDR allow-list |
-| 27 | Metrics: OpenTelemetry, Prometheus | the `mysql2` tracing channels carry statement values: mask them |
-| 28 | `Deprecation` and `Sunset` headers | on an old version's routes |
-| 29 | Cursor pagination | offset stays the default |
-| 30 | Multi-tenancy | `tenant_id` through the whole core |
-| 31 | Queues for heavy work | |
-| 32 | Feature flags and A/B tests | |
-| 33 | CSV and XLSX export, bulk import | cut import batches to `@@max_allowed_packet` |
+| 25 | S3 storage | built: [§14](#14-files) |
+| 28 | `Deprecation` and `Sunset` headers | a recipe for an old version's routes |
+| 29 | Cursor pagination | an opt-in mode of `createQuery()`; offset stays the default |
+| 31 | Background tasks | a recipe on `enqueueTask()` |
 | 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
-| 35 | Full localization of backend texts | |
+| 35 | A new language of the notifications | a recipe |
 | 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
+| 38 | Push: FCM, Web Push | FCM for the apps, VAPID for the browsers, without an SDK |
+| 39 | Sign in with Apple | the web and native iOS |
 
 ## 26. Running in production
 
@@ -1264,6 +1271,8 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A native app links no second provider: the system browser holds no session of the app. An exchange whose answer is
   lost after its commit leaves a session nobody holds, counted among the user's 5 until it is the idlest one or ends;
   the retry of its code is a `401`.
+- S3 takes path-style addresses and a long-lived key only, no session token. A store without conditional writes
+  refuses every put (`If-None-Match: *`); an object has no `nosniff`; `delete` of a missing key says `true`.
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes

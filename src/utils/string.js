@@ -31,6 +31,25 @@ const HTML_ENTITIES = Object.freeze({
 });
 const HTML_ENTITY_REGEXP = /&(?:amp|lt|gt|quot|#39|nbsp);/g;
 
+const XML_ENTITIES = Object.freeze({
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+});
+const XML_ENTITY_REGEXP = /&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([\dA-Fa-f]+));/g;
+const DECIMAL_RADIX = 10;
+const HEX_RADIX = 16;
+// The characters of XML 1.0: a reference to any other, NUL or a lone surrogate among them, is not well-formed.
+const XML_CHAR_RANGES = Object.freeze([
+  [0x9, 0xA],
+  [0xD, 0xD],
+  [0x20, 0xD7FF],
+  [0xE000, 0xFFFD],
+  [0x10000, 0x10FFFF],
+]);
+
 const REGEXP_SYNTAX_REGEXP = /[\\^$.*+?()[\]{}|/]/g;
 const LIKE_SYNTAX_REGEXP = /[\\%_]/g;
 
@@ -227,6 +246,32 @@ export function stripHtml(value) {
   return extractText(toString(value))
     .replace(WHITESPACE_RUN_REGEXP, SPACE)
     .trim();
+}
+
+function isXmlChar(codePoint) {
+  return XML_CHAR_RANGES.some(([min, max]) => isNumberInRange(codePoint, min, max));
+}
+
+function decodeXmlEntity(entity, name, decimal, hex) {
+  if (name !== undefined) {
+    return XML_ENTITIES[name];
+  }
+
+  const codePoint = decimal === undefined
+    ? Number.parseInt(hex, HEX_RADIX)
+    : Number.parseInt(decimal, DECIMAL_RADIX);
+
+  return isXmlChar(codePoint)
+    ? String.fromCodePoint(codePoint)
+    : entity;
+}
+
+export function decodeXmlEntities(text) {
+  if (!isString(text)) {
+    throw new TypeError('decodeXmlEntities(text) requires a string');
+  }
+
+  return text.replace(XML_ENTITY_REGEXP, decodeXmlEntity);
 }
 
 // A grapheme boundary depends on the text before it and on one code point after it,
