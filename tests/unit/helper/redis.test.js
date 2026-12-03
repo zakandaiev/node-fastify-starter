@@ -140,4 +140,24 @@ describe('Redis helper', () => {
     assert.deepEqual(fake.commands.at(-1), ['get', 'lost']);
     assert.equal(await kept.get('lost'), 'lost');
   });
+
+  test('counts the chunks its clients sent that a predicate picks, on every connection, the one it cut among them', async (t) => {
+    const fake = await createFakeRedis(t, answerWithKey);
+    const proxy = await createTcpProxy(t, { host: '127.0.0.1', port: fake.port });
+    const [cut, kept] = [connectTo(proxy.port), connectTo(proxy.port)];
+
+    function isPicked(bytes) {
+      return bytes.includes('picked');
+    }
+
+    t.after(() => [cut, kept].forEach((client) => client.disconnect()));
+    await Promise.all([cut.connect(), kept.connect()]);
+    proxy.cutAnswerTo(isPicked);
+
+    await assert.rejects(cut.get('picked'), /Connection is closed/);
+    await kept.get('picked');
+    await kept.get('passed');
+
+    assert.equal(proxy.countSent(isPicked), 2);
+  });
 });

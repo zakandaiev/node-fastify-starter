@@ -294,6 +294,7 @@ function joinThroughProxy(proxy, client, target) {
 
   trackSocket(proxy, client);
   client.on('data', (bytes) => {
+    proxy.sent.push(bytes);
     isCut = isCut || takeCut(proxy, bytes);
     upstream.write(bytes);
   });
@@ -332,8 +333,14 @@ function setFrozen(proxy, isFrozen) {
 // A server that hangs, which a closed port cannot stand for: frozen, the proxy holds the bytes as TCP does and passes
 // them on in order once thawed, and a connection torn down meanwhile takes what it held with it. Armed by
 // cutAnswerTo(pickCut), it loses the answer to the next chunk of a client the predicate picks, with that connection.
+// countSent(pickSent) counts chunks, not commands: a pipeline may send several commands in one.
 export async function createTcpProxy(t, target) {
-  const proxy = { isFrozen: false, sockets: new Set(), pickCut: null };
+  const proxy = {
+    isFrozen: false,
+    sockets: new Set(),
+    pickCut: null,
+    sent: [],
+  };
   const server = net.createServer((client) => joinThroughProxy(proxy, client, target));
 
   t.after(() => {
@@ -354,6 +361,7 @@ export async function createTcpProxy(t, target) {
     thaw: () => setFrozen(proxy, false),
     kill: () => killProxied(proxy),
     cutAnswerTo: (pickCut) => armCut(proxy, pickCut),
+    countSent: (pickSent) => proxy.sent.filter((bytes) => pickSent(bytes)).length,
     countConnections: () => proxy.sockets.size / 2,
   };
 }

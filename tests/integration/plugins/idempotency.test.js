@@ -222,19 +222,10 @@ async function openCutAndDirect(t, redis = IMPATIENT) {
   };
 }
 
-// Every store script Redis runs on the record, as MONITOR sees it.
-async function watchStores(t, recordKey) {
-  const monitor = await testRedis.admin.monitor();
-  const stores = [];
-
-  monitor.on('monitor', (time, args) => {
-    if (args.includes(recordKey) && args.some((arg) => arg.includes(STORE_MARK))) {
-      stores.push(time);
-    }
-  });
-  t.after(() => monitor.disconnect());
-
-  return stores;
+// Counted at the proxy, not with MONITOR: on a busy shared Redis the first MONITOR line may come in one chunk with its
+// OK, and ioredis takes that line for the reply to a command and fails.
+function isStore(bytes) {
+  return bytes.includes(STORE_MARK);
 }
 
 // New connections wait and the old ones go: the client is down until the test thaws the proxy.
@@ -419,16 +410,15 @@ describe('idempotency plugin on a Redis shared by processes', { skip: testRedis.
 
   test('a store whose reply the connection lost is sent again once Redis is back, finds its own answer and says nothing of a second run', async (t) => {
     const { proxy, cut, user } = await openCutAndDirect(t, FAST_RECONNECT);
-    const stores = await watchStores(t, toRecordKey(cut.keyPrefix, user.userId));
 
-    proxy.cutAnswerTo((bytes) => bytes.includes(STORE_MARK));
+    proxy.cutAnswerTo(isStore);
 
     const answered = await send(cut, user, ITEMS_URL);
     const record = await waitForAnswer(cut.keyPrefix, user.userId);
 
     await waitFor(() => cut.fastify.redis.isReady(), 'the client to come back');
     await send(cut, user, ITEMS_URL);
-    await waitFor(() => stores.length === 2, 'the store sent again');
+    await waitFor(() => proxy.countSent(isStore) === 2, 'the store sent again');
     await sleep(RESEND_MS);
 
     assert.equal(record.requestId, readRequestId(answered));
