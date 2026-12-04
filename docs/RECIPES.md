@@ -1,8 +1,8 @@
 # Recipes
 
 Steps for the common changes; the reasons are in [GUIDE.md](GUIDE.md), the functions to reuse in
-[CORE-API.md](CORE-API.md). Each recipe ends with `npm run lint && npm test`, plus `npm run api:index` after a new
-export of `src/core` or `src/utils`.
+[CORE-API.md](CORE-API.md). Each recipe ends with `npm run lint && npm test`, plus `npm run api:index` after an export
+of `src/core` or `src/utils` is added, changed or removed.
 
 ## Add a module
 
@@ -44,10 +44,12 @@ Add the table to `TABLE` of `src/enums/table.js` and to `TABLE_DEPENDENTS` under
 
 ### 3. The enums
 
-Rows managed for others get a scope per action in `src/enums/scope.js` (`invoices:read`, `invoices:manage`,
-`invoices:*`), each in `SCOPE_CATALOG`; own rows need none: `{ auth: true }` and `user_id = :userId` in every
-statement. A sensitive change gets an audit action (`src/enums/audit-action.js`); a conflict the client tells apart, an
-error code with its `ERROR_CATALOG` entry (`src/enums/error-code.js`).
+The values of a `CHECK` list are an enum, as `USER_STATUS` is: `INVOICE_STATUS` in `src/enums/invoice-status.js`, which
+the entity schema takes as `enumOf(Object.values(INVOICE_STATUS), 'Status')` and the service writes
+(`INVOICE_STATUS.PAID`). Rows managed for others get a scope per action in `src/enums/scope.js` (`invoices:read`,
+`invoices:manage`, `invoices:*`), each in `SCOPE_CATALOG`; own rows need none: `{ auth: true }` and
+`user_id = :userId` in every statement. A sensitive change gets an audit action (`src/enums/audit-action.js`); a
+conflict the client tells apart, an error code with its `ERROR_CATALOG` entry (`src/enums/error-code.js`).
 
 ### 4. The repository
 
@@ -123,9 +125,9 @@ columns the API hides (`user_id`) listed apart, as `SESSION_UNTOLD_COLUMNS` is. 
   `TEXT_COLLATIONS` (`HUMAN` or `MACHINE`) of `tests/integration/migrations.test.js`;
 - `tests/unit/enums/table.test.js`; a table a delete of `users` or `groups` reaches, also `USERS_REACH` or
   `GROUPS_REACH` of `tests/integration/core/{cache,db/helper-cache,db/query-cache}.test.js`;
-- a value of `UNIQUE_INDEX`, `SCOPE`, `AUDIT_ACTION` or `ERROR_CODE`, its test in `tests/unit/enums/` (`unique-index`,
-  `auth`, `error-code`); a scope also `SORTED_CATALOG_CODES` of `tests/integration/routes/groups.test.js`; a `unique`
-  map also `tests/unit/core/schema/unique.test.js`.
+- a new enum, its test in `tests/unit/enums/`; a value of `UNIQUE_INDEX`, `SCOPE`, `AUDIT_ACTION` or `ERROR_CODE`, its
+  test there (`unique-index`, `auth`, `error-code`); a scope also `SORTED_CATALOG_CODES` of
+  `tests/integration/routes/groups.test.js`; a `unique` map also `tests/unit/core/schema/unique.test.js`.
 
 ## Add a file field to a route
 
@@ -257,6 +259,113 @@ and `createdAt`. The page side: [FRONTEND](FRONTEND.md#live-updates).
    `tests/integration/realtime/socket.test.js` for a handler that writes. Prove an answer cut by its `200`, the push to
    another socket of the room, an error frame for invalid `data`, and `404` for a room the user is not in.
 
+## Deprecate a route
+
+A route whose request or answer must change keeps its old version until its clients have moved: the new one goes under
+`src/routes/v2/`, and the old one tells of its end in every answer by `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and
+a `Link` (RFC 8288) of relation `successor-version` (RFC 5829) to its successor. Versions are not inherited
+([GUIDE](GUIDE.md#routes)): only the endpoint that changes moves, and `/api/v1` keeps the rest. The routes of sign-in
+and of webhooks stay where they are: the refresh cookie, the callbacks a provider holds and the webhook addresses given
+to SMS providers and to Telegram name `/api/v1`.
+
+1. **The successor**: `src/routes/v2/invoices/` with `index.js` and `controller.js` of the endpoint that changes, served
+   at `/api/v2/invoices`. It calls the same service, imports nothing of `src/routes/v1/` and declares its `security`
+   anew: nothing of the old one carries over. A limit of its own (`security.rateLimit`) counts apart from that of the
+   old route; the tier counts calls to both as one.
+2. **The dates**, in UTC, the sunset no earlier than the deprecation, in `src/config/deprecation.js`, the successor
+   under `config.app.apiPrefix`, as `refreshRoute` of `src/config/auth.js` is:
+
+   ```js
+   export const ROUTE_DEPRECATIONS = Object.freeze({
+     getInvoices: Object.freeze({
+       deprecatedAt: '2027-01-01T00:00:00Z',
+       sunsetAt: '2027-07-01T00:00:00Z',
+       successor: '/v2/invoices',
+     }),
+   });
+   ```
+
+3. **The names** `DEPRECATION: 'deprecation'`, `LINK: 'link'` and `SUNSET: 'sunset'` in `HEADER` of
+   `src/enums/header.js`, in its order.
+4. **The hook**, one for every old route, in `src/core/response/deprecation.js`, on `parseStrictUtc()` and
+   `toUnixSeconds()` of `#utils/date.js` and `isNonEmptyString()` of `#utils/type.js`. Its `TypeError`, or that of
+   `parseStrictUtc()` for a date it cannot read, stops the start:
+
+   ```js
+   // RFC 9651: a date of a structured field is "@" and its whole seconds.
+   const DATE_MARK = '@';
+   const SUCCESSOR_RELATION = 'successor-version';
+
+   export function createDeprecationHook({
+     deprecatedAt,
+     sunsetAt,
+     successor,
+     apiPrefix,
+   } = {}) {
+     const deprecation = parseStrictUtc(deprecatedAt);
+     const sunset = parseStrictUtc(sunsetAt);
+
+     if (sunset < deprecation || !isNonEmptyString(successor) || !isNonEmptyString(apiPrefix)) {
+       throw new TypeError('createDeprecationHook({ deprecatedAt, sunsetAt, successor, apiPrefix }) requires a sunset no earlier than the deprecation, the path of the successor and the prefix of the API');
+     }
+
+     const headers = Object.freeze({
+       [HEADER.DEPRECATION]: `${DATE_MARK}${toUnixSeconds(deprecation)}`,
+       [HEADER.SUNSET]: sunset.toUTCString(),
+       [HEADER.LINK]: `<${apiPrefix}${successor}>; rel="${SUCCESSOR_RELATION}"`,
+     });
+
+     return async function markDeprecated(request, reply, payload) {
+       reply.headers(headers);
+
+       return payload;
+     };
+   }
+   ```
+
+   `Sunset` is an HTTP date. The link is the same for every call: one built from `request.params` would echo what a
+   refused request sent, so a route with params names a successor without them, such as its list.
+5. **The old route** takes the hook as `onSend`, and `deprecated: true` joins the one `.meta()` of its schema (a second
+   `.meta()` throws), which the docs show:
+
+   ```js
+   const { apiPrefix } = fastify.config.app;
+
+   fastify.get('/', {
+     schema: getInvoicesSchema,
+     security: { auth: true },
+     onSend: createDeprecationHook({ ...ROUTE_DEPRECATIONS.getInvoices, apiPrefix }),
+   }, getInvoices);
+   ```
+
+   On that route alone: `fastify.addHook()` would also mark the routes of the folder that have no successor. `onSend`
+   reaches every answer Fastify sends for the route: a `401`, and the refusals of the pressure guard, of a closing
+   server and of the origin check, which `onRequest` misses.
+6. **The clients**: [FRONTEND.md](FRONTEND.md) names the old route, its successor and the sunset. A page of the same
+   origin and an app read the headers as they come, a page of another origin once `EXPOSED_HEADERS` of
+   `src/plugins/060.cors.js` and `tests/unit/plugins/cors.test.js` list them. The request lines give the path of each
+   call, not its user: to see who still calls, the hook may log `request.user?.id`.
+7. **The tests**:
+   - `tests/unit/core/response/deprecation.test.js`: the hook gives `@1798761600`, `Thu, 01 Jul 2027 00:00:00 GMT` and
+     `</api/v2/invoices>; rel="successor-version"` for the entry above and the prefix `/api`, refuses a date that ends
+     in neither `Z` nor `+00:00` and a sunset before the deprecation, and returns the payload it gets: call it from the
+     `onSend` of a test route and keep what it returns, since Fastify keeps the payload of a hook that returns nothing;
+   - `tests/unit/routes/invoices.test.js`: the old route carries the three headers on its `401` and on that of its
+     `HEAD`, the successor none, and `readDocumentedOperations(t, '/api/v1/invoices')` of `tests/helper/guard.js` gives
+     the old route `deprecated: true`. The test declares the routes of the old folder under `MOVED_PREFIX`,
+     `/api/v2/invoices`, which the successor takes now (`Method 'GET' already declared`): move it to `/api/v0/invoices`;
+   - `tests/integration/routes/invoices.test.js`: the same on a `200` and on that of its `HEAD`;
+   - the successor as any route: its method, path and `security` by `listDeclaredRoutes()`, its `401`, its `403` if it
+     has `scopes`, and its `200`; the names join `tests/unit/enums/header.test.js`.
+8. **After the sunset**, in a release: the old route goes with its handler, schema, tests, entry and line of
+   FRONTEND.md, and its path answers `404`. A test of another feature that calls it moves to the successor and expects
+   what the successor answers: search `tests/` for the path and for the constants and helpers that build its request,
+   then run each file that uses them, as a spelling such as `%67roups` for `groups` shows only by its failure. A
+   constant the other routes of the folder share stays. The spec then opens the old path at the next method declared
+   on it, and a test of the order of its operations changes. The last entry takes the file, the hook with its test,
+   and the names out of `HEADER`, `tests/unit/enums/header.test.js`, `EXPOSED_HEADERS` and
+   `tests/unit/plugins/cors.test.js`: lint does not see a name that is gone, and each answer would expose an empty one.
+
 ## Add a notification type
 
 A notification is a row of `notifications` per channel: `web` is the inbox, `email`, `sms` and `telegram` go through the worker
@@ -288,10 +397,260 @@ A notification is a row of `notifications` per channel: `web` is the inbox, `ema
 
    Deploy the worker that knows a type before the API that writes it: until then its rows wait, and
    `outbox.stuck_check` reports them.
-4. **The tests**: `tests/unit/core/notification/render.test.js` renders both locales, the example and an empty payload
+4. **The tests**: `tests/unit/core/notification/render.test.js` renders each locale, the example and an empty payload
    (a type without `web`, or with a `null` email, needs a case of its own); the type joins
    `tests/unit/enums/notification.test.js`; the event writes its rows, none when it fails (`account.test.js`). Dev mode
    shows the email at `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk`.
+
+## Add a language
+
+The server writes the notifications in the language of each user: the inbox and its stream at each read, email, SMS and
+Telegram at each send ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). The language is `users.locale`,
+which only `PATCH /api/v1/users/me` sets. Without it email, SMS and Telegram take `payload.locale` of the row, when its
+event names one, then `defaultLocale` of `src/config/notification.js` (English), which the inbox takes at once: a new
+account has no language, and its welcome goes in `defaultLocale`. Errors keep an English `message` for developers: a
+client shows its own text by `code`. Copy `uk`; the sample adds Polish.
+
+1. **The name**: `PL: 'pl'` at the end of `LOCALE` of `src/enums/locale.js`, the value in upper case as the name; the
+   lists of the tests follow that order. The value is the primary subtag of a language `Intl` knows
+   (`Intl.DateTimeFormat.supportedLocalesOf(['pl'])`), never a country code (`ua`, `cz`): `pl-PL` and the
+   `language_code` of a Telegram resolve to it, one value serves every region (`pt-BR` and `pt-PT` are `pt`), and a
+   language written in two scripts (`zh-Hans`, `zh-Hant`) gets one of them. From then on the API and its docs take
+   `"locale": "pl"`, the dev previews `?locale=pl`; the column needs no migration. A language is no country, and the
+   sample texts no new one: Polish numbers would also take `48` in `callingCodes` of `src/config/notification.js`, its
+   test and [GUIDE](GUIDE.md#sms-providers-and-failover), and a provider that reaches them, as Kyivstar texts `380`
+   alone.
+2. **The texts**: `[LOCALE.PL]` beside `[LOCALE.UK]` in `TEXTS` of each template of `src/core/notification/templates/`,
+   with the same keys and functions, each function of a field of the payload with a neutral text of its own for
+   `null`, a field an older payload lacks; in `FOOTERS` of `src/core/notification/email.js`; in `REPLY_TEXTS` of
+   `src/modules/users/telegram.service.js`, both replies of the bot (`REPLY.OPEN_LINK` and `REPLY.TAKEN`), which follow
+   the language of the sender's Telegram. A language missing there throws at each render: a row of the worker fails
+   after its attempts, the inbox of its user answers `500`, and the webhook of the bot `5xx`. A key missing in it
+   throws, or leaves an empty paragraph, label or button that no test notices: keep every key of `uk`.
+   - Dates and counts come from `Intl` through `formatDateTime()` and `formatMinutes()`, with the months, plural forms
+     and zone names of the language (`28 listopada 2026 11:15 CET`, `1 minuta`, `5 minut`). A count comes in the
+     nominative case: put it after a colon or a dash (`Czas ważności kodu: 5 minut.`).
+   - The SMS of `user.verify_phone` opens with the code and fits 70 characters with the line `@<host> #<code>`, by which
+     a phone fills the code in. The line stays while the words with the code, the app name left out, and the host take
+     at most 51 characters, the name cut to 8: up to 43 beside `app.test` of the tests (`dev.test.js`). English takes
+     38, Ukrainian 41.
+   - A right-to-left language also needs `dir` on the `<html>` of `wrapEmailHtml()` and on its outer table, as some
+     webmail drops the `<html>` (`new Intl.Locale(resolveLocale(locale)).getTextInfo().direction`), and the padding of
+     the labels of its facts on the other side; `email.test.js` and `render.test.js` match `<html lang="…">` whole.
+3. **The tests**: `render.test.js`, `email.test.js`, `dev.test.js` and `tests/unit/schemas/entity.test.js` take every
+   value of `LOCALE` themselves, `tests/unit/enums/notification.test.js` checks that `Intl` knows it, and
+   `tests/integration/routes/users-telegram.test.js` sends in each the bare `/start` and that of a chat of another
+   account, the only check of `REPLY_TEXTS` (it needs MariaDB and Redis). By hand, or the suite fails: `LOCALE` in
+   `tests/unit/enums/notification.test.js`, `FOOTERS` of `tests/unit/core/notification/email.test.js`, the `422` list
+   of `tests/unit/routes/users.test.js` (`['en', 'uk', 'pl', null]`), the refusal of
+   `tests/integration/modules/users.test.js` (`one of en, uk, pl`), `readOpenLinkReply()` and `readTakenReply()` of
+   `users-telegram.test.js`. By hand, as no loop checks them: the Polish forms beside the Ukrainian ones in
+   `tests/unit/core/notification/locale.test.js`, and in `render.test.js` the SMS (a host of 51 characters less the
+   words keeps the line beside a name cut to 8, one more drops it), the expiry and `Czas:` beside `Час:` in the labels
+   of a moment it leaves out. The tests use `de` and `de-DE` as a language no template knows: before German, swap them
+   for another.
+4. **The docs**: the languages of [GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker) and the `locale` of
+   [FRONTEND](FRONTEND.md#profile-and-users). Read the texts in dev mode: every channel of a type at
+   `GET /api/v1/dev/notifications/<type>?locale=pl`, the SMS at `user.verify_phone`, an email as its page at
+   `GET /api/v1/dev/notifications/user.verify_email/email?locale=pl`. The replies of the bot have no preview:
+   `users-telegram.test.js` shows them.
+
+## Add a background task
+
+A task is one-off work an event leaves to the worker: a row of `tasks` written in the event's transaction, claimed,
+leased and retried as a notification is ([GUIDE](GUIDE.md#the-worker)); every type shares that queue, with no queue
+service beside it. Copy `user.provider_picture` (`runPictureTask()` of `src/core/auth/picture.js`). The sample sends a
+paid invoice of the `invoices` module of [Add a module](#add-a-module) to an accounting service and keeps the id it
+gives back.
+
+1. **The name**: `INVOICE_EXPORT: 'invoice.export'` in `src/enums/task-type.js`, the type in upper case with `_` for
+   `.` as the name, at most 64 characters.
+2. **The column** of the result comes by a migration (`npm run migrate:make -- --names=invoices_accounting_id`):
+   `ALTER TABLE invoices ADD COLUMN accounting_id VARCHAR(64) NULL AFTER status;`, and
+   `ALTER TABLE invoices DROP COLUMN accounting_id;` in its down file. The migration joins `REPOSITORY_MIGRATIONS`, the
+   column `TEXT_COLLATIONS` (`MACHINE`), and the field the entity schema or the columns the API hides, as in
+   [Add a module](#7-the-tests).
+3. **The event**, such as the service that marks an invoice paid, writes the task inside its `withTransaction()`: a
+   rollback leaves none, a key already taken gives `null`.
+
+   ```js
+   const EXPORT_KEY_PREFIX = 'invoice-export:';
+
+   await enqueueTask({
+     type: TASK_TYPE.INVOICE_EXPORT,
+     userId,
+     payload: { invoiceId },
+     dedupKey: `${EXPORT_KEY_PREFIX}${invoiceId}`,
+   });
+   ```
+
+   The payload is a plain JSON object of ids: the handler reads the rest when it runs. `secret` (erased once the task
+   ends) and `cancelReason` are fields of the core. The key is unique across every type and stays taken until
+   `task.cleanup` deletes the row, 30 days after it ends: each type gets a prefix of its own, as `PICTURE_KEY_PREFIX`
+   of `src/core/auth/account.js`. A task of a user goes with the user; `userId: null` for one of nobody.
+4. **The handler**, in the service, takes the payload and the row of its task. Of the repository, `findInvoice(id)`
+   reads `number`, `title` and `accountingId` without `.cache()`, as a worker never reads a cached table, and
+   `lockInvoice(id)` reads `accountingId` `FOR UPDATE`, each `null` for a gone invoice;
+   `setAccountingId(id, accountingId)` writes it by `updateReturning()`. `OUTBOX_OUTCOME` comes from
+   `#core/outbox/drain.js`, `enqueueTask()` and `isTaskClaimed()` from `#core/task/index.js`, `fetchJson()`,
+   `findUpstreamError()` and `UpstreamError` from `#core/http/index.js`.
+
+   ```js
+   const ACCOUNTING_SERVICE = 'accounting';
+   const BEARER_SCHEME = 'Bearer';
+
+   // Why an export is cancelled: the task keeps it as its last error.
+   const REASON = Object.freeze({
+     ACCOUNTING_OFF: 'accounting-off',
+     INVOICE_GONE: 'invoice-gone',
+     TAKEN: 'taken',
+   });
+
+   // The failure itself, as copyProviderPicture() throws it: the AppError of a fetch, meant for a route, names every
+   // failure "Upstream error", and the alert of the last attempt is deduped by that text.
+   async function sendInvoice(accounting, invoice, task) {
+     try {
+       return await fetchJson(accounting.url, {
+         service: ACCOUNTING_SERVICE,
+         method: HTTP_METHOD.POST,
+         headers: { [HEADER.AUTHORIZATION]: `${BEARER_SCHEME} ${accounting.token}`, [HEADER.IDEMPOTENCY_KEY]: task.id },
+         json: { number: invoice.number, title: invoice.title },
+         timeout: accounting.timeout,
+         secrets: [accounting.token],
+       });
+     } catch (error) {
+       throw findUpstreamError(error) ?? error;
+     }
+   }
+
+   function landExport(invoiceId, accountingId, task) {
+     return withTransaction(async () => {
+       const locked = await lockInvoice(invoiceId);
+
+       if (locked === null) {
+         return { status: OUTBOX_OUTCOME.CANCELLED, reason: REASON.INVOICE_GONE };
+       }
+
+       if (locked.accountingId !== null || !(await isTaskClaimed(task))) {
+         return { status: OUTBOX_OUTCOME.CANCELLED, reason: REASON.TAKEN };
+       }
+
+       await setAccountingId(invoiceId, accountingId);
+
+       return { status: OUTBOX_OUTCOME.SUCCESS };
+     });
+   }
+
+   export async function runInvoiceExportTask({ invoiceId }, task) {
+     const { accounting } = getContext().config.invoices;
+     const invoice = accounting && await findInvoice(invoiceId);
+
+     if (!invoice) {
+       return { status: OUTBOX_OUTCOME.CANCELLED, reason: accounting ? REASON.INVOICE_GONE : REASON.ACCOUNTING_OFF };
+     }
+
+     // An attempt before this one landed it, and its worker died before the outcome was written.
+     if (invoice.accountingId !== null) {
+       return { status: OUTBOX_OUTCOME.SUCCESS };
+     }
+
+     const exported = await sendInvoice(accounting, invoice, task);
+
+     if (!isNonEmptyString(exported?.id)) {
+       throw new UpstreamError(UPSTREAM_FAILURE.INVALID_ANSWER, { service: ACCOUNTING_SERVICE });
+     }
+
+     return landExport(invoiceId, exported.id, task);
+   }
+   ```
+
+   - It resolves with an outcome of `OUTBOX_OUTCOME`: `SUCCESS`; `CANCELLED` with a reason, kept as the last error,
+     without an alert; a throw is retried after `1m`, `5m`, `15m`, `1h` and `6h`, and the sixth attempt fails the row
+     with the alert `Task failed`. Cancel only what nobody has to act on, as `runPictureTask()` cancels a picture its
+     provider refuses. A refusal a person must fix, such as a wrong token or an invoice the service will not take,
+     throws as a failure a later attempt may pass does: its alert carries the status and the body of the refusal. A
+     failed task keeps its key until `task.cleanup`: once its cause is fixed, set its rows back by hand,
+     `status = 'pending'`, `attempts = 0` and `next_attempt_at = CURRENT_TIMESTAMP(3)`, or the watch of stuck rows
+     counts their wait from the failure; the `secret` of a payload went with the failure.
+   - The alert is deduped by the type of the task and the type, code and text of the error for
+     `config.alert.dedupeTtl` (1 h): an error whose text names the row resolves
+     `{ status: OUTBOX_OUTCOME.RETRY, error, cause }` instead, `cause` a text without the values of the row.
+   - An attempt may run twice: its lease ends, or its worker dies before the outcome is written. An outside call is
+     keyed by `task.id`, which every attempt shares; the result lands under the lock of its row while
+     `isTaskClaimed(task)`, and an attempt that finds it landed ends at once.
+   - It runs in the context of the worker, outside a transaction, without a signal. The slow part (a call, a render, a
+     file) comes before the transaction, which ends at `config.db.transactionTimeout` (30 s).
+5. **The time of an attempt** stays below what the lease leaves the last row of a claim,
+   `readLastRowLeaseMs(convertStringToMs(config.worker.lease))` of `#core/outbox/drain.js` (5 of the 10 minutes): past
+   it another worker does the task again. A stop waits `config.worker.stopTimeout` (40 s), then closes the database
+   under it. Meanwhile the notifications of its process wait, the codes of a sign-in among them, and work for the CPU
+   blocks the health probe. Longer work goes in steps: each lands its part and enqueues the next in one transaction,
+   under the lock of its row while `isTaskClaimed(task)`, with a cursor in the payload and a key of its own
+   (`${EXPORT_KEY_PREFIX}${batchId}:${cursor}`).
+6. **The settings**: `APP_ACCOUNTING_URL: WEB_URL` and `APP_ACCOUNTING_TOKEN` in `ENV_SCHEMA` of `src/config/env.js`,
+   each in `dependencies` of the other, the token with a format of its own in `FORMATS` (a bearer token of RFC 6750:
+   `/^[A-Za-z0-9._~+/-]+=*$/`), both empty in `.env.example`. `createInvoicesConfig(env)` of `src/config/invoices.js`
+   gives `{ accounting }`, frozen to its leaves as every section is: `{ url, token, timeout: '10s' }`, or `null`
+   without the variables. It joins `createConfig()` of `src/config/index.js` as `invoices`, and its timeout stays below
+   the time of an attempt.
+7. **The record and the worker**: the core imports no module, so `src/worker.js` merges the handlers of the module with
+   `TASK_HANDLERS` of `#core/task/drain.js`; it refuses to start while a type of `TASK_TYPE` has no handler.
+
+   ```js
+   // src/modules/invoices/invoices.service.js
+   export const INVOICE_TASK_HANDLERS = Object.freeze({
+     [TASK_TYPE.INVOICE_EXPORT]: runInvoiceExportTask,
+   });
+
+   // src/worker.js: the check in place of assertWorkerConfig(config), the start in start()
+   const taskHandlers = Object.freeze({ ...TASK_HANDLERS, ...INVOICE_TASK_HANDLERS });
+
+   assertWorkerConfig(config, { taskHandlers });
+   state.worker = startWorker(context, { taskHandlers });
+   ```
+
+   Deploy the worker that knows a type before the API that writes it: until then its rows wait, and
+   `outbox.stuck_check` reports them.
+8. **A cancel** runs in the transaction of the change that leaves a task nothing to do, after that change locks the row
+   the handler locks (`invoices`, `FOR UPDATE`): `cancelUserTasks({ userId, type, reason })` of `#core/task/index.js`
+   for every task of a type of a user, `cancelOutboxRow(OUTBOX_QUEUE.TASKS, { dedupKey, reason })` of
+   `#core/outbox/index.js` (`OUTBOX_QUEUE` of `#core/outbox/queue.js`) for one by its key, as the export of one invoice
+   is, and the only way for a task of nobody. A pending task ends `cancelled` at once. An attempt under way is not
+   stopped: after `cancelUserTasks()` its `isTaskClaimed(task)` is false and it lands nothing; after `cancelOutboxRow()`
+   it keeps its claim, so only its own check of the row stops it, here a deleted invoice, and an attempt after a
+   failure ends `cancelled` without running.
+9. **The tests**, in `tests/integration/modules/invoices.test.js`: the event writes its task, none after a rollback and
+   `null` for a repeat. The upstream is `createAlertReceiver(t, respond)` of `tests/helper/alert.js`, `respond`
+   answering the path of the service; it takes the alert too, read apart by
+   `receiver.findRequests(receiver.paths.webhook)`. The drain runs in `run()` of a pool with the settings on, not in
+   `testDb.run()`, whose settings have the service off. A pool without Redis dedupes its alerts in the memory of the
+   process for `dedupeTtl` (1 h): `SHORT_DEDUPE`, `'0.001s'` as in the drain tests of the notifications, lets a second
+   failure of the same text in the file alert too.
+
+   ```js
+   const receiver = await createAlertReceiver(t, answerAccounting);
+   const { run } = testDb.open({
+     env: {
+       APP_ACCOUNTING_URL: `${receiver.url}${ACCOUNTING_PATH}`,
+       APP_ACCOUNTING_TOKEN: TOKEN,
+       ...receiver.env.webhook,
+     },
+     alert: { ...receiver.config.alert, throttleWindow: NO_THROTTLE, dedupeTtl: SHORT_DEDUPE },
+   }, t);
+
+   await run(() => createTaskDrain({ handlers: INVOICE_TASK_HANDLERS }).drain());
+   ```
+
+   Prove: done, with the token and `task.id` as `Idempotency-Key`; done without a call once the export has landed;
+   cancelled with the settings off; `pending` after a `503` and after an answer without an id, with its error and one
+   attempt; `failed` with one `Task failed` at the last attempt, its `attempts` set to one below
+   `config.worker.maxAttempts` first; nothing written once its claim is lost (`claimRows()` of `#core/outbox/index.js`,
+   then the handler with another `claimToken`). The settings get `tests/unit/config/invoices.test.js`, and
+   `tests/unit/config/env.test.js` the format of the token and the pair. From the new type on, the `TASK_HANDLERS` test
+   of `tests/unit/core/task.test.js` names the types of the core alone and gives `assertTaskHandlers()` the merged map,
+   the type joins `tests/unit/enums/notification.test.js`, `launch()` of `tests/integration/core/worker.test.js` gives
+   `startWorker()` the merged map when a test gives none, and `tests/unit/core/worker.test.js` sees the map of the core
+   alone, its default, refused.
 
 ## Add a scheduled job
 
@@ -337,8 +696,9 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    record may add `isResumable: true` (a run gets the last `cursor`) and `isEnabled(config)` with `offReason`. A
    schedule is `{ every: '15m', offset: '7m' }` or `{ dailyAt: 'HH:MM' }` in UTC; without settings a job is off.
 4. **The tests**: the batch touches only its rows, within `limit` (`session-cleanup.test.js`); point
-   `tests/unit/core/scheduler/jobs.test.js` at the merged map; the job joins `tests/unit/enums/job.test.js` and
-   `tests/unit/config/schedule.test.js`. `npm run job -- --name=invoice.reminder` runs it once.
+   `tests/unit/core/scheduler/jobs.test.js` at the merged map; the job joins `HANDLERS` of
+   `tests/unit/core/scheduler/index.test.js`, `tests/unit/enums/job.test.js` and `tests/unit/config/schedule.test.js`.
+   `npm run job -- --name=invoice.reminder` runs it once.
 
 ## Add an OIDC provider
 

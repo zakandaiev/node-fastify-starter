@@ -942,7 +942,8 @@
 ## #core/task/drain.js
 
 - `TASK_HANDLERS`
-- `createTaskDrain()`
+- `assertTaskHandlers(handlers, signature)`
+- `createTaskDrain({ handlers = TASK_HANDLERS } = {})`
 
 ## #core/task/index.js
 
@@ -990,8 +991,8 @@
 
 ## #core/worker/index.js
 
-- `assertWorkerConfig(config)`
-- `startWorker(context)`
+- `assertWorkerConfig(config, { taskHandlers = TASK_HANDLERS } = {})`
+- `startWorker(context, { taskHandlers = TASK_HANDLERS } = {})`
 
 ## #utils/array.js
 

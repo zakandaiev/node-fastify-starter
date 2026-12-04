@@ -166,7 +166,8 @@ routes of the core.
   `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt: they declare
   `.response(200, { mediaType })`. A socket route declares none: each message has its own
   ([§15](#live-updates)).
-- Versions are not inherited: `routes/v2/` holds only the endpoints that change.
+- Versions are not inherited: `routes/v2/` holds only the endpoints that change, and the old one announces its sunset
+  ([RECIPES](RECIPES.md#deprecate-a-route)).
 
 ## 6. The database
 
@@ -732,7 +733,8 @@ await notify({
   (web), so a field an older payload lacks needs a neutral text. An SMS is `{ text }` of at most 70 characters, one
   segment in any language (`composeSms()` cuts the app name to fit); a Telegram message `{ text }` of the Bot API's
   HTML, at most 4,096 characters (`composeTelegram()`). Dev mode previews them at
-  `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds a type.
+  `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds a type and
+  [a language](RECIPES.md#add-a-language).
 - Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
 - A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, `{ userId, phone }` or
   `{ userId, telegramChatId }`, kept in `payload.secret`: a code to the address it confirms, a notice to the address or
@@ -743,7 +745,8 @@ await notify({
   obeys: it is not written to a muted channel, and a row muted before its send is cancelled (`muted`). Security notices
   and codes always go.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
-  handler of `TASK_HANDLERS`.
+  handler of `TASK_HANDLERS` or of a module's map, which `src/worker.js` merges with it
+  ([RECIPES](RECIPES.md#add-a-background-task)); the worker does not start while a type has no handler.
 
 ### The worker
 
@@ -1064,11 +1067,11 @@ Outside the core, in any order; the number names a module in a request to build 
 | 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
 | 24 | `Idempotency-Key` | built: [§11](#11-guards-in-one-line) |
 | 25 | S3 storage | built: [§14](#14-files) |
-| 28 | `Deprecation` and `Sunset` headers | a recipe for an old version's routes |
+| 28 | `Deprecation` and `Sunset` headers | a recipe: [RECIPES](RECIPES.md#deprecate-a-route) |
 | 29 | Cursor pagination | an opt-in mode of `createQuery()`; offset stays the default |
-| 31 | Background tasks | a recipe on `enqueueTask()` |
+| 31 | Background tasks | a recipe on `enqueueTask()`: [RECIPES](RECIPES.md#add-a-background-task) |
 | 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
-| 35 | A new language of the notifications | a recipe |
+| 35 | A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
 | 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
 | 38 | Push: FCM, Web Push | FCM for the apps, VAPID for the browsers, without an SDK |

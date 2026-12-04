@@ -4,7 +4,7 @@ import { createNotificationDrain } from '#core/notification/drain.js';
 import { readLastRowLeaseMs } from '#core/outbox/drain.js';
 import { WAKE_CHANNEL } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
-import { createTaskDrain } from '#core/task/drain.js';
+import { assertTaskHandlers, createTaskDrain, TASK_HANDLERS } from '#core/task/drain.js';
 import { mapSeries } from '#utils/async.js';
 import { assertDurations, convertStringToMs, isPositiveDuration } from '#utils/date.js';
 import { isSpreadRatio } from '#utils/random.js';
@@ -16,16 +16,17 @@ const COUNT_KEYS = Object.freeze(['batchSize', 'maxAttempts']);
 
 // The queues in the order of a round: a notification is what a user waits for.
 const QUEUES = Object.freeze([
-  Object.freeze({ queue: OUTBOX_QUEUE.NOTIFICATIONS, createDrain: createNotificationDrain }),
-  Object.freeze({ queue: OUTBOX_QUEUE.TASKS, createDrain: createTaskDrain }),
+  Object.freeze({ queue: OUTBOX_QUEUE.NOTIFICATIONS, createDrain: () => createNotificationDrain() }),
+  Object.freeze({ queue: OUTBOX_QUEUE.TASKS, createDrain: ({ taskHandlers }) => createTaskDrain({ handlers: taskHandlers }) }),
 ]);
 
 const DRAINED_MESSAGE = 'Outbox rows processed';
 const DRAIN_FAILED_MESSAGE = 'A drain of the worker failed: the next wake or poll tries again';
 const CACHE_RETRY_FAILED_MESSAGE = 'The failed bumps of the cache could not be retried: the next retry tries again';
 
-// For the entrypoint as well, before it connects: a setting nobody can read must stop the worker at its start.
-export function assertWorkerConfig(config) {
+// For the entrypoint as well, before it connects: a setting nobody can read, or a task type without its handler, must
+// stop the worker at its start.
+export function assertWorkerConfig(config, { taskHandlers = TASK_HANDLERS } = {}) {
   if (!isObject(config?.worker) || !isObject(config?.notification) || !isObject(config?.db)) {
     throw new TypeError('assertWorkerConfig(config) requires the result of createConfig()');
   }
@@ -58,6 +59,8 @@ export function assertWorkerConfig(config) {
   if (convertStringToMs(worker.stopTimeout) <= convertStringToMs(config.db.transactionTimeout)) {
     throw new TypeError('config.worker requires stopTimeout to be longer than config.db.transactionTimeout: a batch under way must end before the database closes under it');
   }
+
+  assertTaskHandlers(taskHandlers, 'assertWorkerConfig(config, { taskHandlers })');
 
   return true;
 }
@@ -205,10 +208,10 @@ function stop(state) {
   return state.stopping;
 }
 
-function start(context) {
+function start(context, options) {
   const state = {
     context,
-    drains: QUEUES.map(({ queue, createDrain }) => ({ queue, drain: createDrain() })),
+    drains: QUEUES.map(({ queue, createDrain }) => ({ queue, drain: createDrain(options) })),
     controller: new AbortController(),
     pollMs: convertStringToMs(context.config.worker.pollInterval),
     pollTimer: null,
@@ -232,12 +235,12 @@ function start(context) {
 
 // The loop of the outbox: a round of the drains at the start, on every wake and after each poll interval, and the timer
 // of the failed bumps of the cache. Everything runs in the context it is given.
-export function startWorker(context) {
+export function startWorker(context, { taskHandlers = TASK_HANDLERS } = {}) {
   if (!isObject(context) || !isObject(context.config) || !context.db) {
-    throw new TypeError('startWorker(context) requires the context of the worker, with its database');
+    throw new TypeError('startWorker(context, { taskHandlers }) requires the context of the worker, with its database');
   }
 
-  assertWorkerConfig(context.config);
+  assertWorkerConfig(context.config, { taskHandlers });
 
-  return runInContext(context, () => start(context));
+  return runInContext(context, () => start(context, { taskHandlers }));
 }

@@ -3,7 +3,7 @@ import { runPictureTask } from '#core/auth/picture.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { OUTBOX_DEDUP_KEY_MAX_LENGTH } from '#core/outbox/index.js';
-import { createTaskDrain, TASK_HANDLERS } from '#core/task/drain.js';
+import { assertTaskHandlers, createTaskDrain, TASK_HANDLERS } from '#core/task/drain.js';
 import { cancelUserTasks, enqueueTask, isTaskClaimed } from '#core/task/index.js';
 import { TASK_TYPE } from '#enums/task-type.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
@@ -15,10 +15,14 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const TYPE = TASK_TYPE.USER_PROVIDER_PICTURE;
-const TYPE_MESSAGE = 'enqueueTask({ type, userId, payload, dedupKey }) requires type to be one of user.provider_picture';
+const TYPE_LIST = Object.values(TASK_TYPE).join(', ');
+// A handler for each type of TASK_TYPE, a type of a module too: a refused map differs from it in one way only.
+const EVERY_TYPE = Object.freeze(Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, runPictureTask])));
+const TYPE_MESSAGE = `enqueueTask({ type, userId, payload, dedupKey }) requires type to be one of ${TYPE_LIST}`;
 const INSERT_SIGNATURE = 'insertOutboxRow(queue, { id, userId, type, channel, payload, dedupKey, isDone })';
 const CANCEL_SIGNATURE = 'cancelUserTasks({ userId, type, reason })';
 const CLAIM_SIGNATURE = 'isTaskClaimed(task)';
+const HANDLERS_SIGNATURE = 'assertWorkerConfig(config, { taskHandlers })';
 const REASON = 'avatar-changed';
 const NOT_COPIED_MESSAGE = 'The picture of a provider is not copied to the avatar';
 const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
@@ -60,7 +64,43 @@ describe('TASK_HANDLERS', () => {
     assert.ok(Object.isFrozen(TASK_HANDLERS));
     assert.deepEqual(Object.keys(TASK_HANDLERS), Object.values(TASK_TYPE));
     assert.equal(TASK_HANDLERS[TYPE], runPictureTask);
+    assert.equal(assertTaskHandlers(TASK_HANDLERS, HANDLERS_SIGNATURE), true);
     assert.deepEqual(Object.keys(createTaskDrain()), ['drain']);
+  });
+});
+
+describe('assertTaskHandlers', () => {
+  test('refuses a map that misses a type of TASK_TYPE, hides its handler from a copy, names another type or holds what is no function, with a TypeError under the signature it is given', () => {
+    const message = `${HANDLERS_SIGNATURE} requires taskHandlers: a function for each type of TASK_TYPE (${TYPE_LIST}) and for no other`;
+    const refused = [
+      undefined,
+      null,
+      [],
+      {},
+      omit(EVERY_TYPE, [TYPE]),
+      Object.defineProperty({ ...EVERY_TYPE }, TYPE, { enumerable: false }),
+      { ...EVERY_TYPE, 'user.unknown': runPictureTask },
+      { ...EVERY_TYPE, [TYPE]: 'runPictureTask' },
+      { ...EVERY_TYPE, [TYPE]: null },
+    ];
+
+    refused.forEach((handlers) => {
+      assert.throws(() => assertTaskHandlers(handlers, HANDLERS_SIGNATURE), { name: 'TypeError', message }, String(handlers));
+    });
+    assert.equal(assertTaskHandlers(EVERY_TYPE, HANDLERS_SIGNATURE), true);
+  });
+});
+
+describe('createTaskDrain', () => {
+  test('takes a map of handlers for some types of TASK_TYPE, none included, and refuses another type or what is no function with a TypeError', () => {
+    const message = 'createTaskDrain({ handlers }) requires handlers: a function for types of TASK_TYPE, by type';
+
+    [null, [], 'handlers', { 'user.unknown': runPictureTask }, { [TYPE]: 'runPictureTask' }, { constructor: runPictureTask }].forEach((handlers) => {
+      assert.throws(() => createTaskDrain({ handlers }), { name: 'TypeError', message }, String(handlers));
+    });
+    [{}, { [TYPE]: async () => ({}) }].forEach((handlers) => {
+      assert.deepEqual(Object.keys(createTaskDrain({ handlers })), ['drain']);
+    });
   });
 });
 
@@ -104,7 +144,7 @@ describe('cancelUserTasks: arguments', () => {
     const refused = [
       [undefined, `${CANCEL_SIGNATURE} requires the UUID of a user`],
       [{ userId: 'user-1', type: TYPE, reason: REASON }, `${CANCEL_SIGNATURE} requires the UUID of a user`],
-      [{ userId, type: 'user.unknown', reason: REASON }, `${CANCEL_SIGNATURE} requires type to be one of user.provider_picture`],
+      [{ userId, type: 'user.unknown', reason: REASON }, `${CANCEL_SIGNATURE} requires type to be one of ${TYPE_LIST}`],
       [{ userId, type: TYPE }, `${CANCEL_SIGNATURE} requires reason, the text the tasks keep as their last error`],
       [{ userId, type: TYPE, reason: '' }, `${CANCEL_SIGNATURE} requires reason, the text the tasks keep as their last error`],
     ];

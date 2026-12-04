@@ -168,8 +168,9 @@ A new module copies from existing ones: [RECIPES.md](docs/RECIPES.md#add-a-modul
 ## Docs
 
 - [GUIDE.md](docs/GUIDE.md): how the core works, its conventions and why, production, optional modules.
-- [RECIPES.md](docs/RECIPES.md): a module, a file field, a WebSocket route, a notification, a job, a provider, an alert
-  channel, a backup.
+- [RECIPES.md](docs/RECIPES.md): a module, a file field, a WebSocket route, a deprecated route, a notification, a
+  language, a background task, a job, a sign-in provider, an alert channel, an SMS provider, removing a feature, a
+  backup.
 - [SECURITY.md](docs/SECURITY.md): what is protected, what is not, what the proxy in front must do.
 - [FRONTEND.md](docs/FRONTEND.md): the contract for a browser frontend.
 - [CORE-API.md](docs/CORE-API.md): the exports of `src/core` and `src/utils`.

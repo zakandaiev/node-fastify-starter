@@ -3,6 +3,7 @@ import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
@@ -317,13 +318,15 @@ function toTitleLine(title) {
   return `<b><a href="https://${TEST_ENV.APP_HOST}${SETTINGS_URL}">${title}</a></b>`;
 }
 
-// What the bot says to a chat that has to open a link of the app, and to one linked already.
+// What the bot says to a chat that has to open a link of the app, and to one linked already: in the language of its
+// Telegram, and in English for a language of no LOCALE.
 function readOpenLinkReply(fastify, languageCode) {
   const app = fastify.config.app.nameFormatted;
+  const replies = {
+    [UK]: `${toTitleLine('Відкрийте нове посилання')}\n\nЩоб отримувати сповіщення облікового запису ${app} у цьому чаті, відкрийте нове посилання в налаштуваннях сповіщень.`,
+  };
 
-  return languageCode === UK
-    ? `${toTitleLine('Відкрийте нове посилання')}\n\nЩоб отримувати сповіщення облікового запису ${app} у цьому чаті, відкрийте нове посилання в налаштуваннях сповіщень.`
-    : `${toTitleLine('Open a new link')}\n\nTo get the notices of your ${app} account in this chat, open a new link in its notification settings.`;
+  return replies[languageCode] ?? `${toTitleLine('Open a new link')}\n\nTo get the notices of your ${app} account in this chat, open a new link in its notification settings.`;
 }
 
 function readLinkedReply(fastify, languageCode) {
@@ -337,10 +340,11 @@ function readLinkedReply(fastify, languageCode) {
 // What the bot says to a chat linked to another account: where the chat may leave it.
 function readTakenReply(fastify, languageCode) {
   const app = fastify.config.app.nameFormatted;
+  const replies = {
+    [UK]: `${toTitleLine('Telegram прив’язано до іншого облікового запису')}\n\nЦей Telegram прив’язано до іншого облікового запису ${app}. Відв’яжіть його там або надішліть тут /stop, а тоді відкрийте нове посилання.`,
+  };
 
-  return languageCode === UK
-    ? `${toTitleLine('Telegram прив’язано до іншого облікового запису')}\n\nЦей Telegram прив’язано до іншого облікового запису ${app}. Відв’яжіть його там або надішліть тут /stop, а тоді відкрийте нове посилання.`
-    : `${toTitleLine('Telegram linked to another account')}\n\nThis Telegram is linked to another account of ${app}. Unlink it there, or send /stop here, then open a new link.`;
+  return replies[languageCode] ?? `${toTitleLine('Telegram linked to another account')}\n\nThis Telegram is linked to another account of ${app}. Unlink it there, or send /stop here, then open a new link.`;
 }
 
 // What the bot says at once to the chat a blocked account leaves: the text of the notice of the unlink, whose title links
@@ -516,13 +520,13 @@ describe('POST /api/v1/webhooks/telegram: /start of a deep link', { skip: SKIP }
     ]);
   });
 
-  test('never moves a chat of another account: the bot tells the chat in the language of its user, Ukrainian or English, that this Telegram is linked to another account, to unlink it there or send /stop, both rows stay as they were, and the link stays live for a chat of the user\'s own', async (t) => {
+  test('never moves a chat of another account: the bot tells the chat in the language of its Telegram, each of LOCALE, that this Telegram is linked to another account, to unlink it there or send /stop, both rows stay as they were, and the link stays live for a chat of the user\'s own', async (t) => {
     const { fastify, receiver } = await openBotApp(t);
     const [holder, device] = await mapSeries([1, 2], () => signInAs(fastify));
     const { chatId } = await linkChat(fastify, holder);
     const token = await makeLink(fastify, device);
     const holderBefore = await readTelegramRow(fastify, holder.userId);
-    const refused = await mapSeries([UK, 'en'], (languageCode) => postUpdate(fastify, startUpdate(token, { chatId, languageCode })));
+    const refused = await mapSeries(Object.values(LOCALE), (languageCode) => postUpdate(fastify, startUpdate(token, { chatId, languageCode })));
     const deviceAfter = await readTelegramRow(fastify, device.userId);
     const ownChatId = nextChatId();
     const own = await postUpdate(fastify, startUpdate(token, { chatId: ownChatId }));
@@ -531,7 +535,7 @@ describe('POST /api/v1/webhooks/telegram: /start of a deep link', { skip: SKIP }
     assert.deepEqual(await readTelegramRow(fastify, holder.userId), holderBefore);
     assertUnlinked(deviceAfter, sha256(token));
     assert.equal((await readTelegramRow(fastify, device.userId)).telegram_chat_id, ownChatId);
-    assert.deepEqual(readReplyTexts(receiver), [[String(chatId), readTakenReply(fastify, UK)], [String(chatId), readTakenReply(fastify, 'en')]]);
+    assert.deepEqual(readReplyTexts(receiver), Object.values(LOCALE).map((languageCode) => [String(chatId), readTakenReply(fastify, languageCode)]));
   });
 
   test('takes the chat linked already, opened by a new link, for no change but the moment of the link: 204, the moment moves to the update, as GET /me shows a page that polls it, the mark of a blocked bot goes with the link and the rest of the row stays, one more record tells no change, and no notice is written: the bot tells the chat it is linked', async (t) => {
@@ -609,10 +613,12 @@ describe('POST /api/v1/webhooks/telegram: /start of a deep link', { skip: SKIP }
     assert.deepEqual(readReplyTexts(receiver), [[String(chatId), readLinkedReply(fastify, 'en')], [String(chatId), readLinkedReply(fastify, 'en')]]);
   });
 
-  test('answers a bare /start in a chat no user has linked with one reply of the bot, in the language of the Telegram of the sender, Ukrainian or else English, that names the app and links to the notification settings, as HTML without a preview', async (t) => {
+  // Every language of LOCALE: the replies of the bot live apart from the templates, and a language added without them
+  // fails here alone.
+  test('answers a bare /start in a chat no user has linked with one reply of the bot, in the language of the Telegram of the sender, each of LOCALE or else English, that names the app and links to the notification settings, as HTML without a preview', async (t) => {
     const { fastify, receiver } = await openBotApp(t);
     const chatId = nextChatId();
-    const languages = [UK, 'en', 'de', null];
+    const languages = [...Object.values(LOCALE), 'de', null];
     const responses = await mapSeries(languages, (languageCode) => postUpdate(fastify, startUpdate(null, { chatId, languageCode })));
 
     responses.forEach((response) => assertNoContent(response));

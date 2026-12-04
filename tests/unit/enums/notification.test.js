@@ -99,4 +99,13 @@ describe('LOCALE', () => {
       assert.equal(new Intl.Locale(locale).language, locale);
     });
   });
+
+  // A country code is a well-formed tag the engine has no data for ("ua", "cz"): dates and minutes would come out in the
+  // language of the host.
+  test('gives only languages the engine writes dates and numbers in', () => {
+    Object.values(LOCALE).forEach((locale) => {
+      assert.deepEqual(Intl.DateTimeFormat.supportedLocalesOf([locale]), [locale]);
+      assert.deepEqual(Intl.NumberFormat.supportedLocalesOf([locale]), [locale]);
+    });
+  });
 });

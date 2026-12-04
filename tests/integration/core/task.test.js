@@ -1,5 +1,6 @@
 import { createContext, runInContext } from '#core/context/index.js';
 import { withTransaction } from '#core/db/transaction.js';
+import { OUTBOX_OUTCOME } from '#core/outbox/drain.js';
 import { claimRows, insertOutboxRow, WAKE_CHANNEL } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { publish } from '#core/redis/index.js';
@@ -13,7 +14,7 @@ import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import { mapSeries } from '#utils/async.js';
-import { uuidv7 } from '#utils/id.js';
+import { isUuid, uuidv7 } from '#utils/id.js';
 import assert from 'node:assert/strict';
 import {
   after,
@@ -367,5 +368,33 @@ describe('createTaskDrain', { skip: testDb.skip }, () => {
     assert.deepEqual(drained, { ...NOTHING_DRAINED, processedCount: 1 });
     assert.deepEqual([knownTask.status, knownTask.attempts, knownTask.last_error, knownTask.claim_token], [OUTBOX_STATUS.CANCELLED, 1, 'provider-off', null]);
     assert.deepEqual(unknownTask, pendingTaskOf(unknown, { type: UNKNOWN_TYPE, user_id: user.id }));
+  });
+
+  test('runs the handlers of the map it is given, with the payload and the row of each task with its claim, and claims nothing for an empty map; a change of a map after its drain is made reaches neither the claim nor the handler', async () => {
+    const id = await runInTransaction(() => enqueueTask({ type: TYPE, userId: user.id, payload: { ...PAYLOAD, userId: user.id } }));
+    const calls = [];
+    const empty = {};
+    const handlers = {
+      [TYPE]: async (payload, row) => {
+        calls.push([payload, row.id, isUuid(row.claimToken)]);
+
+        return { status: OUTBOX_OUTCOME.SUCCESS };
+      },
+    };
+    const emptyDrain = createTaskDrain({ handlers: empty });
+    const drain = createTaskDrain({ handlers });
+
+    empty[TYPE] = handlers[TYPE];
+    handlers[TYPE] = () => assert.fail('A handler set after its drain was made ran');
+
+    assert.deepEqual(await testDb.run(() => emptyDrain.drain()), NOTHING_DRAINED);
+    assert.equal((await readTask(id)).status, OUTBOX_STATUS.PENDING);
+
+    const drained = await testDb.run(() => drain.drain());
+    const task = await readTask(id);
+
+    assert.deepEqual(drained, { ...NOTHING_DRAINED, processedCount: 1 });
+    assert.deepEqual(calls, [[{ ...PAYLOAD, userId: user.id }, id, true]]);
+    assert.deepEqual([task.status, task.attempts, task.claim_token], [OUTBOX_STATUS.DONE, 1, null]);
   });
 });

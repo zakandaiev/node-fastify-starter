@@ -177,24 +177,27 @@ describe('GET /api/v1/dev/notifications/:type', () => {
     );
   });
 
-  test('writes each type in the language it is asked for: a channel of the type is there in both languages or in neither, its title or subject differs between them, and the document of the email names its language', async (t) => {
+  test('writes each type in the language it is asked for: a channel of the type is there in every language or in none, its title or subject differs between them, and the document of the email names its language', async (t) => {
     const fastify = await buildDownApp(t, { env: DEV_ENV });
     const previews = await mapSeries(TYPES, async (type) => mapSeries(LOCALES, async (locale) => (await getPreview(fastify, type, locale)).json().data));
 
-    previews.forEach(([english, ukrainian], index) => {
+    previews.forEach((messages, index) => {
       const type = TYPES[index];
-      const channels = CHANNELS.filter((channel) => english[channel] !== null);
+      const channels = CHANNELS.filter((channel) => messages[0][channel] !== null);
 
-      assert.deepEqual(CHANNELS.filter((channel) => ukrainian[channel] !== null), channels, type);
+      messages.forEach((message, position) => {
+        const label = `${type} ${LOCALES[position]}`;
+
+        assert.deepEqual(CHANNELS.filter((channel) => message[channel] !== null), channels, label);
+        if (channels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
+          assert.ok(message.email.html.includes(`<html lang="${LOCALES[position]}"`), label);
+        }
+      });
       channels.forEach((channel) => {
         const field = HEADLINE_FIELDS[channel];
 
-        assert.notEqual(english[channel][field], ukrainian[channel][field], `${type} ${channel}`);
+        assert.equal(new Set(messages.map((message) => message[channel][field])).size, LOCALES.length, `${type} ${channel}`);
       });
-      if (channels.includes(NOTIFICATION_CHANNEL.EMAIL)) {
-        assert.ok(english.email.html.includes('<html lang="en"'), type);
-        assert.ok(ukrainian.email.html.includes('<html lang="uk"'), type);
-      }
     });
   });
 

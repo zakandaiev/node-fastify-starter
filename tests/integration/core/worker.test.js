@@ -4,8 +4,10 @@ import { createContext, runInContext } from '#core/context/index.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { createLogger } from '#core/logger/index.js';
 import { notify } from '#core/notification/index.js';
+import { OUTBOX_OUTCOME } from '#core/outbox/drain.js';
 import { WAKE_CHANNEL } from '#core/outbox/index.js';
 import { createRedisClients } from '#core/redis/index.js';
+import { enqueueTask } from '#core/task/index.js';
 import { startWorker } from '#core/worker/index.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
@@ -77,6 +79,7 @@ const DRAINED_MESSAGE = 'Outbox rows processed';
 const RETRIED_TABLE = 'worker_retried';
 
 const ROW_SQL = 'SELECT status, attempts, claim_token, next_attempt_at <= CURRENT_TIMESTAMP(3) AS is_due FROM notifications WHERE id = :id';
+const TASK_STATUS_SQL = 'SELECT status FROM tasks WHERE id = :id';
 const EXPIRED_TASK_SQL = `
   INSERT INTO tasks (id, type, payload, status, claim_token, attempts, next_attempt_at)
   VALUES (:id, :type, '{}', :status, :token, 1, CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR)
@@ -139,8 +142,8 @@ function openWorker(t, {
   return { context, run: (fn) => runInContext(context, fn) };
 }
 
-function launch(t, worker) {
-  const started = startWorker(worker.context);
+function launch(t, worker, options) {
+  const started = startWorker(worker.context, options);
 
   t.after(() => started.stop());
 
@@ -330,6 +333,31 @@ describe('startWorker: rounds', { skip: testDb.skip || testRedis.skip }, () => {
       ['notifications', 1, 0],
     ]);
     assert.deepEqual(readRecipients(smtp).toSorted(), users.map((user) => [user.email]).toSorted());
+  });
+
+  test('gives each task to the handler of the map it is given, with its payload and its row', async (t) => {
+    const worker = openWorker(t, { redis: openDownRedis(t) });
+    const id = await worker.run(() => withTransaction(() => enqueueTask({ type: TASK_TYPE.USER_PROVIDER_PICTURE, payload: { step: 1 } })));
+    const calls = [];
+
+    async function recordTask(payload, row) {
+      calls.push([payload, row.id]);
+
+      return { status: OUTBOX_OUTCOME.SUCCESS };
+    }
+
+    // A handler for each type of TASK_TYPE, a type of a module too: the worker takes no map that misses one.
+    const started = launch(t, worker, {
+      taskHandlers: Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, recordTask])),
+    });
+
+    await waitFor(() => calls.length === 1, 'the handler of the map to run');
+    await started.stop();
+
+    const [task] = await testDb.readRows(TASK_STATUS_SQL, { id });
+
+    assert.deepEqual(calls, [[{ step: 1 }, id]]);
+    assert.equal(task.status, OUTBOX_STATUS.DONE);
   });
 });
 
