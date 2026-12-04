@@ -122,10 +122,12 @@ async function putKeys(storage, count) {
   return keys.toSorted();
 }
 
+// The cause is the error of fs itself, of this file where fs names one: Node 26.14 names none for a read of a directory.
 function assertStableFailure(error, verb, filePath) {
   assert.equal(error.message, `Storage failed to ${verb} a file: ${error.cause.code}`);
   assert.match(error.cause.code, /^E[A-Z]+$/);
-  assert.equal(error.cause.message.includes(filePath), true);
+  assert.equal(typeof error.cause.syscall, 'string');
+  assert.equal(error.cause.path ?? filePath, filePath);
 
   return true;
 }

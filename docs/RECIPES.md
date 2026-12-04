@@ -304,7 +304,9 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    `withTransaction(fn, { isolation: ISOLATION_LEVEL.READ_COMMITTED, retry: true })`, ages on the clock of the database
    (`CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND`). A writer that reaches those rows through another
    index goes by the primary key (ids read without a lock, then `UPDATE … FORCE INDEX (PRIMARY) WHERE id IN (:ids)`) or
-   retries (`retryOnLockConflict()`); otherwise it deadlocks with the cleanup.
+   retries (`retryOnLockConflict()`); otherwise it deadlocks with the cleanup. Where a claim with `SKIP LOCKED` reads
+   the same index, as in the outbox, the cleanup reads its ids without a lock and locks only them by the primary key: the
+   first row past a locked range stays locked until the commit, and the claim passes it over.
 3. **The record and the settings**: the core imports no module, so the worker and `npm run job` merge the records of
    the module with `JOB_HANDLERS`:
 

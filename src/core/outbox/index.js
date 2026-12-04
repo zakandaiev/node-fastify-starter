@@ -54,8 +54,9 @@ const STUCK_MESSAGES = Object.freeze({
   [OUTBOX_STATUS.PROCESSING]: 'The lease of the oldest claimed row ended longer than config.worker.stuckAfter ago: no worker takes it back',
 });
 
-// Under READ COMMITTED a locking read lets go of the rows it reads past, those of a type this process does not know
-// among them, and takes no gap lock: under REPEATABLE READ a claim and a recovery beside it deadlock on the gaps.
+// Under READ COMMITTED a locking read takes no gap lock: under REPEATABLE READ a claim and a recovery beside it deadlock
+// on the gaps. Every row it reads stays locked until the commit, those its other conditions turn down and the first one
+// past its range among them: a claim beside it passes them over for a round.
 const CLAIM_TRANSACTION = Object.freeze({ isolation: ISOLATION_LEVEL.READ_COMMITTED, retry: true });
 
 const STUCK_STATUSES = Object.freeze([OUTBOX_STATUS.PENDING, OUTBOX_STATUS.PROCESSING]);
@@ -177,12 +178,17 @@ function buildStatements(queue) {
       ORDER BY next_attempt_at, id
       LIMIT 1
     `,
-    takeFinished: `
+    readFinished: `
       SELECT id
       FROM ${table} FORCE INDEX (${queue.readyIndex})
       WHERE status = :status AND next_attempt_at < CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND
       ORDER BY next_attempt_at, id
       LIMIT :limit
+    `,
+    takeFinished: `
+      SELECT id
+      FROM ${table} FORCE INDEX (PRIMARY)
+      WHERE id IN (:ids) AND status = :status AND next_attempt_at < CURRENT_TIMESTAMP(3) - INTERVAL :keepMicroseconds MICROSECOND
       FOR UPDATE SKIP LOCKED
     `,
   });
@@ -665,13 +671,26 @@ export async function checkStuckOutbox(queue) {
   return finding;
 }
 
+// The ids are read without a lock, then only those rows are locked: a locking read of the range of a status holds the
+// first row past that range until the commit, under READ COMMITTED as well, and a claim passes over the due row held so.
+async function takeFinished(statements, { status, keepMicroseconds, limit }) {
+  const { rows: read } = await run(statements.readFinished, { status, keepMicroseconds, limit });
+
+  if (!read.length) {
+    return [];
+  }
+
+  const { rows } = await run(statements.takeFinished, { ids: read.map((row) => row.id), status, keepMicroseconds });
+
+  return rows.map((row) => row.id);
+}
+
 async function deleteFinished(statements, [status, ...rest], { table, keepMicroseconds, limit }) {
   if (status === undefined || limit === 0) {
     return 0;
   }
 
-  const { rows } = await run(statements.takeFinished, { status, keepMicroseconds, limit });
-  const count = await deleteByIds(table, rows.map((row) => row.id));
+  const count = await deleteByIds(table, await takeFinished(statements, { status, keepMicroseconds, limit }));
 
   return count + await deleteFinished(statements, rest, { table, keepMicroseconds, limit: limit - count });
 }

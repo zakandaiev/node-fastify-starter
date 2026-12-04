@@ -1,9 +1,12 @@
 import { now } from '#core/db/index.js';
 import { withTransaction } from '#core/db/transaction.js';
-import { deleteFinishedRows } from '#core/outbox/index.js';
+import { claimRows, deleteFinishedRows } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
+import { TASK_TYPE } from '#enums/task-type.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { mapSeries } from '#utils/async.js';
@@ -58,6 +61,12 @@ const SPREAD_SQL = Object.freeze({
     FROM seq_1_to_${FINISHED_ROWS}
   `,
 });
+
+const CLAIM_FILTERS = Object.freeze({
+  [NOTIFICATIONS.table]: Object.freeze({ types: [NOTIFICATION_TYPE.USER_WELCOME], channels: [NOTIFICATION_CHANNEL.EMAIL] }),
+  [TASKS.table]: Object.freeze({ types: [TASK_TYPE.USER_PROVIDER_PICTURE] }),
+});
+const CLAIM_LIMIT = 10;
 
 const REFUSAL = Object.freeze({
   QUEUE: 'deleteFinishedRows(queue, { keepFor, limit }) requires a queue of OUTBOX_QUEUE',
@@ -184,6 +193,26 @@ QUEUES.forEach((queue) => {
 
       assert.equal(await cleanUp(queue, LIMIT, hurried), 1);
       assert.equal((await readIds(queue)).length, PENDING_ROWS + 1);
+    });
+
+    test('holds none of the rows it keeps: a claim beside a cleanup not yet committed takes the oldest due row', async (t) => {
+      const other = testDb.open({ db: HURRIED_DB }, t);
+      const due = await insertRow(queue, { status: PENDING, nextAttemptAt: new Date(await readDbNowMs() - HOUR_MS) });
+      const cleaned = Promise.withResolvers();
+      const finished = Promise.withResolvers();
+      const holding = testDb.run(() => withTransaction(async () => {
+        cleaned.resolve(await deleteFinishedRows(queue, { keepFor: KEEP_FOR, limit: LIMIT }));
+        await finished.promise;
+      }, { isolation: ISOLATION_LEVEL.READ_COMMITTED }));
+
+      await Promise.race([cleaned.promise, holding]);
+
+      const claimed = await other.run(() => claimRows(queue, { filter: CLAIM_FILTERS[queue.table], limit: CLAIM_LIMIT }));
+
+      finished.resolve();
+      await holding;
+
+      assert.deepEqual(claimed.rows.map((row) => row.id), [due]);
     });
   });
 });

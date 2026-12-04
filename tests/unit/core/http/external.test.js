@@ -11,14 +11,20 @@ import { createRawServer, readByteByByte } from '#root/tests/helper/net.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import { createCertificate, trustCertificate } from '#root/tests/helper/tls.js';
 import assert from 'node:assert/strict';
+import { ADDRCONFIG } from 'node:dns';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { platform } from 'node:process';
 import { describe, test } from 'node:test';
 
 const LOOPBACK = '127.0.0.1';
+
+// The hints net gives the lookup of a connection: outside Windows ADDRCONFIG drops ::1 where no interface but the
+// loopback has IPv6, as in a container.
+const CONNECTION_LOOKUP_HINTS = platform === 'win32' ? 0 : ADDRCONFIG;
 const LOOPBACK_NETWORK = '127.0.0.1/32';
 const SERVICE = 'test-avatar';
 
@@ -239,10 +245,10 @@ describe('fetchExternal: hosts and addresses', () => {
   });
 
   test('checks the lookup of every hop: a redirect to an allowed name that resolves to a private address goes no further', async (t) => {
-    const addresses = await dnsLookup('localhost', { all: true });
+    const addresses = await dnsLookup('localhost', { all: true, hints: CONNECTION_LOOKUP_HINTS });
 
     if (addresses.every(({ address }) => address === LOOPBACK)) {
-      t.skip('localhost resolves to 127.0.0.1 alone here: no address of it lies outside the networks the test allows');
+      t.skip('a connection finds localhost at 127.0.0.1 alone here: no address of it lies outside the networks the test allows');
 
       return false;
     }
