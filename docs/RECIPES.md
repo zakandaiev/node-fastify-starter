@@ -270,8 +270,8 @@ to SMS providers and to Telegram name `/api/v1`.
 
 1. **The successor**: `src/routes/v2/invoices/` with `index.js` and `controller.js` of the endpoint that changes, served
    at `/api/v2/invoices`. It calls the same service, imports nothing of `src/routes/v1/` and declares its `security`
-   anew: nothing of the old one carries over. A limit of its own (`security.rateLimit`) counts apart from that of the
-   old route; the tier counts calls to both as one.
+   anew: nothing of the old one carries over. A limit of its own (`security.rateLimit`) replaces the tier and counts
+   apart from that of the old route; the tier counts calls to both as one only when neither has a limit of its own.
 2. **The dates**, in UTC, the sunset no earlier than the deprecation, in `src/config/deprecation.js`, the successor
    under `config.app.apiPrefix`, as `refreshRoute` of `src/config/auth.js` is:
 
@@ -339,12 +339,13 @@ to SMS providers and to Telegram name `/api/v1`.
    ```
 
    On that route alone: `fastify.addHook()` would also mark the routes of the folder that have no successor. `onSend`
-   reaches every answer Fastify sends for the route: a `401`, and the refusals of the pressure guard, of a closing
-   server and of the origin check, which `onRequest` misses.
+   reaches every answer Fastify sends for the route. An `onRequest` of the route runs behind the global `onRequest`
+   hooks and misses their refusals: those of the pressure guard, of a closing server and of the origin check.
 6. **The clients**: [FRONTEND.md](FRONTEND.md) names the old route, its successor and the sunset. A page of the same
    origin and an app read the headers as they come, a page of another origin once `EXPOSED_HEADERS` of
-   `src/plugins/060.cors.js` and `tests/unit/plugins/cors.test.js` list them. The request lines give the path of each
-   call, not its user: to see who still calls, the hook may log `request.user?.id`.
+   `src/plugins/060.cors.js` and of `tests/unit/plugins/cors.test.js` list them, with the title of the test that names
+   what a page may read. The request lines give the path of each call, not its user: to see who still calls, the hook
+   may log `request.user?.id`.
 7. **The tests**:
    - `tests/unit/core/response/deprecation.test.js`: the hook gives `@1798761600`, `Thu, 01 Jul 2027 00:00:00 GMT` and
      `</api/v2/invoices>; rel="successor-version"` for the entry above and the prefix `/api`, refuses a date that ends
@@ -361,10 +362,10 @@ to SMS providers and to Telegram name `/api/v1`.
    FRONTEND.md, and its path answers `404`. A test of another feature that calls it moves to the successor and expects
    what the successor answers: search `tests/` for the path and for the constants and helpers that build its request,
    then run each file that uses them, as a spelling such as `%67roups` for `groups` shows only by its failure. A
-   constant the other routes of the folder share stays. The spec then opens the old path at the next method declared
-   on it, and a test of the order of its operations changes. The last entry takes the file, the hook with its test,
-   and the names out of `HEADER`, `tests/unit/enums/header.test.js`, `EXPOSED_HEADERS` and
-   `tests/unit/plugins/cors.test.js`: lint does not see a name that is gone, and each answer would expose an empty one.
+   constant the other routes of the folder share stays. A test of the spec that lists the operations of the old path
+   changes. The last entry takes the file, the hook with its test, and the names out of `HEADER`,
+   `tests/unit/enums/header.test.js`, `EXPOSED_HEADERS` and `tests/unit/plugins/cors.test.js`: lint does not see a name
+   that is gone, and each answer would expose an empty one.
 
 ## Add a notification type
 
@@ -417,9 +418,9 @@ client shows its own text by `code`. Copy `uk`; the sample adds Polish.
    `language_code` of a Telegram resolve to it, one value serves every region (`pt-BR` and `pt-PT` are `pt`), and a
    language written in two scripts (`zh-Hans`, `zh-Hant`) gets one of them. From then on the API and its docs take
    `"locale": "pl"`, the dev previews `?locale=pl`; the column needs no migration. A language is no country, and the
-   sample texts no new one: Polish numbers would also take `48` in `callingCodes` of `src/config/notification.js`, its
-   test and [GUIDE](GUIDE.md#sms-providers-and-failover), and a provider that reaches them, as Kyivstar texts `380`
-   alone.
+   sample sends SMS to no new one: Polish numbers would also take `48` in `callingCodes` of
+   `src/config/notification.js`, its test and [GUIDE](GUIDE.md#sms-providers-and-failover), and a provider that reaches
+   them, as Kyivstar texts `380` alone.
 2. **The texts**: `[LOCALE.PL]` beside `[LOCALE.UK]` in `TEXTS` of each template of `src/core/notification/templates/`,
    with the same keys and functions, each function of a field of the payload with a neutral text of its own for
    `null`, a field an older payload lacks; in `FOOTERS` of `src/core/notification/email.js`; in `REPLY_TEXTS` of
@@ -674,7 +675,7 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    export const INVOICE_JOB_HANDLERS = Object.freeze({
      [JOB.INVOICE_REMINDER]: Object.freeze({
        run: ({ settings, signal }) => runBatches(({ limit }) => remindUnpaid({ limit }), { ...settings, signal }),
-       requires: ['batchSize', 'maxBatches'],
+       requires: Object.freeze(['batchSize', 'maxBatches']),
      }),
    });
 
@@ -695,8 +696,9 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    alert. `signal` ends at the `timeout` and when the worker stops: check it between batches, as `runBatches()` does. A
    record may add `isResumable: true` (a run gets the last `cursor`) and `isEnabled(config)` with `offReason`. A
    schedule is `{ every: '15m', offset: '7m' }` or `{ dailyAt: 'HH:MM' }` in UTC; without settings a job is off.
-4. **The tests**: the batch touches only its rows, within `limit` (`session-cleanup.test.js`); point
-   `tests/unit/core/scheduler/jobs.test.js` at the merged map; the job joins `HANDLERS` of
+4. **The tests**: the batch touches only its rows, within `limit` (`session-cleanup.test.js`);
+   `tests/unit/core/scheduler/jobs.test.js` builds the merged map as the entrypoints do, checks it in its first test
+   and gives it to `assertScheduleConfig()` in its last; the job joins `HANDLERS` of
    `tests/unit/core/scheduler/index.test.js`, `tests/unit/enums/job.test.js` and `tests/unit/config/schedule.test.js`.
    `npm run job -- --name=invoice.reminder` runs it once.
 
