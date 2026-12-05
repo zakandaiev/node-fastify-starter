@@ -10,7 +10,9 @@ import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.j
 import { createRawServer, readByteByByte } from '#root/tests/helper/net.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import { createCertificate, trustCertificate } from '#root/tests/helper/tls.js';
+import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { ADDRCONFIG } from 'node:dns';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { once } from 'node:events';
@@ -53,6 +55,28 @@ const HOPS_TIMEOUT = '0.5s';
 
 const USER_NAME = 'anna.kovalenko';
 
+// A push of Web Push: binary bytes, and the headers a push service reads.
+const PUSH_SERVICE = 'test-push';
+const PUSH_BODY = randomBytes(300);
+const PUSH_HEADERS = Object.freeze({
+  TTL: '60',
+  Urgency: 'high',
+  Topic: '0193a2b4c5d67e8f9a0b1c2d3e4f5a6b',
+  'Content-Encoding': 'aes128gcm',
+  'Content-Type': 'application/octet-stream',
+  Authorization: 'vapid t=header.claims.signature, k=BPublicKey',
+});
+const SENT_HEADERS = Object.freeze({
+  ttl: '60',
+  urgency: 'high',
+  topic: '0193a2b4c5d67e8f9a0b1c2d3e4f5a6b',
+  'content-encoding': 'aes128gcm',
+  'content-type': 'application/octet-stream',
+  authorization: 'vapid t=header.claims.signature, k=BPublicKey',
+});
+const REDIRECTS = Object.freeze([301, 302, 303, 307, 308]);
+const REFUSALS = Object.freeze([400, 401, 403, 404, 410, 413, 429, 500, 503]);
+
 const CRLF = '\r\n';
 const UPGRADE_ANSWER = ['HTTP/1.1 101 Switching Protocols', 'Upgrade: other', 'Connection: Upgrade', '', ''].join(CRLF);
 const MOVED_ANSWER = ['HTTP/1.1 302 Found', 'Location: /upgrade', 'Content-Length: 0', '', ''].join(CRLF);
@@ -84,16 +108,43 @@ function fetchFrom(run, url, options = {}) {
   return run(() => fetchExternal(url, { service: SERVICE, ...ALLOWED, ...options }));
 }
 
-// A local upstream: "answer" writes each response as node:http lets it, and every request is recorded once read. With
-// "secure", the key and the certificate of a TLS server, it is an https one.
+function postTo(run, url, options = {}) {
+  return run(() => fetchExternal(url, {
+    service: PUSH_SERVICE,
+    method: 'POST',
+    allowedHosts: [LOOPBACK],
+    headers: PUSH_HEADERS,
+    body: PUSH_BODY,
+    ...options,
+  }));
+}
+
+function answerStatus(status, headers = {}) {
+  function answer(request, response) {
+    response.writeHead(status, headers);
+    response.end();
+  }
+
+  return answer;
+}
+
+// A local upstream: "answer" writes each response as node:http lets it, and every request is recorded once read, its body
+// with it. With "secure", the key and the certificate of a TLS server, it is an https one.
 async function createUpstream(t, answer, { secure = null } = {}) {
   const requests = [];
   const sockets = new Set();
 
   function handle(request, response) {
-    request.resume();
+    const chunks = [];
+
+    request.on('data', (chunk) => chunks.push(chunk));
     request.on('end', () => {
-      requests.push({ method: request.method, path: request.url, headers: request.headers });
+      requests.push({
+        method: request.method,
+        path: request.url,
+        headers: request.headers,
+        body: Buffer.concat(chunks),
+      });
       answer(request, response);
     });
   }
@@ -672,6 +723,117 @@ describe('fetchExternal: the log', () => {
   });
 });
 
+describe('fetchExternal: POST', () => {
+  test('sends a POST with the headers it is given, their names in lower case, and its body whole with its length, never in chunks, and resolves with the address and the status of the answer', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, answerStatus(201, { location: '/messages/1' }));
+    const result = await postTo(run, `${upstream.url}/wpush/v2/device-token`);
+    const [request] = upstream.requests;
+
+    assert.deepEqual(result, { url: `${upstream.url}/wpush/v2/device-token`, status: 201 });
+    assert.equal(request.method, 'POST');
+    assert.deepEqual(pick(request.headers, Object.keys(SENT_HEADERS)), SENT_HEADERS);
+    assert.equal(request.headers['content-length'], String(PUSH_BODY.length));
+    assert.equal(request.headers['transfer-encoding'], undefined);
+    assert.equal(request.headers.accept, undefined);
+    assert.deepEqual(request.body, PUSH_BODY);
+  });
+
+  test('sends a POST without a body with a length of 0', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, answerStatus(201));
+
+    await postTo(run, `${upstream.url}/wpush`, { body: undefined, headers: { TTL: '0' } });
+
+    const [request] = upstream.requests;
+
+    assert.deepEqual([request.headers['content-length'], request.headers['transfer-encoding'], request.body.length], ['0', undefined, 0]);
+  });
+
+  test('reads nothing of the answer to a POST but its status: a body of any type that never ends does not hold it', { timeout: QUICK_MS }, async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => {
+      response.writeHead(201, { 'content-type': 'text/html' });
+      streamForever(response);
+    });
+    const { result, durationMs } = await timeIt(() => postTo(run, `${upstream.url}/wpush`));
+
+    assert.deepEqual(result, { url: `${upstream.url}/wpush`, status: 201 });
+    assert.ok(durationMs < QUICK_MS, `${durationMs} ms`);
+  });
+
+  test('refuses a status that is not a success with "status" and that status, as the push services answer a subscription that is gone, a key they refuse or a body too large', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => answerStatus(Number(request.url.slice(1)))(request, response));
+    const errors = await Promise.all(REFUSALS.map((status) => rejectionOf(postTo(run, `${upstream.url}/${status}`))));
+
+    errors.forEach((error, index) => assert.equal(assertUpstreamFailure(error, 'status', String(REFUSALS[index])).status, REFUSALS[index]));
+  });
+
+  test('follows no redirect of a POST, which would send its body to another address: each is "too-many-redirects" with its status, and the address it names gets nothing', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, (request, response) => (request.url === '/target'
+      ? answerStatus(201)(request, response)
+      : answerStatus(Number(request.url.slice(1)), { location: '/target' })(request, response)));
+    const errors = await Promise.all(REDIRECTS.map((status) => rejectionOf(postTo(run, `${upstream.url}/${status}`))));
+
+    errors.forEach((error, index) => assert.equal(assertUpstreamFailure(error, 'too-many-redirects', String(REDIRECTS[index])).status, REDIRECTS[index]));
+    assert.deepEqual(upstream.requests.map(({ path }) => path).toSorted(), REDIRECTS.map((status) => `/${status}`).toSorted());
+  });
+
+  test('keeps the allow-list and the check of the address of a GET: a host off the list and a private address get no request', async (t) => {
+    const upstream = await createUpstream(t, answerStatus(201));
+    const [offList, privateAddress] = await Promise.all([
+      rejectionOf(postTo(openContext().run, 'http://push.example.test/wpush')),
+      rejectionOf(postTo(openContext({ networks: [] }).run, `${upstream.url}/wpush`)),
+    ]);
+
+    assertUpstreamFailure(offList, 'refused-host');
+    assertUpstreamFailure(privateAddress, 'refused-address');
+    assert.deepEqual(upstream.requests, []);
+  });
+
+  test('ends in "timeout" once the deadline has passed without an answer', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, () => {});
+    const { result: error, durationMs } = await timeIt(() => rejectionOf(postTo(run, `${upstream.url}/wpush`, { timeout: SHORT_TIMEOUT })));
+
+    assertUpstreamFailure(error, 'timeout');
+    assert.ok(durationMs >= SHORT_TIMEOUT_MS - TIMER_SLACK_MS && durationMs < QUICK_MS, `${durationMs} ms`);
+  });
+
+  test('logs the POST once with its method, the site of the address and the status, and no length of an answer it has not read', async (t) => {
+    const { run, sink } = openContext();
+    const upstream = await createUpstream(t, answerStatus(201));
+
+    await postTo(run, `${upstream.url}/wpush/v2/${USER_NAME}`);
+
+    const [line, ...rest] = findLogLines(sink, REQUEST_MESSAGE);
+
+    assert.deepEqual(rest, []);
+    assert.deepEqual(line.upstream, {
+      service: PUSH_SERVICE,
+      method: 'POST',
+      url: `${upstream.url}/***`,
+      status: 201,
+      durationMs: line.upstream.durationMs,
+      redirectCount: 0,
+    });
+    assert.equal(JSON.stringify(sink.lines).includes(USER_NAME), false);
+  });
+
+  test('sends the headers it is given with a GET too, over the ones it writes itself', async (t) => {
+    const { run } = openContext();
+    const upstream = await createUpstream(t, answerPng);
+
+    await fetchFrom(run, `${upstream.url}/avatars/1.png`, { headers: { 'User-Agent': 'nfs-test' } });
+
+    const [request] = upstream.requests;
+
+    assert.deepEqual([request.headers['user-agent'], request.headers.accept, request.headers['accept-encoding']], ['nfs-test', PNG_TYPE, 'identity']);
+  });
+});
+
 // No private network is let through here: a check that let a wrong option pass must not reach a port of this machine.
 describe('fetchExternal: options', () => {
   const URL_TEXT = `http://${LOOPBACK}/avatars/1.png`;
@@ -716,6 +878,40 @@ describe('fetchExternal: options', () => {
     }, JSON.stringify(options))));
     await assert.rejects(fetchFrom(run, URL_TEXT, { timeout: '0s' }), { name: 'TypeError', message: /requires a timeout above zero/ });
     await assert.rejects(fetchFrom(run, URL_TEXT, { timeout: '5 min' }), TypeError);
+  });
+
+  test('requires method GET or POST, and headers as a plain object', async () => {
+    const { run } = openContext({ networks: [] });
+
+    await Promise.all(['PUT', 'post', 'DELETE', '', 42, null].map((method) => assert.rejects(fetchFrom(run, URL_TEXT, { method }), {
+      name: 'TypeError',
+      message: /requires method GET or POST/,
+    }, String(method))));
+    await Promise.all(['TTL: 60', ['TTL', '60']].map((headers) => assert.rejects(postTo(run, URL_TEXT, { headers }), {
+      name: 'TypeError',
+      message: /requires headers to be a plain object/,
+    }, JSON.stringify(headers))));
+  });
+
+  test('sends a body with POST alone, and that body as bytes', async () => {
+    const { run } = openContext({ networks: [] });
+
+    await assert.rejects(fetchFrom(run, URL_TEXT, { body: PUSH_BODY }), { name: 'TypeError', message: /sends a body with POST alone/ });
+    await Promise.all(['text', [1, 2], { bytes: PUSH_BODY }, 42].map((body) => assert.rejects(postTo(run, URL_TEXT, { body }), {
+      name: 'TypeError',
+      message: /requires body, what a POST sends, to be a Buffer/,
+    }, JSON.stringify(body))));
+  });
+
+  test('refuses for a POST the options of an answer it does not read and of a redirect it does not follow', async () => {
+    const { run } = openContext({ networks: [] });
+    const refused = [{ allowedTypes: [PNG_TYPE] }, { maxBytes: 64 }, { maxRedirects: 1 }, { maxRedirects: -1 }];
+
+    await Promise.all(refused.map((options) => assert.rejects(postTo(run, URL_TEXT, options), {
+      name: 'TypeError',
+      message: /reads no answer of a POST and follows no redirect of it/,
+    }, JSON.stringify(options))));
+    await assert.rejects(postTo(run, URL_TEXT, { maxRedirects: 0 }), (error) => assertUpstreamFailure(error, 'refused-address') instanceof UpstreamError);
   });
 
   test('requires config.http.external.allowedPrivateNetworks to be a list of CIDR blocks', async () => {

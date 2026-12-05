@@ -13,6 +13,7 @@ import { describe, test } from 'node:test';
 
 const ROW_CLEANUP_SETTINGS = ['batchSize', 'maxBatches', 'keepFor'];
 const FILE_CLEANUP_SETTINGS = ['batchSize', 'maxBatches', 'minAge'];
+const ENDED_ROW_CLEANUP_SETTINGS = ['batchSize', 'maxBatches'];
 const ROW_CLEANUPS = Object.freeze([
   JOB.SESSION_CLEANUP,
   JOB.NOTIFICATION_CLEANUP,
@@ -20,6 +21,7 @@ const ROW_CLEANUPS = Object.freeze([
   JOB.JOB_RUN_CLEANUP,
   JOB.VERIFICATION_CODE_CLEANUP,
   JOB.SIGN_IN_CODE_CLEANUP,
+  JOB.PUSH_SUBSCRIPTION_CLEANUP,
 ]);
 
 const CODES_KEEP_FOR_MESSAGE = 'deleteOldVerificationCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
@@ -47,7 +49,7 @@ describe('JOB_HANDLERS', () => {
     Object.entries(JOB_HANDLERS).forEach(([name, handler]) => assert.equal(typeof handler.run, 'function', name));
   });
 
-  test('requires the batches and the age of what each cleanup removes, and nothing of the stuck check and the canary', () => {
+  test('requires the batches and the age of what each cleanup removes, the batches alone of the devices that end with their sessions, and nothing of the stuck check and the canary', () => {
     const requires = Object.fromEntries(Object.entries(JOB_HANDLERS).map(([name, handler]) => [name, handler.requires ?? null]));
 
     assert.deepEqual(requires, {
@@ -59,6 +61,7 @@ describe('JOB_HANDLERS', () => {
       [JOB.JOB_RUN_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.VERIFICATION_CODE_CLEANUP]: ROW_CLEANUP_SETTINGS,
       [JOB.SIGN_IN_CODE_CLEANUP]: ROW_CLEANUP_SETTINGS,
+      [JOB.PUSH_SUBSCRIPTION_CLEANUP]: ENDED_ROW_CLEANUP_SETTINGS,
       [JOB.ALERT_CANARY]: null,
     });
   });

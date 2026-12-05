@@ -80,6 +80,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
 | `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock |
 | `APP_TELEGRAM_BOT_TOKEN`, `APP_TELEGRAM_BOT_USERNAME` | | the bot of the Telegram channel ([§15](#telegram)) and of the Mini App sign-in ([§9.8]) |
+| `APP_PUSH_FCM_SERVICE_ACCOUNT` | | push to apps through FCM ([§15](#push)): the JSON key of a service account in base64url (`npm run keygen -- --fcm=<file>`) |
+| `APP_PUSH_WEBPUSH_PRIVATE_KEY` | | push to browsers through Web Push ([§15](#push)): the VAPID private key (`npm run keygen -- --vapid`) |
 | `APP_ALERT_TELEGRAM_BOT_TOKEN`, `_CHAT_ID`, `APP_ALERT_WEBHOOK_URL`, `APP_ALERT_SLACK_URL`, `APP_ALERT_DISCORD_URL` | | alert channels ([§16]) |
 | `APP_LOG_API_KEY` | | lets a server post error reports ([§16]) |
 
@@ -106,7 +108,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 (`npm run migrate:down --dry-run`) is an error. They win over env: `--port` and `--host` (the API listens on
 `127.0.0.1:4173`, the image passes `--host=0.0.0.0`; the worker's health server takes them too); the migrator's
 `--direction`, `--type`, `--names`, `--names-exclude`, `--dry-run` ([§6.7]); the job's `--name` ([§18]); the module
-generator's `<module>`, an argument without a name that npm passes as it is, `--singular` and `--dry-run` ([§22]).
+generator's `<module>`, an argument without a name that npm passes as it is, `--singular` and `--dry-run`, and keygen's
+`--fcm` and `--vapid` ([§22]).
 
 ### 4.4 Paths
 
@@ -317,8 +320,9 @@ would write what the client never sent.
 ### 6.9 The tables of the core
 
 `users`, `user_identities` (an account at a provider), `groups`, `group_scopes` (codes of `src/enums/scope.js`),
-`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`, `verification_codes`. The seed makes
-the system group `admin`, with full access.
+`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`, `verification_codes`,
+`push_subscriptions` (the device of a session, [§15](#push)). The seed makes the system group `admin`, with full
+access.
 
 ## 7. Schemas: one source of truth
 
@@ -356,7 +360,7 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
 - A JSON body is not coerced: `null` stays `null`, a number is no string. Query, params, headers and forms are text,
   coerced.
 - `removeAdditional` drops an unknown key of a closed object instead of refusing it. Formats of the app: `email`,
-  `date-time-utc` ([§19]), `person-name`, `time-zone`.
+  `phone`, `date-time-utc` ([§19]), `person-name`, `time-zone`, `web-push-key` and `web-push-auth` ([§15](#push)).
 - Every number gets a `finite` guard: with coercion `1e400` would pass a `maximum`.
 - `pattern`, `format` and `uniqueItems` run only within `maxLength` or `maxItems`; without them in a request schema the
   start fails.
@@ -394,9 +398,10 @@ mode a 5xx but 503 carries `meta.stack`.
   kept; a malformed `Idempotency-Key`), 400 `CAPTCHA_ERROR`, 401 `AUTHENTICATION_ERROR` and `SESSION_REVOKED`, 403
   `AUTHORIZATION_ERROR` and `ORIGIN_ERROR`, 404 `NOT_FOUND_ERROR` (also another user's object and an invalid path
   parameter), 409 `NO_CHANGES`, `CONTACT_TAKEN`, `IDENTITY_TAKEN`, `GROUP_PROTECTED`, `CODE_INVALID`, `CODE_EXPIRED`,
-  `REQUEST_IN_PROGRESS` and `IDEMPOTENCY_KEY_REUSED`, 413 `PAYLOAD_TOO_LARGE_ERROR`, 415
-  `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422 `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500 `SERVER_ERROR`, 502
-  `UPSTREAM_ERROR`, 503 `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that cannot be checked).
+  `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`, `API_KEY_LIMIT` and `PUSH_KEY_MISMATCH`, 413
+  `PAYLOAD_TOO_LARGE_ERROR`, 415 `UNSUPPORTED_MEDIA_TYPE_ERROR`, 422 `VALIDATION_ERROR`, 429 `RATE_LIMIT_ERROR`, 500
+  `SERVER_ERROR`, 502 `UPSTREAM_ERROR`, 503 `SERVICE_UNAVAILABLE_ERROR` (pressure, overload, closing, a session that
+  cannot be checked).
 - **401 and 403 mean "signed out" or "blocked" to a frontend**, so only authentication, authorization and the Origin
   check give them; a plugin's 401 or 403 goes out as `400`. Infrastructure failures are 429 or 503, with
   `Retry-After`.
@@ -685,12 +690,15 @@ let any site `POST` without a preflight.
 - A redirect is an answer, never followed (`fetch()` would turn a `POST` into a `GET`).
 - The log line has no body or headers and masks query values and the `secrets` you name.
 - No retries or circuit breaker: the task or job retries ([ADR 29](adr/0029-no-retries-in-the-http-client.md)). An
-  uncaught `UPSTREAM_ERROR` answers `502` and alerts. A provider's OAuth token is a cache of its own
-  (`createAccessTokenCache()`, `withAccessToken()`: a `401` fetches a fresh token and calls once more).
+  uncaught `UPSTREAM_ERROR` answers `502` and alerts. A provider's token is a cache of its own
+  (`createAccessTokenCache()`, `withAccessToken()`: an answer that refuses the token, a `401` by default, gets a fresh
+  one and one more call).
 
 `fetchExternal()` fetches an address from outside (a provider's picture): every resolved address must be public and
 the socket uses the checked one (no DNS rebinding); redirects are followed by hand, up to 3, on `allowedHosts` only;
-the type must be in `allowedTypes`, the body at most 5 MB, all within 10 s.
+the type must be in `allowedTypes`, the body at most 5 MB, all within 10 s by default; a `POST` (a push to a browser,
+within the 20 s of a channel) sends a `Buffer` with its `Content-Length`, follows no redirect and reads the status
+alone.
 
 ## 14. Files
 
@@ -737,26 +745,27 @@ await notify({
 - One table is the outbox, the inbox and the delivery state. `web` rows are written `sent` (the site's inbox,
   [FRONTEND](FRONTEND.md#notifications)); `email` rows `pending`, only when SMTP is set and the user has a confirmed
   email; `sms` rows only when an SMS provider is set and the user has a confirmed phone the app texts ([below](#sms-providers-and-failover));
-  `telegram` rows only when the bot is set and the user has a linked chat that has not blocked it ([below](#telegram)).
-  A rollback leaves nothing; `dedupKey` makes a repeat a no-op.
+  `telegram` rows only when the bot is set and the user has a linked chat that has not blocked it ([below](#telegram));
+  `push` rows only when the user has a live device of a provider that is on ([below](#push)). A rollback leaves
+  nothing; `dedupKey` makes a repeat a no-op.
 - After the commit `outbox:wake` wakes the worker, which also polls every 15 s, and `realtime:wake` the user's
   streams ([below](#live-updates)).
 - **Templates** (`src/core/notification/templates/`, one file per type): an `example` payload and a function per
-  channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email, SMS, Telegram) or read
-  (web), so a field an older payload lacks needs a neutral text. An SMS is `{ text }` of at most 70 characters, one
+  channel, `(payload, locale, { timeZone })`, in `en` and `uk`. Rows render at send (email, SMS, Telegram, push) or
+  read (web), so a field an older payload lacks needs a neutral text. An SMS is `{ text }` of at most 70 characters, one
   segment in any language (`composeSms()` cuts the app name to fit); a Telegram message `{ text }` of the Bot API's
-  HTML, at most 4,096 characters (`composeTelegram()`). Dev mode previews them at
-  `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds a type and
-  [a language](RECIPES.md#add-a-language).
+  HTML, at most 4,096 characters (`composeTelegram()`); a push `{ title, body, url }`, its JSON at most 2,048 bytes.
+  Dev mode previews them at `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds
+  a type and [a language](RECIPES.md#add-a-language).
 - Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
 - A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, `{ userId, phone }` or
   `{ userId, telegramChatId }`, kept in `payload.secret`: a code to the address it confirms, a notice to the address or
   the chat a change left. Another type goes to the confirmed contact; `secret.recipient` is the key of `notify()` alone.
 - A payload with `expiresAt` is cancelled (`expired`) rather than sent after that moment.
-- A user mutes a channel by `isEmailMuted`, `isSmsMuted` or `isTelegramMuted` of the profile;
+- A user mutes a channel by `isEmailMuted`, `isSmsMuted`, `isTelegramMuted` or `isPushMuted` of the profile;
   `GET /api/v1/notifications/channels` lists the channels that are on. Only a template with `isMutable` (the welcome)
   obeys: it is not written to a muted channel, and a row muted before its send is cancelled (`muted`). Security notices
-  and codes always go.
+  and codes always go; the security notices go by push too.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
   handler of `TASK_HANDLERS` or of a module's map, which `src/worker.js` merges with it
   ([RECIPES](RECIPES.md#add-a-background-task)); the worker does not start while a type has no handler.
@@ -823,6 +832,39 @@ token signs people in: give alerts a bot of their own, share the token with no o
 - The webhook takes an update only with `X-Telegram-Bot-Api-Secret-Token`, an HMAC of the token checked before the body
   is read, and answers `204` whatever it holds; `npm run telegram:webhook` gives Telegram the address and the secret
   ([§26](#deploy-rules)). Without the bot, the link route, the webhook and the Mini App sign-in answer `404`.
+
+### Push
+
+The `push` channel sends to the devices of a user, with no SDK: apps through FCM (`APP_PUSH_FCM_SERVICE_ACCOUNT`),
+browsers through Web Push (`APP_PUSH_WEBPUSH_PRIVATE_KEY`); the channel is on with either. A device registers with the
+provider that gave it its token ([FRONTEND](FRONTEND.md#push)): `PUT /api/v1/notifications/push/fcm` or `/push/webpush`
+(its `GET` gives the public key), `404` while that provider is off; `DELETE /api/v1/notifications/push` turns off the
+device of the session.
+
+- **One device per session**: `push_subscriptions` keeps each device once, under the session that registered it last,
+  as the app or the page does on every start. A push goes to the devices of live sessions alone;
+  `push_subscription.cleanup` deletes the others ([§18]).
+- **Fan-out**: the worker renders a row once and sends to every device at once; one that takes it makes the row
+  `sent`. A device that is gone (FCM `UNREGISTERED`, a Web Push `404` or `410`) or subscribed for an old key is deleted
+  with a log line alone; one refused for good otherwise (a token of another project, a refused VAPID token, an endpoint
+  its push service refuses) is deleted with a warning. A refusal of the app (credentials, TLS, a push too large)
+  alerts at once and keeps the device; a device that failed for now beside one that took the push misses it, with a
+  warning. When none took it, the row is cancelled if each refused for good, and retried otherwise.
+- **The end of a push** is the `created_at` of its row plus `config.notification.push.ttl` (`1d`), or
+  `payload.expiresAt` when sooner: a row past it is cancelled (`expired`), and a provider keeps a push for a device
+  that is off until then. The row's id tags the push, so a retry replaces the one a device shows.
+- **FCM**: the service account trades an RS256 assertion it signs for an access token (the JWT-bearer grant), cached
+  per process; a `401` fetches a fresh one once, unless a code of FCM names the APNs or web push key of the project.
+  A message carries `title`, `body` and `data` (`type`, `url`), with the end and the tag of the push for Android, APNs
+  and the web.
+- **Web Push** (RFC 8030, 8291, 8292): a push is encrypted to the keys of the browser (`aes128gcm`) and signed by an
+  ES256 VAPID token of 12 hours per push service, whose `sub` is the app's address when https and not loopback, else
+  `mailto:` and the first of `APP_ADMIN_EMAILS`. An endpoint is https on a push service of
+  `config.notification.push.providers.webpush.allowedHosts` (Chrome, Firefox, Safari, Edge), without a port, checked at
+  its `PUT` (`422`) and at each send; a redirect is never followed. A `401` or `403` deletes the device, unless its
+  token was over an hour old: the token is then signed again for one more call. A subscription keeps the hash of the
+  key it was made for, and a `PUT` for another key is `409 PUSH_KEY_MISMATCH`; an endpoint another session holds moves
+  only with the `auth` secret it was made with, else `409 CONTACT_TAKEN`.
 
 ### Confirming an email or a phone
 
@@ -925,8 +967,9 @@ await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`,
 
 The core alerts on a 5xx (not 503), a failed upstream, database trouble, a fatal error, an outage over a minute of the
 Redis that holds the cache, limits and bans, pressure, a refresh replay, a dev sign-in, a failed migration or job,
-outbox trouble, refusals of mail, SMS and Telegram providers, a failover, a provider's report of a failure of the app,
-a webhook without a valid signature, the daily cap of SMS codes, captcha refusals and low scores, and frontend reports.
+outbox trouble, refusals of mail, SMS, Telegram and push providers, a failover, a push device refused for good or
+missed, a provider's report of a failure of the app, a webhook without a valid signature, the daily cap of SMS codes,
+captcha refusals and low scores, and frontend reports.
 
 **Frontend errors**: `POST /api/v1/log/error` takes page reports from an allowed `Origin`, or, with no `Origin`, with
 `Authorization: Bearer <APP_LOG_API_KEY>`. The answer is always `200` and never waits for the channels, so a page
@@ -985,10 +1028,12 @@ The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job
 | `job_run.cleanup` | 03:50 | deletes `job_runs` older than 30 days |
 | `verification_code.cleanup` | 04:00 | deletes one-time codes sent over a day ago |
 | `sign_in_code.cleanup` | 04:10 | deletes the codes of native sign-ins expired over a day ago ([§9.9]) |
+| `push_subscription.cleanup` | every hour | deletes the push devices of sessions revoked or expired ([§15](#push)) |
 | `alert.canary` | Mondays 09:00 | a silent alert through the whole path ([§16]) |
 
 A cleanup deletes in batches with `FOR UPDATE SKIP LOCKED`, so it never waits on a busy row
-([RECIPES](RECIPES.md#add-a-scheduled-job)).
+([RECIPES](RECIPES.md#add-a-scheduled-job)); `push_subscription.cleanup` reads its batch without a lock, as a session
+that has ended never lives again.
 
 ## 19. Time in UTC
 
@@ -1024,6 +1069,8 @@ The [README](../README.md) lists the scripts.
 - `migrate:down` and `migrate:fresh` destroy tables; `alert:test` sends for real; `telegram:webhook` moves the bot's
   updates to this app, so a dev machine needs a bot of its own.
 - `npm run job` exits `0` when the run is done and `1` when it failed, was refused or was stopped.
+- `keygen` prints a random secret; with `-- --fcm=<file>`, the line of `APP_PUSH_FCM_SERVICE_ACCOUNT` for the JSON key
+  of a service account; with `-- --vapid`, that of a new `APP_PUSH_WEBPUSH_PRIVATE_KEY`, then its public key.
 - `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
   terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
 - `make:module <name>` (`scripts/make-module.js`, templates in `scripts/templates/module/`) writes a module of rows each
@@ -1093,7 +1140,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 35 | A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
 | 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
-| 38 | Push: FCM, Web Push | FCM for the apps, VAPID for the browsers, without an SDK |
+| 38 | Push: FCM, Web Push | built: [§15](#push) |
 | 39 | Sign in with Apple | the web and native iOS |
 
 ## 26. Running in production
@@ -1278,6 +1325,14 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   number keeps getting the SMS of the account that confirmed it.
 - No send rate per channel: a provider's `429` passes the message to the next provider, and a `429` of the last one
   leaves the row to its backoff, which ignores `Retry-After`. The Bot API takes about 30 messages a second.
+- A push device that failed for now while another device of the user took the push misses it: a row keeps no state
+  per device.
+- The FCM provider reads an `INVALID_ARGUMENT` as a bad token, and deletes the device, by the shape of its details (an
+  FcmError without a `google.rpc.BadRequest`), as Google's examples show it, not by a documented contract. It sends
+  `message.token`, which Firebase deprecates for `fid`: a Firebase installation ID needs `message.fid` once the
+  transition ends.
+- Safari refuses a VAPID subject of http or loopback: an `http` `APP_PROTOCOL` or a loopback `APP_HOST` without
+  `APP_ADMIN_EMAILS` gets no push to Safari.
 - The idempotency guard runs a request again after a 5xx that came past its commit, after its lease
   (`config.idempotency.lease`, 2 min) ran out before the answer, and on another process while Redis is away or
   refuses its writes, and after that until the process that ran it gets its next keyed request or reconnects; the

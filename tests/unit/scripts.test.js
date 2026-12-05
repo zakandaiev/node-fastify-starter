@@ -1,10 +1,11 @@
-import { parseEnv } from '#config/env.js';
+import { parseEnv, parseWebPushPrivateKey } from '#config/env.js';
 import { resolvePath } from '#config/path.js';
 import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { JOB } from '#enums/job.js';
 import { runAlertTest } from '#root/scripts/alert-test.js';
 import { renderApiIndex } from '#root/scripts/api-index.js';
 import { runJob } from '#root/scripts/job.js';
+import { runKeygen } from '#root/scripts/keygen.js';
 import { runMigrate } from '#root/scripts/migrate.js';
 import { runTelegramWebhook } from '#root/scripts/telegram-webhook.js';
 import { accept, createAlertReceiver, readBlock } from '#root/tests/helper/alert.js';
@@ -12,6 +13,7 @@ import { createTestConfig, TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { createMigrationDir, describeTarget } from '#root/tests/helper/migration.js';
 import { createWorkDir, getFreePort, runNode } from '#root/tests/helper/process.js';
+import { FCM_SERVICE_ACCOUNT, FCM_TEST_ENV } from '#root/tests/helper/push.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import {
   BOT_API_METHOD,
@@ -23,8 +25,9 @@ import {
   toBotApiPath,
 } from '#root/tests/helper/telegram.js';
 import { mapSeries } from '#utils/async.js';
+import { decodeBase64Url } from '#utils/encoding.js';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
 
@@ -48,6 +51,17 @@ const ALERT_TEST_START_LINE = '⏳ Alert test sends to: webhook (APP_MODE=prod)'
 
 const JOB_NAMES = Object.values(JOB).join(', ');
 
+const KEYGEN = 'scripts/keygen.js';
+const FCM_KEY = 'APP_PUSH_FCM_SERVICE_ACCOUNT';
+const WEB_PUSH_KEY = 'APP_PUSH_WEBPUSH_PRIVATE_KEY';
+const WEB_PUSH_PRIVATE_KEY_REGEXP = /^[A-Za-z0-9_-]{43}$/;
+const UNCOMPRESSED_POINT = 0x04;
+const KEY_FILE_NAME = 'service-account.json';
+const NOT_SERVICE_ACCOUNT = 'is not the JSON key of a Google service account: of type "service_account" with project_id, client_email and an RSA private_key';
+
+// A line of the PEM of the private key: an output that printed the key would hold it.
+const PRIVATE_KEY_LINE = FCM_SERVICE_ACCOUNT.fields.private_key.split('\n')[1];
+
 const TELEGRAM_WEBHOOK = 'scripts/telegram-webhook.js';
 const BOT_WEBHOOK_URL = `https://${TEST_ENV.APP_HOST}/api/v1/webhooks/telegram`;
 const BOT_UPDATE_KINDS = Object.freeze(['message', 'my_chat_member']);
@@ -64,6 +78,76 @@ describe('keygen', () => {
     assert.match(secret, /^[A-Za-z0-9_-]{64}$/);
     assert.notEqual(secret, second.stdout.trim());
     assert.equal(parseEnv({ ...TEST_ENV, APP_JWT_ACCESS_SECRET: secret }).APP_JWT_ACCESS_SECRET, secret);
+  });
+
+  test('prints with --fcm the line of env that carries the key file of a service account of FCM, whatever the spacing of the file, which env takes as it is', async (t) => {
+    const directory = await createWorkDir(t);
+    const path = nodePath.join(directory, KEY_FILE_NAME);
+
+    await writeFile(path, JSON.stringify(FCM_SERVICE_ACCOUNT.fields, null, 2));
+
+    const { code, stdout } = await runNode(KEYGEN, { args: [`--fcm=${path}`] });
+    const lines = stdout.trim().split('\n');
+    const value = lines[0].slice(`${FCM_KEY}=`.length);
+
+    assert.equal(code, 0);
+    assert.deepEqual(lines, [`${FCM_KEY}=${FCM_TEST_ENV[FCM_KEY]}`]);
+    assert.equal(parseEnv({ ...TEST_ENV, [FCM_KEY]: value })[FCM_KEY], value);
+  });
+
+  test('refuses with --fcm a file that is no key file of a service account, is not there or is not named, in one line that never prints the key', async (t) => {
+    const directory = await createWorkDir(t);
+    const files = {
+      other: { ...FCM_SERVICE_ACCOUNT.fields, type: 'authorized_user' },
+      broken: { ...FCM_SERVICE_ACCOUNT.fields, private_key: FCM_SERVICE_ACCOUNT.fields.private_key.replaceAll('\n', '') },
+    };
+    const paths = Object.fromEntries(Object.keys(files).map((name) => [name, nodePath.join(directory, `${name}.json`)]));
+    const notJson = nodePath.join(directory, 'not-json.json');
+
+    await Promise.all(Object.entries(files).map(([name, fields]) => writeFile(paths[name], JSON.stringify(fields))));
+    await writeFile(notJson, 'not json');
+
+    const results = await mapSeries([paths.other, paths.broken, notJson, nodePath.join(directory, 'missing.json'), ''], async (path) => {
+      const lines = [];
+      const code = await runKeygen({ args: [`--fcm=${path}`], print: (line) => lines.push(line) });
+
+      return { code, lines };
+    });
+
+    assert.deepEqual(results.slice(0, 3), [paths.other, paths.broken, notJson].map((path) => ({ code: 1, lines: [`❌ Keygen failed: ${path} ${NOT_SERVICE_ACCOUNT}`] })));
+    assert.equal(results[3].code, 1);
+    assert.match(results[3].lines.join('\n'), /^❌ Keygen failed: ENOENT/);
+    assert.deepEqual(results[4], { code: 1, lines: ['❌ Keygen failed: --fcm must not be empty'] });
+    results.forEach(({ lines }) => assert.equal(lines.join('\n').includes(PRIVATE_KEY_LINE), false));
+  });
+
+  test('prints with --vapid the line of env of a new private key of Web Push, which env takes, and its public key on a line of its own, the point of P-256 the key makes', async () => {
+    const runs = await Promise.all([1, 2].map(() => runNode(KEYGEN, { args: ['--vapid'] })));
+    const [lines, otherLines] = runs.map(({ stdout }) => stdout.trim().split('\n'));
+    const privateKey = lines[0].slice(`${WEB_PUSH_KEY}=`.length);
+    const publicPoint = decodeBase64Url(lines[1]);
+
+    runs.forEach(({ code }) => assert.equal(code, 0));
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith(`${WEB_PUSH_KEY}=`), lines[0]);
+    assert.match(privateKey, WEB_PUSH_PRIVATE_KEY_REGEXP);
+    assert.equal(parseEnv({ ...TEST_ENV, [WEB_PUSH_KEY]: privateKey })[WEB_PUSH_KEY], privateKey);
+    assert.deepEqual(parseWebPushPrivateKey(privateKey), { privateKey, publicKey: lines[1] });
+    assert.deepEqual([publicPoint.length, publicPoint[0]], [65, UNCOMPRESSED_POINT]);
+    assert.notEqual(otherLines[0], lines[0]);
+  });
+
+  test('prints with --fcm and --vapid the line of each', async (t) => {
+    const directory = await createWorkDir(t);
+    const path = nodePath.join(directory, KEY_FILE_NAME);
+    const lines = [];
+
+    await writeFile(path, JSON.stringify(FCM_SERVICE_ACCOUNT.fields));
+
+    assert.equal(await runKeygen({ args: [`--fcm=${path}`, '--vapid'], print: (line) => lines.push(line) }), 0);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], `${FCM_KEY}=${FCM_TEST_ENV[FCM_KEY]}`);
+    assert.ok(lines[1].startsWith(`${WEB_PUSH_KEY}=`), lines[1]);
   });
 });
 

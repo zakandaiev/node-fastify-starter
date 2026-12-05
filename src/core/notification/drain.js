@@ -6,7 +6,7 @@ import { alertChannelFailure, CHANNEL_FAILURE } from '#core/notification/channel
 import { findNotificationChannel, listSendingChannels } from '#core/notification/channels/index.js';
 import { notify } from '#core/notification/index.js';
 import { resolveLocale } from '#core/notification/locale.js';
-import { findNotifiedUser, isMutedFor, readSendableRecipient } from '#core/notification/recipient.js';
+import { findNotifiedUser, findSendableRecipient, isMutedFor } from '#core/notification/recipient.js';
 import { renderNotification } from '#core/notification/render.js';
 import { findNotificationTemplate, NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { createOutboxDrain, OUTBOX_OUTCOME } from '#core/outbox/drain.js';
@@ -14,7 +14,7 @@ import { isProviderMessageId } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { USER_STATUS } from '#enums/user-status.js';
-import { isPast } from '#utils/date.js';
+import { isPast, toDate } from '#utils/date.js';
 import { isFunction, isNonEmptyString, isObject } from '#utils/type.js';
 
 // Why a row was cancelled, as its last_error keeps it; a refusal of the recipient keeps the reason of its channel.
@@ -125,12 +125,17 @@ function readDelivery(sent) {
   };
 }
 
-async function send(channel, row, { message, recipient, user }) {
+async function send(channel, row, {
+  message,
+  recipient,
+  user,
+  expiresAt,
+}) {
   const marked = { userId: row.userId, user, recipient };
   let sent;
 
   try {
-    sent = await channel.send(message, recipient, { row });
+    sent = await channel.send(message, recipient, { row, expiresAt });
   } catch (error) {
     const outcome = await readFailure(channel, row, error);
 
@@ -144,6 +149,29 @@ async function send(channel, row, { message, recipient, user }) {
   await writeMarkQuietly(() => markDelivered(channel, marked), row.userId);
 
   return { status: OUTBOX_OUTCOME.SUCCESS, delivery: readDelivery(sent) };
+}
+
+export function readRowEnd(channel, row, config) {
+  const payloadEnd = toDate(row.payload?.[EXPIRES_AT_FIELD]);
+  const channelEnd = isFunction(channel.readEndsAt)
+    ? channel.readEndsAt(row, config)
+    : null;
+
+  if (channelEnd === null || (payloadEnd !== null && payloadEnd < channelEnd)) {
+    return payloadEnd;
+  }
+
+  return channelEnd;
+}
+
+function renderRow(row, user) {
+  return renderNotification({
+    type: row.type,
+    channel: row.channel,
+    payload: row.payload,
+    locale: resolveLocale(user.locale, row.payload?.locale),
+    timeZone: user.timezone,
+  });
 }
 
 // A template that throws is a temporary failure, which the drain retries: the next release may fix it. The report of an
@@ -165,35 +193,36 @@ async function processRow(row) {
     return cancel(NOTIFICATION_CANCEL_REASON.USER_BLOCKED);
   }
 
-  if (isPast(row.payload?.[EXPIRES_AT_FIELD])) {
+  const { config } = getContext();
+  const channel = findNotificationChannel(row.channel);
+  const expiresAt = readRowEnd(channel, row, config);
+
+  if (isPast(expiresAt)) {
     return cancel(NOTIFICATION_CANCEL_REASON.EXPIRED);
   }
-
-  const channel = findNotificationChannel(row.channel);
 
   if (isMutedFor(findNotificationTemplate(row.type), channel, user)) {
     return cancel(NOTIFICATION_CANCEL_REASON.MUTED);
   }
 
-  const recipient = readSendableRecipient(channel, user, { address: readRowAddress(row.payload) });
+  const recipient = await findSendableRecipient(channel, user, { address: readRowAddress(row.payload), config });
 
   if (recipient === null) {
     return cancel(NOTIFICATION_CANCEL_REASON.NO_RECIPIENT);
   }
 
-  const message = renderNotification({
-    type: row.type,
-    channel: row.channel,
-    payload: row.payload,
-    locale: resolveLocale(user.locale, row.payload?.locale),
-    timeZone: user.timezone,
-  });
+  const message = renderRow(row, user);
 
   if (message === null) {
     return cancel(NOTIFICATION_CANCEL_REASON.UNSUPPORTED);
   }
 
-  return send(channel, row, { message, recipient, user });
+  return send(channel, row, {
+    message,
+    recipient,
+    user,
+    expiresAt,
+  });
 }
 
 // One for each worker process: the drain holds the rows that were sent and not recorded yet.

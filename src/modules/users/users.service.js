@@ -1,5 +1,5 @@
 import { writeAudit } from '#core/audit/index.js';
-import { isAdminCandidate, isListedEmailUnconfirmed } from '#core/auth/account.js';
+import { ACCOUNT_CHANNELS, isAdminCandidate, isListedEmailUnconfirmed } from '#core/auth/account.js';
 import { revokeUserApiKeys } from '#core/auth/api-key.js';
 import { revokeAllSessions, SESSION_TRANSACTION } from '#core/auth/session.js';
 import { assertOtherUser, lockAccount, lockActorAndUser } from '#core/auth/user.js';
@@ -86,6 +86,8 @@ const CHANGED_FIELDS = Object.freeze([
 ]);
 
 const MANAGE_REQUIREMENT = Object.freeze([SCOPE.USERS_MANAGE]);
+
+const ACCOUNT_CHANNELS_WITHOUT_EMAIL = Object.freeze(ACCOUNT_CHANNELS.filter((name) => name !== NOTIFICATION_CHANNEL.EMAIL));
 
 const STATUS_ACTIONS = Object.freeze({
   [USER_STATUS.BLOCKED]: AUDIT_ACTION.USER_BLOCK,
@@ -540,8 +542,8 @@ function notifyEmailChanged(user, email, { request, now }) {
     type: NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
     payload: { email, ip: toIpAddress(request?.ip), changedAt: toUtcIso(now) },
     channels: previous === null
-      ? [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.TELEGRAM]
-      : [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+      ? ACCOUNT_CHANNELS_WITHOUT_EMAIL
+      : ACCOUNT_CHANNELS,
   });
 }
 

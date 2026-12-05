@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const CLEANUP_SETTINGS = Object.freeze(['batchSize', 'maxBatches', 'keepFor']);
+const ENDED_CLEANUP_SETTINGS = Object.freeze(['batchSize', 'maxBatches']);
 const STORAGE_SETTINGS = Object.freeze(['batchSize', 'maxBatches', 'minAge']);
 const OFF_REASON = 'no alert channel has its settings';
 
@@ -33,6 +34,7 @@ const HANDLERS = Object.freeze({
   [JOB.JOB_RUN_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.VERIFICATION_CODE_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
   [JOB.SIGN_IN_CODE_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
+  [JOB.PUSH_SUBSCRIPTION_CLEANUP]: { run: runNothing, requires: ENDED_CLEANUP_SETTINGS },
   [JOB.ALERT_CANARY]: { run: runNothing, isEnabled: () => false, offReason: OFF_REASON },
 });
 

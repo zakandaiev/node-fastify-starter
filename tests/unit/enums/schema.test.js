@@ -11,6 +11,8 @@ describe('SCHEMA_FORMAT', () => {
       PERSON_NAME: 'person-name',
       PHONE: 'phone',
       TIME_ZONE: 'time-zone',
+      WEB_PUSH_AUTH: 'web-push-auth',
+      WEB_PUSH_KEY: 'web-push-key',
     });
     assert.ok(Object.isFrozen(SCHEMA_FORMAT));
     Object.entries(SCHEMA_FORMAT).forEach(([name, format]) => assert.equal(name, format.replaceAll('-', '_').toUpperCase()));

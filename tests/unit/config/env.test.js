@@ -3,6 +3,8 @@ import {
   isCi,
   isTwilioServiceSid,
   parseEnv,
+  parseFcmServiceAccount,
+  parseWebPushPrivateKey,
   readEnvList,
 } from '#config/env.js';
 import { resolvePath } from '#config/path.js';
@@ -11,11 +13,20 @@ import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { CAPTCHA_TEST_ENV } from '#root/tests/helper/captcha.js';
 import { TEST_ENV, createTestEnv } from '#root/tests/helper/config.js';
 import { createWorkDir, runNode } from '#root/tests/helper/process.js';
+import {
+  FCM_SERVICE_ACCOUNT,
+  FCM_TEST_ENV,
+  toServiceAccountEnvValue,
+  WEB_PUSH_KEYS,
+  WEB_PUSH_TEST_ENV,
+} from '#root/tests/helper/push.js';
 import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
 import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { createCertificate } from '#root/tests/helper/tls.js';
+import { encodeBase64Url } from '#utils/encoding.js';
 import { EMAIL_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
@@ -55,6 +66,30 @@ const TELEGRAM_TOKEN_KEY = 'APP_TELEGRAM_BOT_TOKEN';
 const TELEGRAM_USERNAME_KEY = 'APP_TELEGRAM_BOT_USERNAME';
 
 const RECAPTCHA_SECRET_KEY = 'APP_RECAPTCHA_SECRET';
+
+const FCM_KEY = 'APP_PUSH_FCM_SERVICE_ACCOUNT';
+const FCM_PROBLEM = 'must be the JSON key of a Google service account in base64url, of type "service_account" with project_id, client_email and an RSA private_key: "npm run keygen -- --fcm=<key file>" prints it';
+const FCM_FIELDS = FCM_SERVICE_ACCOUNT.fields;
+
+// A line of the PEM of the private key: an error that printed the key would hold it.
+const FCM_KEY_LINE = FCM_FIELDS.private_key.split('\n')[1];
+
+const WEB_PUSH_KEY = 'APP_PUSH_WEBPUSH_PRIVATE_KEY';
+const WEB_PUSH_PROBLEM = 'must be a private key of P-256, its 32 bytes in base64url: "npm run keygen -- --vapid" prints one';
+
+// RFC 8291, Appendix A: the key of the application server and its public point.
+const RFC_8291_PRIVATE_KEY = 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw';
+const RFC_8291_PUBLIC_KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
+
+// The order of P-256: no scalar reaches it.
+const P256_ORDER = Buffer.from('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551', 'hex');
+
+// A private key of another type: an EC key signs no assertion of RS256.
+const EC_PRIVATE_KEY = generateKeyPairSync('ec', {
+  namedCurve: 'P-256',
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+}).privateKey;
 
 const NATIVE_KEY = 'APP_NATIVE_REDIRECT_URIS';
 const NATIVE_FORMAT_PROBLEM = `  - ${NATIVE_KEY} must be deep links separated by commas, each an https URL or a URL of a reverse-domain scheme such as com.example.app:/oauth, written as new URL() writes it, without credentials, a query or a fragment`;
@@ -128,6 +163,57 @@ function assertFormatRefused(key, format, values, env = {}) {
 
 function describeDependency(key, setKey) {
   return `  - ${key} is required when ${setKey} is set`;
+}
+
+// Values of APP_PUSH_FCM_SERVICE_ACCOUNT that are no key of a service account: no strict base64url, no JSON object, or a
+// key file with a field missing or wrong. The PEM with "\n" in place of its line breaks is how a value of env on one line
+// spells it.
+function listRefusedServiceAccounts() {
+  const value = FCM_TEST_ENV[FCM_KEY];
+  const changes = [
+    { type: 'authorized_user' },
+    { type: null },
+    { project_id: '' },
+    { project_id: null },
+    { client_email: 'fcm-sender' },
+    { client_email: null },
+    { private_key_id: '' },
+    { private_key_id: 42 },
+    { private_key: null },
+    { private_key: FCM_SERVICE_ACCOUNT.publicKey },
+    { private_key: EC_PRIVATE_KEY },
+    { private_key: FCM_FIELDS.private_key.replaceAll('\n', '\\n') },
+  ];
+
+  return [
+    `${value}=`,
+    ` ${value}`,
+    `${value.slice(0, 10)}\n${value.slice(10)}`,
+    value.slice(0, -1),
+    JSON.stringify(FCM_FIELDS),
+    encodeBase64Url('not json'),
+    encodeBase64Url('[]'),
+    ...changes.map((change) => toServiceAccountEnvValue({ ...FCM_FIELDS, ...change })),
+  ];
+}
+
+// Values of APP_PUSH_WEBPUSH_PRIVATE_KEY that are no P-256 scalar of 32 bytes in strict base64url: a byte short or over,
+// padding, a spare bit, the alphabet of plain base64, zero, the order of the curve, a public key and the d of a JWK with
+// its quotes.
+function listRefusedWebPushKeys() {
+  const scalar = Buffer.from(RFC_8291_PRIVATE_KEY, 'base64url');
+
+  return [
+    encodeBase64Url(scalar.subarray(1)),
+    encodeBase64Url(Buffer.concat([scalar, Buffer.of(1)])),
+    `${RFC_8291_PRIVATE_KEY}=`,
+    `${RFC_8291_PRIVATE_KEY.slice(0, -1)}x`,
+    scalar.toString('base64'),
+    encodeBase64Url(Buffer.alloc(32)),
+    encodeBase64Url(P256_ORDER),
+    RFC_8291_PUBLIC_KEY,
+    `"${RFC_8291_PRIVATE_KEY}"`,
+  ];
 }
 
 async function writeCaFile(directory) {
@@ -730,6 +816,36 @@ describe('parseEnv', () => {
     assert.equal(tokenAlone.includes(TELEGRAM_BOT_ENV[TELEGRAM_TOKEN_KEY]), false);
   });
 
+  test('takes the key of a service account of FCM as base64url of its JSON key file, as keygen writes it, with or without private_key_id, and leaves a blank one unset', () => {
+    assertTaken(FCM_KEY, [FCM_TEST_ENV[FCM_KEY], toServiceAccountEnvValue({ ...FCM_FIELDS, private_key_id: null })]);
+    assert.equal(parseEnv({ ...TEST_ENV, [FCM_KEY]: ' ' })[FCM_KEY], undefined);
+  });
+
+  test('refuses a key of a service account that is no base64url of a JSON key file of type "service_account" with project_id, client_email and a private RSA key, and never prints it', () => {
+    const refused = listRefusedServiceAccounts();
+
+    assertRefused(FCM_KEY, FCM_PROBLEM, refused);
+    refused.forEach((value, index) => {
+      const text = getErrorLines({ ...TEST_ENV, [FCM_KEY]: value }).join('\n');
+
+      assert.equal(text.includes(value) || text.includes(FCM_KEY_LINE), false, String(index));
+    });
+  });
+
+  test('takes the private key of Web Push as keygen writes it, 32 bytes of a P-256 scalar in base64url, and leaves a blank one unset', () => {
+    assertTaken(WEB_PUSH_KEY, [WEB_PUSH_TEST_ENV[WEB_PUSH_KEY], RFC_8291_PRIVATE_KEY]);
+    assert.equal(parseEnv({ ...TEST_ENV, [WEB_PUSH_KEY]: ' ' })[WEB_PUSH_KEY], undefined);
+  });
+
+  test('refuses a private key of Web Push that is no P-256 scalar of 32 bytes in strict base64url, and never prints it', () => {
+    const refused = listRefusedWebPushKeys();
+
+    assertRefused(WEB_PUSH_KEY, WEB_PUSH_PROBLEM, refused);
+    refused.forEach((value, index) => {
+      assert.equal(getErrorLines({ ...TEST_ENV, [WEB_PUSH_KEY]: value }).join('\n').includes(value), false, String(index));
+    });
+  });
+
   test('takes the token of a Telegram bot only as digits, a colon and letters', () => {
     ['123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11', TELEGRAM_TEST_ENV[BOT_TOKEN_KEY]].forEach((value) => {
       assert.equal(parseEnv({ ...TEST_ENV, ...TELEGRAM_TEST_ENV, [BOT_TOKEN_KEY]: value })[BOT_TOKEN_KEY], value);
@@ -950,6 +1066,40 @@ describe('isTwilioServiceSid', () => {
       42,
       [`MG${HEX_32}`],
     ].forEach((value) => assert.equal(isTwilioServiceSid(value), false, JSON.stringify(value)));
+  });
+});
+
+describe('parseFcmServiceAccount', () => {
+  test('gives the project, the email of the account, the id of its key and the PEM of the key, as the key file writes them', () => {
+    assert.deepEqual(parseFcmServiceAccount(FCM_TEST_ENV[FCM_KEY]), {
+      projectId: FCM_FIELDS.project_id,
+      clientEmail: FCM_FIELDS.client_email,
+      privateKeyId: FCM_FIELDS.private_key_id,
+      privateKey: FCM_FIELDS.private_key,
+    });
+  });
+
+  test('gives null for the id of a key the file does not name, which the assertions then go without', () => {
+    assert.equal(parseFcmServiceAccount(toServiceAccountEnvValue({ ...FCM_FIELDS, private_key_id: null })).privateKeyId, null);
+  });
+
+  test('gives null for anything else: a value that is no strict base64url, no JSON object, or a key file with a field missing or wrong', () => {
+    [...listRefusedServiceAccounts(), undefined, null, '', 42, {}].forEach((value, index) => {
+      assert.equal(parseFcmServiceAccount(value), null, String(index));
+    });
+  });
+});
+
+describe('parseWebPushPrivateKey', () => {
+  test('gives the key as it is set and the public point it makes, as RFC 8291 pairs its keys', () => {
+    assert.deepEqual(parseWebPushPrivateKey(RFC_8291_PRIVATE_KEY), { privateKey: RFC_8291_PRIVATE_KEY, publicKey: RFC_8291_PUBLIC_KEY });
+    assert.deepEqual(parseWebPushPrivateKey(WEB_PUSH_TEST_ENV[WEB_PUSH_KEY]), WEB_PUSH_KEYS);
+  });
+
+  test('gives null for anything else: no P-256 scalar of 32 bytes in strict base64url, or no text', () => {
+    [...listRefusedWebPushKeys(), '', ' ', undefined, null, 42, Buffer.from(RFC_8291_PRIVATE_KEY, 'base64url')].forEach((value, index) => {
+      assert.equal(parseWebPushPrivateKey(value), null, String(index));
+    });
   });
 });
 

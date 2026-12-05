@@ -1,13 +1,21 @@
 import { createConfig } from '#config/index.js';
+import { readWebPushSettings } from '#config/notification.js';
 import { TELEGRAM_API_URL } from '#config/telegram.js';
+import { assertWebPushSettings } from '#core/notification/providers/index.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
-import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
+import { createTestConfig, createTestEnv, TEST_ENV } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
+import {
+  FCM_SERVICE_ACCOUNT,
+  FCM_TEST_ENV,
+  WEB_PUSH_KEYS,
+  WEB_PUSH_TEST_ENV,
+} from '#root/tests/helper/push.js';
 import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
 import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { convertStringToMs } from '#utils/date.js';
-import { isWebUrl } from '#utils/validate.js';
+import { isHostname, isWebUrl } from '#utils/validate.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -63,8 +71,36 @@ const NO_TELEGRAM_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.TELEGRAM]: 
 
 const WEBHOOK_BODY_LIMIT = 256 * 1024;
 
+const NO_PUSH_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.FCM]: null, [NOTIFICATION_PROVIDER.WEBPUSH]: null });
+
+const FCM_SETTINGS = Object.freeze({
+  apiUrl: 'https://fcm.googleapis.com/v1',
+  tokenUrl: 'https://oauth2.googleapis.com/token',
+  projectId: FCM_SERVICE_ACCOUNT.fields.project_id,
+  clientEmail: FCM_SERVICE_ACCOUNT.fields.client_email,
+  privateKeyId: FCM_SERVICE_ACCOUNT.fields.private_key_id,
+  privateKey: FCM_SERVICE_ACCOUNT.fields.private_key,
+});
+
+const PUSH_TTL = '1d';
+
+const WEB_PUSH_SETTINGS = Object.freeze({
+  ...WEB_PUSH_KEYS,
+  subject: `https://${TEST_ENV.APP_HOST}`,
+  allowedHosts: ['fcm.googleapis.com', 'jmt17.google.com', 'updates.push.services.mozilla.com', 'web.push.apple.com', 'notify.windows.com'],
+  tokenTtl: '12h',
+  tokenCacheSize: 1000,
+});
+
+const ADMIN_EMAIL = 'anna@example.com';
+const ADMIN_MAILTO = `mailto:${ADMIN_EMAIL}`;
+
 function buildConfig(env) {
   return createConfig(createTestEnv(env));
+}
+
+function readWebPushOf(env = {}) {
+  return readWebPushSettings(createTestEnv({ ...WEB_PUSH_TEST_ENV, ...env }));
 }
 
 function readTwilioOf(sender) {
@@ -171,9 +207,15 @@ describe('config.notification', () => {
   });
 
   test('calls every provider at an https address', () => {
-    const { sms, telegram } = buildConfig({ ...SMS_TEST_ENV, ...TELEGRAM_BOT_ENV }).notification;
+    const env = {
+      ...SMS_TEST_ENV,
+      ...TELEGRAM_BOT_ENV,
+      ...FCM_TEST_ENV,
+      ...WEB_PUSH_TEST_ENV,
+    };
+    const { sms, telegram, push } = buildConfig(env).notification;
 
-    readProviderUrls({ ...sms.providers, ...telegram.providers }).forEach((address) => {
+    readProviderUrls({ ...sms.providers, ...telegram.providers, ...push.providers }).forEach((address) => {
       assert.equal(isWebUrl(address), true, address);
       assert.equal(new URL(address).protocol, HTTPS_PROTOCOL, address);
     });
@@ -248,5 +290,75 @@ describe('config.notification', () => {
     assert.ok(isDeepFrozen(buildConfig(TELEGRAM_BOT_ENV).notification.telegram));
     assert.ok(isDeepFrozen(buildConfig().notification.telegram));
     assert.equal(overridden.notification.telegram.linkTtl, '1s');
+  });
+
+  test('has FCM and Web Push, the providers of the push channel, off without the key of the service account and the private key of VAPID', () => {
+    assert.deepEqual(buildConfig().notification.push.providers, NO_PUSH_PROVIDERS);
+    assert.deepEqual(createTestConfig().notification.push.providers, NO_PUSH_PROVIDERS);
+  });
+
+  test('turns FCM on with the key of its service account, its project, its email and the id and the PEM of its key, and calls the API of FCM and the token endpoint of Google', () => {
+    assert.deepEqual(buildConfig(FCM_TEST_ENV).notification.push.providers, { ...NO_PUSH_PROVIDERS, [NOTIFICATION_PROVIDER.FCM]: FCM_SETTINGS });
+  });
+
+  test('turns Web Push on with its private key, beside FCM or alone', () => {
+    assert.deepEqual(buildConfig(WEB_PUSH_TEST_ENV).notification.push.providers, { ...NO_PUSH_PROVIDERS, [NOTIFICATION_PROVIDER.WEBPUSH]: WEB_PUSH_SETTINGS });
+    assert.deepEqual(buildConfig({ ...FCM_TEST_ENV, ...WEB_PUSH_TEST_ENV }).notification.push.providers, {
+      [NOTIFICATION_PROVIDER.FCM]: FCM_SETTINGS,
+      [NOTIFICATION_PROVIDER.WEBPUSH]: WEB_PUSH_SETTINGS,
+    });
+  });
+
+  test('names no failover of the push channel: each device is registered with a provider of its own', () => {
+    assert.equal(Object.hasOwn(buildConfig(FCM_TEST_ENV).notification.push, 'failover'), false);
+  });
+
+  test('lets a push wait for its device a day at most, a duration with a unit above zero', () => {
+    const { ttl } = buildConfig().notification.push;
+
+    assert.equal(ttl, PUSH_TTL);
+    assert.ok(convertStringToMs(ttl) > 0);
+  });
+
+  test('is frozen with the push section, its providers and their keys, and a test replaces one value of it', () => {
+    const overridden = createTestConfig({ notification: { push: { ...buildConfig().notification.push, ttl: '1s' } } });
+
+    assert.ok(isDeepFrozen(buildConfig({ ...FCM_TEST_ENV, ...WEB_PUSH_TEST_ENV }).notification.push));
+    assert.ok(isDeepFrozen(buildConfig().notification.push));
+    assert.equal(overridden.notification.push.ttl, '1s');
+  });
+});
+
+describe('readWebPushSettings', () => {
+  test('has Web Push off without its private key', () => {
+    assert.equal(readWebPushSettings(createTestEnv()), null);
+  });
+
+  test('turns Web Push on with its private key: the key and the public key it makes, the subject of its tokens, the push services of the browsers, tokens of 12 hours and a thousand of them kept, all frozen', () => {
+    const settings = readWebPushOf();
+
+    assert.deepEqual(settings, WEB_PUSH_SETTINGS);
+    assert.ok(isDeepFrozen(settings));
+    settings.allowedHosts.forEach((host) => assert.equal(isHostname(host), true, host));
+  });
+
+  test('signs its tokens in the name of the address of the app while it is https on a host that is no loopback, or else of the first admin email, or else of the address all the same', () => {
+    const subjects = [
+      [{ APP_HOST: 'example.com' }, 'https://example.com'],
+      [{ APP_HOST: 'example.com:8443', APP_ADMIN_EMAILS: ADMIN_EMAIL }, 'https://example.com:8443'],
+      [{ APP_PROTOCOL: 'http', APP_HOST: 'localhost:4173', APP_ADMIN_EMAILS: ' Anna@Example.COM , borys@example.com' }, ADMIN_MAILTO],
+      [{ APP_PROTOCOL: 'http', APP_HOST: 'example.com', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
+      [{ APP_HOST: 'localhost:4173', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
+      [{ APP_HOST: '127.0.0.1', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
+      [{ APP_PROTOCOL: 'http', APP_HOST: 'localhost:4173' }, 'http://localhost:4173'],
+      [{ APP_HOST: '127.0.0.1' }, 'https://127.0.0.1'],
+    ];
+
+    subjects.forEach(([env, subject]) => assert.equal(readWebPushOf(env).subject, subject, JSON.stringify(env)));
+  });
+
+  test('keeps a VAPID token for less than the day of RFC 8292 and more than the refresh margin of a token, as the start of the app checks', () => {
+    assert.equal(assertWebPushSettings(readWebPushOf(), buildConfig()), true);
+    assert.ok(convertStringToMs(WEB_PUSH_SETTINGS.tokenTtl) > convertStringToMs(buildConfig().notification.tokenRefreshMargin));
   });
 });

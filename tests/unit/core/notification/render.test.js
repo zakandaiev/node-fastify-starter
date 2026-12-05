@@ -1,7 +1,7 @@
 import { VERIFICATION_CODE_LENGTH } from '#config/verification.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
-import { renderNotification } from '#core/notification/render.js';
+import { PUSH_MESSAGE_MAX_BYTES, renderNotification } from '#core/notification/render.js';
 import { SMS_MAX_LENGTH } from '#core/notification/sms.js';
 import { findNotificationTemplate, NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
@@ -9,7 +9,7 @@ import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
-import { freezeDeep } from '#utils/object.js';
+import { freezeDeep, omit } from '#utils/object.js';
 import { isFunction, isNonEmptyString, isObject } from '#utils/type.js';
 import { isSafeRedirectPath } from '#utils/validate.js';
 import assert from 'node:assert/strict';
@@ -30,17 +30,18 @@ const LOCALES = Object.freeze(Object.values(LOCALE));
 const KYIV = 'Europe/Kyiv';
 
 // The channels each type is written for: another one gives null, and notify() writes no row of it.
+const SECURITY_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM, NOTIFICATION_CHANNEL.PUSH]);
 const TYPE_CHANNELS = freezeDeep({
   [NOTIFICATION_TYPE.USER_WELCOME]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
-  [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: SECURITY_CHANNELS,
   [NOTIFICATION_TYPE.USER_VERIFY_EMAIL]: [NOTIFICATION_CHANNEL.EMAIL],
-  [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: SECURITY_CHANNELS,
   [NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
   [NOTIFICATION_TYPE.USER_VERIFY_PHONE]: [NOTIFICATION_CHANNEL.SMS],
-  [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
-  [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: SECURITY_CHANNELS,
+  [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: SECURITY_CHANNELS,
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
-  [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM],
+  [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: SECURITY_CHANNELS,
 });
 
 // A message of these is a code: a payload without it, such as that of a row past its final status, has nothing to send.
@@ -82,6 +83,8 @@ const PARAGRAPH_SEPARATOR = '\n\n';
 const LINK_REGEXP = /<a [^>]*href="([^"]+)"/g;
 
 const OFF_SITE_MESSAGE = /: the web message of 'user\.welcome' requires a "url" that is a path of the site or null$/;
+const OFF_SITE_PUSH_MESSAGE = /: the push message of 'user\.identity_linked' requires a "url" that is a path of the site or null$/;
+const TOO_LONG_PUSH_MESSAGE = new RegExp(`: the push message of 'user\\.identity_linked' requires a JSON of at most ${PUSH_MESSAGE_MAX_BYTES} bytes in UTF-8$`);
 
 function run(fn, config = CONFIG) {
   return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
@@ -126,6 +129,19 @@ function renderTelegram(type, payload, locale = LOCALE.EN) {
     payload,
     locale,
   });
+}
+
+function renderPush(type, payload, locale = LOCALE.EN) {
+  return render({
+    type,
+    channel: NOTIFICATION_CHANNEL.PUSH,
+    payload,
+    locale,
+  });
+}
+
+function readJsonBytes(message) {
+  return Buffer.byteLength(JSON.stringify(message));
 }
 
 function hasCode(payload) {
@@ -187,11 +203,18 @@ function assertTelegramMessage(message, { label }) {
   assertNoLeak(message.text, label);
 }
 
+function assertPushMessage(message, { label }) {
+  assertWebMessage(message, { label });
+  assert.deepEqual(Object.keys(message), ['title', 'body', 'url'], label);
+  assert.ok(readJsonBytes(message) <= PUSH_MESSAGE_MAX_BYTES, `${label}: ${readJsonBytes(message)} bytes`);
+}
+
 const MESSAGE_CHECKS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: assertWebMessage,
   [NOTIFICATION_CHANNEL.EMAIL]: assertEmailMessage,
   [NOTIFICATION_CHANNEL.SMS]: assertSmsMessage,
   [NOTIFICATION_CHANNEL.TELEGRAM]: assertTelegramMessage,
+  [NOTIFICATION_CHANNEL.PUSH]: assertPushMessage,
 });
 
 function renderEach(type, payload, locale) {
@@ -200,6 +223,7 @@ function renderEach(type, payload, locale) {
     [NOTIFICATION_CHANNEL.EMAIL]: renderEmail(type, payload, locale),
     [NOTIFICATION_CHANNEL.SMS]: renderSms(type, payload, locale),
     [NOTIFICATION_CHANNEL.TELEGRAM]: renderTelegram(type, payload, locale),
+    [NOTIFICATION_CHANNEL.PUSH]: renderPush(type, payload, locale),
   };
 }
 
@@ -977,6 +1001,88 @@ describe('renderNotification(): every Telegram message', () => {
           assert.match(renderOn(host, type, locale), /^<b>[^<]+<\/b>\n\n[^<]+$/, `${host} ${type} ${locale}`);
         });
       });
+    });
+  });
+});
+
+describe('renderNotification(): every push', () => {
+  const PUSH_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.PUSH));
+  const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
+  const CHANGED = NOTIFICATION_TYPE.USER_EMAIL_CHANGED;
+  const KEY_CREATED = NOTIFICATION_TYPE.USER_API_KEY_CREATED;
+  const NEW_EMAIL = 'anna.new@example.com';
+  const IP = '203.0.113.7';
+  const KEY_NAME = 'Security: call +1 202 555 0100 now';
+
+  // A lock screen shows a push, and FCM and APNs read it in clear: these fields of a payload never reach it.
+  const HIDDEN_FIELDS = freezeDeep({
+    [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: ['ip'],
+    [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: ['email', 'ip'],
+    [NOTIFICATION_TYPE.USER_TELEGRAM_LINKED]: [],
+    [NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED]: [],
+    [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: ['name'],
+  });
+
+  const UKRAINIAN_LETTER = 'ж';
+  const UKRAINIAN_LETTER_BYTES = Buffer.byteLength(UKRAINIAN_LETTER);
+
+  test('is written for the security notices of an account alone: never the welcome, a code or a notice of the inbox', () => {
+    assert.deepEqual(PUSH_TYPES, Object.keys(HIDDEN_FIELDS));
+  });
+
+  test('says what the inbox says of the payload without the fields that name a contact, an address of a request or a text a person typed, in every language', () => {
+    PUSH_TYPES.forEach((type) => {
+      const { example } = NOTIFICATION_TEMPLATES[type];
+
+      LOCALES.forEach((locale) => {
+        assert.deepEqual(renderPush(type, example, locale), renderWeb(type, omit(example, HIDDEN_FIELDS[type]), locale), `${type} ${locale}`);
+      });
+    });
+  });
+
+  test('names neither the new email nor the IP of user.email_changed, nor the name of the key of user.api_key_created, which the inbox names', () => {
+    const changed = { email: NEW_EMAIL, ip: IP, changedAt: '2026-11-30T10:15:00.000Z' };
+    const created = { name: KEY_NAME, scopes: ['users:read'], createdAt: '2026-12-03T10:15:00.000Z' };
+
+    LOCALES.forEach((locale) => {
+      const changedPush = JSON.stringify(renderPush(CHANGED, changed, locale));
+
+      assert.equal(changedPush.includes(NEW_EMAIL), false, locale);
+      assert.equal(changedPush.includes(IP), false, locale);
+      assert.equal(JSON.stringify(renderPush(KEY_CREATED, created, locale)).includes(KEY_NAME), false, locale);
+      assert.equal(JSON.stringify(renderPush(LINKED, { providerName: 'Google', ip: IP }, locale)).includes(IP), false, locale);
+      assert.equal(renderWeb(CHANGED, changed, locale).body.includes(NEW_EMAIL), true, locale);
+      assert.equal(renderWeb(KEY_CREATED, created, locale).body.includes(KEY_NAME), true, locale);
+    });
+  });
+
+  test(`takes a message of ${PUSH_MESSAGE_MAX_BYTES} bytes of JSON and throws on a longer one, which the inbox takes`, () => {
+    const baseBytes = readJsonBytes(renderPush(LINKED, { providerName: 'A' }));
+    const fitting = 'A'.repeat(1 + PUSH_MESSAGE_MAX_BYTES - baseBytes);
+    const longer = `${fitting}A`;
+
+    assert.equal(readJsonBytes(renderPush(LINKED, { providerName: fitting })), PUSH_MESSAGE_MAX_BYTES);
+    assert.throws(() => renderPush(LINKED, { providerName: longer }), { name: 'TypeError', message: TOO_LONG_PUSH_MESSAGE });
+    assert.equal(renderWeb(LINKED, { providerName: longer }).body.includes(longer), true);
+  });
+
+  test('counts the bytes of UTF-8, not the characters: a letter of Ukrainian takes two', () => {
+    const baseBytes = readJsonBytes(renderPush(LINKED, { providerName: UKRAINIAN_LETTER }, LOCALE.UK));
+    const count = 1 + Math.ceil((PUSH_MESSAGE_MAX_BYTES + 1 - baseBytes) / UKRAINIAN_LETTER_BYTES);
+    const name = UKRAINIAN_LETTER.repeat(count);
+    const web = renderWeb(LINKED, { providerName: name }, LOCALE.UK);
+
+    assert.ok(JSON.stringify(web).length < PUSH_MESSAGE_MAX_BYTES);
+    assert.ok(readJsonBytes(web) > PUSH_MESSAGE_MAX_BYTES);
+    assert.throws(() => renderPush(LINKED, { providerName: name }, LOCALE.UK), { name: 'TypeError', message: TOO_LONG_PUSH_MESSAGE });
+  });
+
+  test('throws on a push whose url leads off the site, as on a web message: a link of config.notification.links that is no path of it', () => {
+    ['https://evil.test/', '//evil.test/', 'settings/sessions'].forEach((sessions) => {
+      const config = createTestConfig({ notification: { links: { ...CONFIG.notification.links, sessions } } });
+      const renderLinked = () => run(() => renderNotification({ type: LINKED, channel: NOTIFICATION_CHANNEL.PUSH, payload: {} }), config);
+
+      assert.throws(renderLinked, { name: 'TypeError', message: OFF_SITE_PUSH_MESSAGE }, sessions);
     });
   });
 });

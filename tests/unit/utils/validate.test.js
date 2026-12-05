@@ -3,6 +3,7 @@ import {
   REDIRECT_PATH_MAX_LENGTH,
   URL_MAX_LENGTH,
   ipInCidr,
+  isAllowedHost,
   isBaseUrl,
   isCidr,
   isEmail,
@@ -422,6 +423,27 @@ describe('isHostname', () => {
 
   test('refuses what is not a string, even when its text form is a host', () => {
     assertAll(isHostname, NOT_STRINGS, false);
+  });
+});
+
+describe('isAllowedHost', () => {
+  const PUSH_SERVICES = ['push.apple.com', 'fcm.googleapis.com', '::1'];
+
+  function isPushService(hostname) {
+    return isAllowedHost(hostname, PUSH_SERVICES);
+  }
+
+  test('takes a host of the list and any subdomain of one, an IPv6 address without its brackets among them', () => {
+    assertAll(isPushService, ['push.apple.com', 'web.push.apple.com', 'a.b.push.apple.com', 'fcm.googleapis.com', '::1'], true);
+  });
+
+  test('refuses a host that merely ends with the letters of one, one that holds one, its parent domain, another case and the brackets of a URL', () => {
+    assertAll(isPushService, ['xpush.apple.com', 'push.apple.com.example.com', 'apple.com', 'Push.Apple.com', '[::1]', 'googleapis.com', ''], false);
+  });
+
+  test('refuses a host that is no text and any host without a list', () => {
+    assertAll(isPushService, NOT_STRINGS, false);
+    [undefined, null, 'push.apple.com', []].forEach((allowedHosts) => assert.equal(isAllowedHost('push.apple.com', allowedHosts), false, String(allowedHosts)));
   });
 });
 

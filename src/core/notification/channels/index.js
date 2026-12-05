@@ -1,4 +1,5 @@
 import { emailChannel } from '#core/notification/channels/email.js';
+import { pushChannel } from '#core/notification/channels/push.js';
 import { smsChannel } from '#core/notification/channels/sms.js';
 import { telegramChannel } from '#core/notification/channels/telegram.js';
 import { webChannel } from '#core/notification/channels/web.js';
@@ -13,6 +14,7 @@ export const NOTIFICATION_CHANNELS = Object.freeze({
   [NOTIFICATION_CHANNEL.EMAIL]: emailChannel,
   [NOTIFICATION_CHANNEL.SMS]: smsChannel,
   [NOTIFICATION_CHANNEL.TELEGRAM]: telegramChannel,
+  [NOTIFICATION_CHANNEL.PUSH]: pushChannel,
 });
 
 export function findNotificationChannel(name) {

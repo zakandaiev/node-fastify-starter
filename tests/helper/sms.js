@@ -96,11 +96,13 @@ function recordRequests(requests, respond) {
     // respond may give a promise of its answer: a test holds the answer back until it has done what has to come first,
     // such as a lock on the row the send is for.
     request.on('end', async () => {
-      const text = Buffer.concat(chunks).toString('utf8');
+      const bytes = Buffer.concat(chunks);
+      const text = bytes.toString('utf8');
       const received = {
         method: request.method,
         path: request.url,
         headers: request.headers,
+        bytes,
         text,
         body: readBody(text, request.headers['content-type']),
       };

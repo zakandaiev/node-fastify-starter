@@ -1,5 +1,10 @@
 import { cutAddressTail, normalizeEmail, normalizePhone } from '#utils/string.js';
-import { isNonEmptyString, isString, toString } from '#utils/type.js';
+import {
+  isArray,
+  isNonEmptyString,
+  isString,
+  toString,
+} from '#utils/type.js';
 import { BlockList, isIP, isIPv4 } from 'node:net';
 
 export const EMAIL_MAX_LENGTH = 254;
@@ -238,6 +243,14 @@ export function isHostname(value) {
   const address = `${HTTPS_PROTOCOL}//${value}`;
 
   return URL.canParse(address) && toHostAddress(new URL(address).hostname) === value;
+}
+
+// The host and the list as the hostname of a URL writes them, in lower case, and the host without the brackets of an IPv6
+// address: the match is exact.
+export function isAllowedHost(hostname, allowedHosts) {
+  return isString(hostname)
+    && isArray(allowedHosts)
+    && allowedHosts.some((host) => hostname === host || hostname.endsWith(`${DOMAIN_SEPARATOR}${host}`));
 }
 
 export function isPrivateAddress(address) {

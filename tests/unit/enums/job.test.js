@@ -14,6 +14,7 @@ describe('JOB', () => {
       JOB_RUN_CLEANUP: 'job_run.cleanup',
       VERIFICATION_CODE_CLEANUP: 'verification_code.cleanup',
       SIGN_IN_CODE_CLEANUP: 'sign_in_code.cleanup',
+      PUSH_SUBSCRIPTION_CLEANUP: 'push_subscription.cleanup',
       ALERT_CANARY: 'alert.canary',
     });
     assert.ok(Object.isFrozen(JOB));

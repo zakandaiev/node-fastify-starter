@@ -4,7 +4,7 @@ import { createQuery } from '#core/db/query.js';
 import { isSendableRecipient, NOTIFICATION_CHANNELS } from '#core/notification/channels/index.js';
 import { camelToSnakeKey } from '#utils/case.js';
 import { assertUuid } from '#utils/id.js';
-import { isNonEmptyString } from '#utils/type.js';
+import { isFunction, isNonEmptyString } from '#utils/type.js';
 
 // The moment of the last write to the row: the mark the drain writes after a refused send loses to anything written to
 // the user since this read (markRefused() of core/notification/channels/telegram.js).
@@ -40,8 +40,12 @@ export function isMutedFor(template, channel, user) {
   return template?.isMutable === true && isChannelMuted(channel, user);
 }
 
-export function readSendableRecipient(channel, user, { address = null, config = getContext().config } = {}) {
-  const recipient = channel.readRecipient(user, address);
+// A promise for every channel, though only a channel with findRecipient() reads the database for it: a caller that
+// compared a recipient it did not wait for with null would take every channel for reachable.
+export async function findSendableRecipient(channel, user, { address = null, config = getContext().config } = {}) {
+  const recipient = isFunction(channel.findRecipient)
+    ? await channel.findRecipient(user, { config })
+    : channel.readRecipient(user, address);
 
   return recipient !== null && isSendableRecipient(channel, recipient, config)
     ? recipient

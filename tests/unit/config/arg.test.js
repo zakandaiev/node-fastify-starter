@@ -188,3 +188,25 @@ describe('readArgs: modules', () => {
     assert.deepEqual(readArgs(NAMES, ['invoices'], { npm_config_module: 'invoices' }), { module: 'invoices' });
   });
 });
+
+describe('readArgs: keygen', () => {
+  const NAMES = ['fcm', 'vapid'];
+
+  test('reads the key file of --fcm as it is given, and leaves it out when it is not', () => {
+    assert.deepEqual(readArgs(NAMES, ['--fcm=secrets/service-account.json']), { fcm: 'secrets/service-account.json' });
+    assert.deepEqual(readArgs(NAMES, ['--fcm', 'keys/service account.json']), { fcm: 'keys/service account.json' });
+    assert.deepEqual(readArgs(NAMES, []), {});
+  });
+
+  test('refuses an empty key file and one that npm has taken for itself', () => {
+    assert.throws(() => readArgs(NAMES, ['--fcm=']), { message: '--fcm must not be empty' });
+    assert.throws(() => readArgs(NAMES, [], { npm_config_fcm: 'service-account.json' }), /--fcm was given to npm, not to the script/);
+  });
+
+  test('reads --vapid as a flag that takes no value, beside --fcm, and refuses it when npm has taken it', () => {
+    assert.deepEqual(readArgs(NAMES, ['--vapid']), { vapid: true });
+    assert.deepEqual(readArgs(NAMES, ['--vapid', '--fcm=service-account.json']), { vapid: true, fcm: 'service-account.json' });
+    assert.throws(() => readArgs(NAMES, ['--vapid=true']), { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
+    assert.throws(() => readArgs(NAMES, [], { npm_config_vapid: 'true' }), /--vapid was given to npm, not to the script/);
+  });
+});

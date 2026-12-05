@@ -492,7 +492,7 @@
 ## #core/http/access-token.js
 
 - `createAccessTokenCache(fetchToken, { refreshMarginMs } = {})`
-- `async withAccessToken(cache, call)`
+- `async withAccessToken(cache, call, { isTokenRefused = isUnauthorized } = {})`
 
 ## #core/http/external.js
 
@@ -514,6 +514,7 @@
 - `logUpstreamFailure(call, failure)`
 - `maskUrl(url, { secrets = [], isAddressSecret = false } = {})`
 - `parseUpstreamUrl(url)`
+- `readHeaders(options, defaults, signature)`
 - `readTimeout(value, fallback, signature)`
 - `toUpstreamAppError(upstreamError)`
 
@@ -567,6 +568,14 @@
 - `TLS_FAILURE_CODES`
 - `alertChannelFailure(row, failure, error)`
 - `alertFailover(row, failure, error)`
+- `alertMissedDevice(row, failure, error)`
+- `alertRefusedSubscription(row, failure, error)`
+
+## #core/notification/channels/fan-out.js
+
+- `class FanOutError`
+- `classifyFanOutError(error)`
+- `async sendToSubscriptions(channelName, message, subscriptions, { row, expiresAt, deleteSubscription, providers = NOTIFICATION_PROVIDERS } = {})`
 
 ## #core/notification/channels/index.js
 
@@ -575,6 +584,10 @@
 - `isSendableRecipient(channel, recipient, config)`
 - `listEnabledChannels(config)`
 - `listSendingChannels(config)`
+
+## #core/notification/channels/push.js
+
+- `pushChannel`
 
 ## #core/notification/channels/sms.js
 
@@ -593,6 +606,7 @@
 - `NOTIFICATION_CANCEL_REASON`
 - `createNotificationDrain()`
 - `readNoticePayload(channel, { recipient })`
+- `readRowEnd(channel, row, config)`
 
 ## #core/notification/email.js
 
@@ -625,19 +639,32 @@
 
 - `PROVIDER_FAILURE_REASON`
 - `class ProviderRefusal`
-- `classifyAppRefusal(refusal)`
+- `classifyAppRefusal(refusal, { isCodeFirst = false } = {})`
 - `classifyServerRefusal(refusal)`
 - `classifyWayFailure(error)`
+- `hasErrorDetail(answer, type)`
 - `isRefusalByServer(refusal)`
+- `readErrorDetailCode(answer, { type, key })`
 - `readProviderAnswer(answer, { provider, codeKey })`
 - `readProviderCode(answer, key)`
+- `toCodeReason(code)`
+
+## #core/notification/providers/fcm.js
+
+- `FCM_TTL`
+- `fcmProvider`
 
 ## #core/notification/providers/index.js
 
+- `FAILURE_DESCRIPTION_SEPARATOR`
+- `FAN_OUT_CHANNELS`
 - `NOTIFICATION_PROVIDERS`
 - `class ProviderChainError`
+- `REASON_PAIR_SEPARATOR`
 - `assertNotificationConfig(config)`
+- `assertWebPushSettings(settings, config)`
 - `classifyChainError(error)`
+- `describeProviderFailure({ provider, kind, reason })`
 - `findNotificationProvider(id)`
 - `hasCallingCode(callingCodes, recipient)`
 - `listCandidates(config, channelName, recipient)`
@@ -645,35 +672,61 @@
 - `listWebhookProviders(config)`
 - `readProviderSettings(config, provider)`
 - `sendThroughProviders(channelName, message, recipient, { row } = {})`
+- `toReasonPair({ provider, reason })`
 
 ## #core/notification/providers/kyivstar.js
 
 - `kyivstarProvider`
 
+## #core/notification/providers/push.js
+
+- `assertPushSend(signature, tokenName, recipient, { notificationId, notificationType, expiresAt } = {})`
+
 ## #core/notification/providers/telegram.js
 
 - `telegramProvider`
 
+## #core/notification/providers/token.js
+
+- `classifyTokenFailure(error)`
+- `createTokenCaches(fetchToken)`
+- `async fetchProviderToken(request, config)`
+- `isTokenFailure(error, service)`
+
 ## #core/notification/providers/twilio.js
 
 - `twilioProvider`
+
+## #core/notification/providers/web-push.js
+
+- `webPushProvider`
 
 ## #core/notification/providers/webhook.js
 
 - `WEBHOOK_ROUTE_PREFIX`
 - `readWebhookUrl(config, providerId)`
 
+## #core/notification/push-subscription.js
+
+- `PUSH_TOKEN_MAX_LENGTH`
+- `async deleteEndedPushSubscriptions({ limit } = {})`
+- `async deletePushSubscription({ id, tokenHash } = {})`
+- `async deleteSessionPushSubscription({ userId, sessionId } = {})`
+- `async findLivePushSubscriptions(userId, providerIds)`
+- `async savePushSubscription({ userId, sessionId, provider, token, keys = null, vapidKeyHash = null } = {})`
+
 ## #core/notification/recipient.js
 
 - `MUTED_FIELDS`
 - `async findNotifiedUser(userId)`
+- `async findSendableRecipient(channel, user, { address = null, config = getContext().config } = {})`
 - `isChannelMuted(channel, user)`
 - `isMutableChannel(channel)`
 - `isMutedFor(template, channel, user)`
-- `readSendableRecipient(channel, user, { address = null, config = getContext().config } = {})`
 
 ## #core/notification/render.js
 
+- `PUSH_MESSAGE_MAX_BYTES`
 - `renderNotification({ type, channel, payload = {}, locale = null, timeZone = null } = {})`
 
 ## #core/notification/report.js
@@ -1121,6 +1174,12 @@
 - `uuidVersion(value)`
 - `uuidv7()`
 
+## #utils/jwt.js
+
+- `JWT_ALGORITHM`
+- `isSigningKey(key, algorithm)`
+- `signJwt(claims, { algorithm, key, keyId = null } = {})`
+
 ## #utils/lru.js
 
 - `readLru(entries, key, now)`
@@ -1262,6 +1321,7 @@
 - `REDIRECT_PATH_MAX_LENGTH`
 - `URL_MAX_LENGTH`
 - `ipInCidr(address, cidr)`
+- `isAllowedHost(hostname, allowedHosts)`
 - `isBaseUrl(value)`
 - `isCidr(value)`
 - `isEmail(value)`
@@ -1279,6 +1339,24 @@
 - `toHostAddress(hostname)`
 - `toIpAddress(value)`
 - `toValidEmail(value)`
+
+## #utils/web-push.js
+
+- `VAPID_TOKEN_MAX_TTL`
+- `VAPID_TOKEN_RENEWAL_AGE`
+- `WEB_PUSH_AUTH_LENGTH`
+- `WEB_PUSH_CONTENT_ENCODING`
+- `WEB_PUSH_KEY_LENGTH`
+- `WEB_PUSH_MAX_PLAINTEXT_BYTES`
+- `createVapidSigningKey(privateKey)`
+- `createWebPushPrivateKey()`
+- `encryptWebPushPayload(plaintext, { p256dh, auth } = {}, { salt, privateKey } = {})`
+- `isWebPushAuth(value)`
+- `isWebPushEndpoint(value, allowedHosts)`
+- `isWebPushKey(value)`
+- `readWebPushPublicKey(privateKey)`
+- `toVapidKeyHash(publicKey)`
+- `toWebPushTopic(id)`
 
 ## #utils/window.js
 

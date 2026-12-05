@@ -3,8 +3,11 @@ import { CHANNEL_FAILURE, TLS_FAILURE_CODES } from '#core/notification/channels/
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
 import {
+  isArray,
   isNonEmptyString,
   isNumber,
+  isObject,
+  isString,
   parseJsonObject,
   toNumber,
 } from '#utils/type.js';
@@ -17,6 +20,11 @@ const UNREACHED_CODES = Object.freeze(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN',
 
 const CODE_REASON_PREFIX = 'code-';
 
+const DETAIL_TYPE_KEY = '@type';
+
+// A code a provider writes as text is a name: anything else may quote the message, and the code goes into the alert.
+const NAMED_CODE_REGEXP = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
 export const PROVIDER_FAILURE_REASON = Object.freeze({
   AUTH: 'auth',
   TLS: 'tls',
@@ -26,6 +34,16 @@ export const PROVIDER_FAILURE_REASON = Object.freeze({
   TIMEOUT: 'timeout',
   INTERRUPTED: 'interrupted',
   ADDRESS: 'address',
+  PRIVATE_ADDRESS: 'private-address',
+  REDIRECT: 'redirect',
+});
+
+// An address that is no URL or one of a private network, which the fetch refuses before it connects, and a redirect,
+// which it never follows: the provider took nothing, and the settings or the network of the app need a person.
+const REFUSED_WAY_REASONS = Object.freeze({
+  [UPSTREAM_FAILURE.INVALID_URL]: PROVIDER_FAILURE_REASON.ADDRESS,
+  [UPSTREAM_FAILURE.REFUSED_ADDRESS]: PROVIDER_FAILURE_REASON.PRIVATE_ADDRESS,
+  [UPSTREAM_FAILURE.TOO_MANY_REDIRECTS]: PROVIDER_FAILURE_REASON.REDIRECT,
 });
 
 // A provider answered and did not take the message: its status and its own code tell why, never its text, which may
@@ -59,6 +77,31 @@ export function readProviderCode(answer, key) {
     : null;
 }
 
+// The error of a Google API keeps its details in a list, each named by its type (AIP-193):
+// {"error": {"code": 404, "status": "NOT_FOUND", "details": [{"@type": "type.googleapis.com/…", …}]}}.
+function findErrorDetail(answer, type) {
+  const details = answer?.error?.details;
+  const detail = isArray(details)
+    ? details.find((item) => isObject(item) && item[DETAIL_TYPE_KEY] === type)
+    : undefined;
+
+  return detail ?? null;
+}
+
+export function hasErrorDetail(answer, type) {
+  return findErrorDetail(answer, type) !== null;
+}
+
+// The code a detail of the error names under key, such as the errorCode of the FcmError of FCM: a name, where
+// readProviderCode() reads a number.
+export function readErrorDetailCode(answer, { type, key }) {
+  const code = findErrorDetail(answer, type)?.[key];
+
+  return isString(code) && NAMED_CODE_REGEXP.test(code)
+    ? code
+    : null;
+}
+
 // The JSON of a success, or a ProviderRefusal with the status and the code the answer names under codeKey.
 export function readProviderAnswer(answer, { provider, codeKey }) {
   const parsed = parseJsonObject(answer.text);
@@ -84,13 +127,20 @@ export function classifyServerRefusal(refusal) {
   };
 }
 
-// What a person must fix: the credentials, or what the code of the answer names.
-export function classifyAppRefusal(refusal) {
+export function toCodeReason(code) {
+  return `${CODE_REASON_PREFIX}${code}`;
+}
+
+// What a person must fix: the credentials, or what the code of the answer names. A 401 is the credentials whatever its
+// code unless the code comes first, for a provider whose 401 with a code of its own refuses a key that is not the app's.
+export function classifyAppRefusal(refusal, { isCodeFirst = false } = {}) {
+  const isAuth = refusal.status === HTTP_STATUS.UNAUTHORIZED && !(isCodeFirst && refusal.providerCode !== null);
+
   return {
     kind: CHANNEL_FAILURE.REFUSED,
-    reason: refusal.status === HTTP_STATUS.UNAUTHORIZED
+    reason: isAuth
       ? PROVIDER_FAILURE_REASON.AUTH
-      : `${CODE_REASON_PREFIX}${refusal.providerCode ?? refusal.status}`,
+      : toCodeReason(refusal.providerCode ?? refusal.status),
   };
 }
 
@@ -113,8 +163,8 @@ export function classifyWayFailure(error) {
     return { kind: CHANNEL_FAILURE.TEMPORARY, reason: null };
   }
 
-  if (upstreamError.reason === UPSTREAM_FAILURE.INVALID_URL) {
-    return { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.ADDRESS };
+  if (Object.hasOwn(REFUSED_WAY_REASONS, upstreamError.reason)) {
+    return { kind: CHANNEL_FAILURE.REFUSED, reason: REFUSED_WAY_REASONS[upstreamError.reason] };
   }
 
   if (upstreamError.reason === UPSTREAM_FAILURE.TIMEOUT) {

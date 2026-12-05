@@ -326,13 +326,13 @@ provider's picture fills an empty avatar a moment after a sign-up, a merge or a 
 - The notices of a new sign-in method, a changed email and a linked or unlinked Telegram chat link to
   `/settings/sessions` (`config.notification.links`): build that page to end a stranger's session. The notice of an
   email that bounces links to `/settings/email`, that of a blocked bot to `/settings/notifications`.
-- A new one comes as an event of the stream ([Live updates](#live-updates)). An email or a Telegram message goes a
-  moment later.
+- A new one comes as an event of the stream ([Live updates](#live-updates)). An email, a Telegram message or a
+  [push](#push) goes a moment later.
 - `GET /api/v1/notifications/channels` lists the channels the server sends by, for a settings page: `channel` (`web`,
-  `email`, `sms`, `telegram`), `isMutable`, `isMuted` and `isReachable` (a notice reaches the user there now: a
-  confirmed contact, a linked chat with the bot unblocked). A mutable channel has a switch:
-  `PATCH /api/v1/users/me` with `isEmailMuted`, `isSmsMuted` or `isTelegramMuted`, `true` or `false`. A switch silences
-  what may be silenced, such as the welcome; security notices and codes still go.
+  `email`, `sms`, `telegram`, `push`), `isMutable`, `isMuted` and `isReachable` (a notice reaches the user there now: a
+  confirmed contact, a linked chat with the bot unblocked, any device of a live session). A mutable channel has a
+  switch: `PATCH /api/v1/users/me` with `isEmailMuted`, `isSmsMuted`, `isTelegramMuted` or `isPushMuted`, `true` or
+  `false`. A switch silences what may be silenced, such as the welcome; security notices and codes still go.
 
 ## Live updates
 
@@ -391,6 +391,78 @@ socket.addEventListener('close', (event) => reopenLater(event)); // by the codes
   - **`1003`, `1008`, `1009`**: a bug of the page (binary, a malformed or oversized frame, a flood) or a refusal its
     `reason` names: no reconnect loop;
   - **`1011`, or `1006` after `open`**: back off and open a new one.
+
+## Push
+
+While the server sends through FCM, an app gets as pushes the notices of its user that have one (in the core, the
+security notices), and while it sends through Web Push, a browser does; without the provider, its routes answer `404`.
+A device gets them while the session it registered under lives, so a sign-out stops them.
+`DELETE /api/v1/notifications/push` (`204`) turns off the device of this session until it registers again; `isPushMuted`
+silences on every device what may be silenced; `isReachable` of `push` means any device.
+
+**An app** (the Firebase SDK):
+
+- `PUT /api/v1/notifications/push/fcm` with `{ "token" }`, the registration token (`204`), after every sign-in or token
+  exchange, on every start while it may show notifications, and on a new token (`onNewToken`): a new session gets
+  nothing until then.
+- A push shows `title` and `body`; its `data` holds `type`, the type of the notification, and `url`, an address of the
+  site, left out without one. A tap opens `url`.
+- iOS needs the APNs key of the app in the Cloud Messaging settings of the Firebase project.
+
+**A browser** registers on every load while it may show notifications, and after every sign-in. The first subscription
+comes from a click, as Firefox and Safari ask for the permission only then; on iOS, only a web app added to the Home
+Screen gets pushes.
+
+```js
+const toBase64Url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+  .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+
+async function registerPush() {
+  await navigator.serviceWorker.register('/sw.js');
+  const registration = await navigator.serviceWorker.ready;
+  const { data: { publicKey } } = await (await fetch('/api/v1/notifications/push/webpush')).json();
+  let subscription = await registration.pushManager.getSubscription();
+
+  if (subscription && toBase64Url(subscription.options.applicationServerKey) !== publicKey) {
+    await subscription.unsubscribe(); // made for another key: no push reaches it
+    subscription = null;
+  }
+
+  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey });
+
+  return fetch('/api/v1/notifications/push/webpush', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...subscription.toJSON(), // endpoint, keys: { p256dh, auth }
+      applicationServerKey: toBase64Url(subscription.options.applicationServerKey),
+    }),
+  });
+}
+```
+
+```js
+// sw.js
+self.addEventListener('push', (event) => {
+  const { tag, title, body, url } = event.data.json();
+  event.waitUntil(self.registration.showNotification(title, { body, tag, data: { url } }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const { url } = event.notification.data;
+  if (url) event.waitUntil(clients.openWindow(url));
+});
+```
+
+- A push is `{ tag, type, title, body, url }`: `tag` is the id of the notification, so a retry replaces it; `url` is an
+  address of the site or `null`.
+- `409 PUSH_KEY_MISMATCH` (a subscription of another key) or `409 CONTACT_TAKEN` (another session holds the endpoint
+  with other keys): unsubscribe, subscribe again and `PUT` once more.
+- `422` on `endpoint` with `operator: "pushService"`: the push service of the browser is none the server sends to;
+  `operatorValue` lists those it does.
+- To turn pushes off, a page unsubscribes too after the `DELETE`, and the page or the app keeps that choice: its next
+  `PUT` turns them on again.
 
 ## Reporting errors
 

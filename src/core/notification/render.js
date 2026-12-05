@@ -9,13 +9,20 @@ import { inspect } from 'node:util';
 
 const SIGNATURE = 'renderNotification({ type, channel, payload, locale, timeZone })';
 
+// FCM takes 4096 bytes of a whole message and Mozilla's push service 2744 through its bridge to FCM: what a template
+// writes keeps within 2048, the rest left to the tags and the data each provider adds.
+export const PUSH_MESSAGE_MAX_BYTES = 2048;
+
 // What a message of each channel must hold: a template that leaves one out fails here, before anything is sent.
 const MESSAGE_FIELDS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: Object.freeze(['title', 'body']),
   [NOTIFICATION_CHANNEL.EMAIL]: Object.freeze(['subject', 'text', 'html']),
   [NOTIFICATION_CHANNEL.SMS]: Object.freeze(['text']),
   [NOTIFICATION_CHANNEL.TELEGRAM]: Object.freeze(['text']),
+  [NOTIFICATION_CHANNEL.PUSH]: Object.freeze(['title', 'body']),
 });
+
+const LINKED_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.PUSH]);
 
 // The longest text a channel takes: an SMS of one segment, a message of the Bot API.
 const TEXT_MAX_LENGTHS = Object.freeze({
@@ -24,8 +31,12 @@ const TEXT_MAX_LENGTHS = Object.freeze({
 });
 
 function findChannelFault(channel, message) {
-  if (channel === NOTIFICATION_CHANNEL.WEB && !(message.url === null || isSafeRedirectPath(message.url))) {
+  if (LINKED_CHANNELS.includes(channel) && !(message.url === null || isSafeRedirectPath(message.url))) {
     return 'a "url" that is a path of the site or null';
+  }
+
+  if (channel === NOTIFICATION_CHANNEL.PUSH && Buffer.byteLength(JSON.stringify(message)) > PUSH_MESSAGE_MAX_BYTES) {
+    return `a JSON of at most ${PUSH_MESSAGE_MAX_BYTES} bytes in UTF-8`;
   }
 
   const maxLength = TEXT_MAX_LENGTHS[channel];

@@ -61,6 +61,9 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
 - **[Telegram](GUIDE.md#telegram):** a chat is linked by a deep link of 43 random characters, for 10 minutes and one
   chat, whose SHA-256 alone is stored; a chat another account holds never moves, and the chat a change or an unlink
   leaves is told; the chat id is never answered or logged. A user's switches never silence a security notice or a code.
+- **[Push](GUIDE.md#push):** a device gets pushes only while the session it registered under lives. The endpoint a
+  browser gives is posted to only on a listed push service, over https to public addresses, with no port of its own and
+  no redirect followed; it moves to another session only with the `auth` secret it was made with.
 - **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
   typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
   `pattern` and `format` need `maxLength`; the response schema filters what leaves, the `200` of each message and event
@@ -181,6 +184,15 @@ that account until it is unlinked there or the chat sends `/stop`. The inbox and
 and the chat a new one replaces is told unless it blocked the bot. **Do:** show the link to its user alone and open it
 at once; never log or share it.
 
+### A push is read on its way, and its token moves
+
+FCM and APNs read the text of a push to an app, and a lock screen shows any push: the push of a template names no
+contact and no text a user typed. An FCM token moves to whichever session registers it, so one who learns it sends the
+pushes of their own account to that device, instead of the owner's, until its app starts again. One who learns the
+endpoint of a browser can hold it with keys of their own while no session holds it: the browser gets no push until the
+page subscribes anew on its `409 CONTACT_TAKEN`. **Do:** keep the push of a new template as bare as those of the core;
+never log or share a token or an endpoint.
+
 ### A revoked token still spends its user's quota
 
 The limiter checks the signature, not the session: a thief spends the user's quota until the token ends, 10 minutes
@@ -279,6 +291,7 @@ Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_RED
 SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and
 the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot, derives the
 secret of its webhook, so a new token needs `npm run telegram:webhook`, and [signs people in](#the-telegram-bot-token)),
+`APP_PUSH_FCM_SERVICE_ACCOUNT` and `APP_PUSH_WEBPUSH_PRIVATE_KEY` ([push to every device](#push-keys)),
 `APP_RECAPTCHA_SECRET` (spends the Google quota), `APP_ALERT_TELEGRAM_BOT_TOKEN`, `APP_ALERT_*_URL` (posting to the
 alert channels) and `APP_LOG_API_KEY` (100 reports a minute instead of 20).
 
@@ -301,6 +314,13 @@ bot for notifications alone. After a leak, `/revoke` the token in @BotFather, se
 `npm run telegram:webhook`; a session signed in with a forged `initData` outlives the token, so replace the refresh key
 too ([JWT keys](#jwt-keys)).
 
+### Push keys
+
+`APP_PUSH_FCM_SERVICE_ACCOUNT` sends to every app of its Firebase project: give it a service account of its own with
+`roles/firebasecloudmessaging.admin` alone, never the key of the Admin SDK, which reaches the whole project.
+`APP_PUSH_WEBPUSH_PRIVATE_KEY` signs the pushes to every browser subscribed with its public key: a new key ends each of
+those subscriptions at its next push, and each page subscribes again at its next load.
+
 ### What never reaches the logs
 
 Logs and alerts never carry:
@@ -311,8 +331,9 @@ Logs and alerts never carry:
   and audit `meta` too;
 - SQL values at `info`;
 - the credentials, query values and named `secrets` of an upstream address;
-- a phone number, a chat id of Telegram or the text of a message: a provider's error names its HTTP status and code
-  alone, a report its row, the limiter a Telegram user by an HMAC of their id.
+- a phone number, a chat id of Telegram, a push token or endpoint, or the text of a message: a provider's error names
+  its HTTP status and code alone, a report its row, a push its device by id, the limiter a Telegram user by an HMAC of
+  their id.
 
 Alerts carry a request's method, path, address, user agent and ids.
 

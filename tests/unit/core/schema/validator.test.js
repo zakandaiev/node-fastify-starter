@@ -3,6 +3,7 @@ import { MEDIA_TYPE } from '#enums/media-type.js';
 import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
+import { decodeBase64Url, encodeBase64Url } from '#utils/encoding.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
 import { PHONE_RAW_MAX_LENGTH } from '#utils/string.js';
 import Ajv from 'ajv';
@@ -160,11 +161,34 @@ const NOT_PHONES = Object.freeze([
 
 const PHONE_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.PHONE });
 
+// RFC 8291, Appendix A: the public key of a browser and its auth secret, as its subscription gives them.
+const WEB_PUSH_KEY = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+const WEB_PUSH_AUTH = 'BTBZMqHH6r4Tts7J_aSIgg';
+
+const POINT_PREFIX_BYTES = 1;
+const COORDINATE_BYTES = 32;
+
+// The point with its x for its y: of the length and the prefix of a key, and off the curve.
+function moveOffCurve(key) {
+  const point = decodeBase64Url(key);
+  const x = point.subarray(POINT_PREFIX_BYTES, POINT_PREFIX_BYTES + COORDINATE_BYTES);
+
+  return encodeBase64Url(Buffer.concat([point.subarray(0, POINT_PREFIX_BYTES), x, x]));
+}
+
+const NOT_WEB_PUSH_KEYS = Object.freeze([moveOffCurve(WEB_PUSH_KEY), WEB_PUSH_KEY.slice(1), `${WEB_PUSH_KEY}=`, WEB_PUSH_AUTH, '']);
+const NOT_WEB_PUSH_AUTHS = Object.freeze([WEB_PUSH_AUTH.slice(1), `${WEB_PUSH_AUTH}==`, WEB_PUSH_KEY, '']);
+
+const WEB_PUSH_KEY_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.WEB_PUSH_KEY });
+const WEB_PUSH_AUTH_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.WEB_PUSH_AUTH });
+
 // Each format of the app that ajv-formats does not know, with values it takes and values it refuses.
 const OWN_FORMATS = Object.freeze([
   Object.freeze([PERSON_NAME_FIELD, PERSON_NAMES, NOT_PERSON_NAMES]),
   Object.freeze([PHONE_FIELD, PHONES, NOT_PHONES]),
   Object.freeze([TIME_ZONE_FIELD, TIME_ZONES, NOT_TIME_ZONES]),
+  Object.freeze([WEB_PUSH_KEY_FIELD, [WEB_PUSH_KEY], NOT_WEB_PUSH_KEYS]),
+  Object.freeze([WEB_PUSH_AUTH_FIELD, [WEB_PUSH_AUTH], NOT_WEB_PUSH_AUTHS]),
 ]);
 
 const compileValidator = buildValidator();
@@ -488,7 +512,7 @@ describe('useSchemaKeywords', () => {
     assert.equal(useSchemaKeywords(addFormats(new Ajv())).validate(schema, 'олена@приклад.укр'), true);
   });
 
-  test('gives an instance of AJV the person-name, the phone and the time-zone formats, which ajv-formats does not know', () => {
+  test('gives an instance of AJV the person-name, the phone, the time-zone and the two Web Push formats, a key of P-256 and an auth secret, which ajv-formats does not know', () => {
     const ajv = useSchemaKeywords(addFormats(new Ajv()));
 
     OWN_FORMATS.forEach(([field, taken, refused]) => {

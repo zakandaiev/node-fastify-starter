@@ -305,7 +305,7 @@ function readBody(options, signature) {
 
 // The caller's headers win over those given here whatever their case: two spellings of one header would be joined
 // into one value, and a Content-Type of two values is refused.
-function readHeaders(options, defaults, signature) {
+export function readHeaders(options, defaults, signature) {
   if (options.headers !== undefined && !isObject(options.headers)) {
     throw new TypeError(`${signature} requires headers to be a plain object`);
   }

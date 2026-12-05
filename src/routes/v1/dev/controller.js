@@ -1,6 +1,6 @@
 import { AppError } from '#core/error/index.js';
 import { resolveLocale } from '#core/notification/locale.js';
-import { renderNotification } from '#core/notification/render.js';
+import { PUSH_MESSAGE_MAX_BYTES, renderNotification } from '#core/notification/render.js';
 import { SMS_MAX_LENGTH } from '#core/notification/sms.js';
 import { findNotificationTemplate, NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { createSchema } from '#core/schema/create-schema.js';
@@ -55,6 +55,11 @@ const preview = freezeDeep({
       },
       description: 'The Telegram message; null for a type without one',
     }),
+    push: nullable({
+      type: 'object',
+      properties: pick(notificationProperties, ['title', 'body', 'url']),
+      description: `What a push shows, at most ${PUSH_MESSAGE_MAX_BYTES} bytes of JSON; null for a type without one`,
+    }),
   },
   example: {
     type: NOTIFICATION_TYPE.USER_WELCOME,
@@ -67,6 +72,7 @@ const preview = freezeDeep({
     },
     sms: null,
     telegram: null,
+    push: null,
   },
 });
 
@@ -93,6 +99,7 @@ export async function getNotificationPreview(request, reply) {
     email: renderExample(request, NOTIFICATION_CHANNEL.EMAIL),
     sms: renderExample(request, NOTIFICATION_CHANNEL.SMS),
     telegram: renderExample(request, NOTIFICATION_CHANNEL.TELEGRAM),
+    push: renderExample(request, NOTIFICATION_CHANNEL.PUSH),
   });
 }
 

@@ -228,7 +228,7 @@ const NO_PROFILE_FIELDS = Object.freeze([
 ]);
 
 const USER_SQL = 'SELECT email, email_verified_at, first_name, last_name, locale, timezone, avatar_key, status, updated_at FROM users WHERE id = :id';
-const FLAGS_SQL = 'SELECT first_name, is_email_muted, is_sms_muted, is_telegram_muted, updated_at FROM users WHERE id = :id';
+const FLAGS_SQL = 'SELECT first_name, is_email_muted, is_sms_muted, is_telegram_muted, is_push_muted, updated_at FROM users WHERE id = :id';
 const PHONE_SQL = 'UPDATE users SET phone = :phone, phone_verified_at = :verifiedAt, updated_at = :updatedAt WHERE id = :id';
 const TELEGRAM_SQL = `
   UPDATE users
@@ -698,23 +698,44 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
     test('updateOwnProfile stores the switches of the channels, one or several, beside a name or alone, and false turns one off again; the values the user has already write nothing and keep updatedAt, a manager never sets one, and no record is written', async () => {
       const userId = await insertUser(testDb, { firstName: 'Anna', updatedAt: VERIFIED_AT });
       const [rowBefore] = await testDb.readRows(FLAGS_SQL, { id: userId });
-      const same = await updateOwn(userId, { isEmailMuted: false, isSmsMuted: false, isTelegramMuted: false });
+      const same = await updateOwn(userId, {
+        isEmailMuted: false,
+        isSmsMuted: false,
+        isTelegramMuted: false,
+        isPushMuted: false,
+      });
       const [sameRow] = await testDb.readRows(FLAGS_SQL, { id: userId });
-      const muted = await updateOwn(userId, { firstName: 'Olena', isEmailMuted: true, isTelegramMuted: true });
+      const muted = await updateOwn(userId, {
+        firstName: 'Olena',
+        isEmailMuted: true,
+        isTelegramMuted: true,
+        isPushMuted: true,
+      });
       const [mutedRow] = await testDb.readRows(FLAGS_SQL, { id: userId });
       const unmuted = await updateOwn(userId, { isTelegramMuted: false });
 
-      assert.deepEqual(pick(same, MUTED_FIELDS), { isEmailMuted: false, isSmsMuted: false, isTelegramMuted: false });
+      assert.deepEqual(pick(same, MUTED_FIELDS), {
+        isEmailMuted: false,
+        isSmsMuted: false,
+        isTelegramMuted: false,
+        isPushMuted: false,
+      });
       assert.deepEqual(sameRow, rowBefore);
       assert.deepEqual(pick(muted, ['firstName', ...MUTED_FIELDS]), {
         firstName: 'Olena',
         isEmailMuted: true,
         isSmsMuted: false,
         isTelegramMuted: true,
+        isPushMuted: true,
       });
-      assert.deepEqual([mutedRow.first_name, mutedRow.is_email_muted, mutedRow.is_sms_muted, mutedRow.is_telegram_muted], ['Olena', true, false, true]);
+      assert.deepEqual([mutedRow.first_name, mutedRow.is_email_muted, mutedRow.is_sms_muted, mutedRow.is_telegram_muted, mutedRow.is_push_muted], ['Olena', true, false, true, true]);
       assert.ok(mutedRow.updated_at > rowBefore.updated_at, inspect(mutedRow.updated_at));
-      assert.deepEqual(pick(unmuted, MUTED_FIELDS), { isEmailMuted: true, isSmsMuted: false, isTelegramMuted: false });
+      assert.deepEqual(pick(unmuted, MUTED_FIELDS), {
+        isEmailMuted: true,
+        isSmsMuted: false,
+        isTelegramMuted: false,
+        isPushMuted: true,
+      });
       assert.deepEqual(await readAudit(testDb, userId), []);
     });
 

@@ -1,44 +1,39 @@
-import { createAccessTokenCache, withAccessToken } from '#core/http/access-token.js';
-import { fetchUpstream, findUpstreamError, isSuccessStatus } from '#core/http/index.js';
+import { withAccessToken } from '#core/http/access-token.js';
+import { fetchUpstream } from '#core/http/index.js';
 import { CHANNEL_FAILURE } from '#core/notification/channels/failure.js';
 import {
   classifyAppRefusal,
   classifyServerRefusal,
   classifyWayFailure,
   isRefusalByServer,
-  PROVIDER_FAILURE_REASON,
   ProviderRefusal,
   readProviderAnswer,
-  readProviderCode,
 } from '#core/notification/providers/failure.js';
+import {
+  classifyTokenFailure,
+  createTokenCaches,
+  fetchProviderToken,
+  isTokenFailure,
+} from '#core/notification/providers/token.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
-import { convertStringToMs, readSecondsLeft } from '#utils/date.js';
+import { readSecondsLeft } from '#utils/date.js';
 import { toBasicCredentials } from '#utils/header.js';
 import { compact } from '#utils/object.js';
-import {
-  isNonEmptyString,
-  isNumber,
-  parseJsonObject,
-  toNumber,
-} from '#utils/type.js';
+import { isNonEmptyString } from '#utils/type.js';
 
 const SERVICE = 'sms-kyivstar';
 const SEND_PATH = '/sms';
 const TOKEN_GRANT = 'grant_type=client_credentials';
 const BEARER_SCHEME = 'Bearer';
 const INTERNATIONAL_PREFIX = '+';
-const SECONDS_UNIT = 's';
 
 // The token call is a service of its own: classify() tells its failures, which never carry the message, by the name.
 const TOKEN_SERVICE = 'sms-kyivstar-token';
-
-// The grant itself refused: the credentials need a person.
-const CREDENTIALS_REFUSED_STATUSES = Object.freeze([HTTP_STATUS.BAD_REQUEST, HTTP_STATUS.UNAUTHORIZED]);
 
 // The one refusal of the recipient itself: a number the gateway cannot read as one. Any other 422 (a number outside the
 // sandbox among them) and every 400, 403 and 413 is the app's.
@@ -58,54 +53,19 @@ const MAX_CALLS = 4;
 // The gateway sends to the numbers of Ukraine alone.
 const CALLING_CODES = Object.freeze(['380']);
 
-// One token for each set of settings: a process that sends for one gateway account keeps one token of it.
-const tokenCaches = new WeakMap();
-
-// expires_in is only RECOMMENDED by RFC 6749 §5.1.
-function readTokenLifeMs(expiresIn, config) {
-  const seconds = toNumber(expiresIn);
-
-  return isNumber(seconds) && seconds > 0
-    ? convertStringToMs(`${seconds}${SECONDS_UNIT}`)
-    : convertStringToMs(config.notification.defaultTokenLife);
-}
-
-async function fetchToken(settings, config) {
-  const answer = await fetchUpstream(settings.tokenUrl, {
+function fetchToken(settings, config) {
+  return fetchProviderToken({
+    provider: NOTIFICATION_PROVIDER.KYIVSTAR,
     service: TOKEN_SERVICE,
-    method: HTTP_METHOD.POST,
-    headers: {
-      [HEADER.AUTHORIZATION]: toBasicCredentials(settings.clientId, settings.clientSecret),
-      [HEADER.CONTENT_TYPE]: MEDIA_TYPE.FORM_URLENCODED,
-      [HEADER.ACCEPT]: MEDIA_TYPE.JSON,
-    },
+    url: settings.tokenUrl,
+    headers: { [HEADER.AUTHORIZATION]: toBasicCredentials(settings.clientId, settings.clientSecret) },
     body: TOKEN_GRANT,
-    timeout: config.notification.channelTimeout,
     secrets: [settings.clientSecret],
-  });
-  const parsed = parseJsonObject(answer.text);
-
-  if (!isSuccessStatus(answer.status) || !isNonEmptyString(parsed?.access_token)) {
-    throw new ProviderRefusal({
-      provider: NOTIFICATION_PROVIDER.KYIVSTAR,
-      status: answer.status,
-      providerCode: readProviderCode(parsed, ERROR_CODE_KEY),
-      isTokenCall: true,
-    });
-  }
-
-  return { token: parsed.access_token, expiresInMs: readTokenLifeMs(parsed.expires_in, config) };
+    codeKey: ERROR_CODE_KEY,
+  }, config);
 }
 
-function readTokenCache(settings, config) {
-  if (!tokenCaches.has(settings)) {
-    const refreshMarginMs = convertStringToMs(config.notification.tokenRefreshMargin);
-
-    tokenCaches.set(settings, createAccessTokenCache(() => fetchToken(settings, config), { refreshMarginMs }));
-  }
-
-  return tokenCaches.get(settings);
-}
+const readTokenCache = createTokenCaches(fetchToken);
 
 function postMessage(token, {
   message,
@@ -148,28 +108,6 @@ async function send(message, recipient, { settings, config, expiresAt }) {
   return { providerMessageId: isNonEmptyString(parsed?.msgId) ? parsed.msgId : null };
 }
 
-function isTokenFailure(error) {
-  return error instanceof ProviderRefusal
-    ? error.isTokenCall
-    : findUpstreamError(error)?.service === TOKEN_SERVICE;
-}
-
-// A token call carries no message: past a refused grant, whatever became of it, even a deadline, the next provider may
-// send the message at once.
-function classifyTokenFailure(error) {
-  if (error instanceof ProviderRefusal) {
-    return CREDENTIALS_REFUSED_STATUSES.includes(error.status)
-      ? { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.AUTH }
-      : classifyServerRefusal(error);
-  }
-
-  const failure = classifyWayFailure(error);
-
-  return failure.kind === CHANNEL_FAILURE.UNKNOWN
-    ? { kind: CHANNEL_FAILURE.TEMPORARY, reason: failure.reason }
-    : failure;
-}
-
 // A 401 here has outlived a fresh token: the credentials need a person.
 function classifyRefusal(refusal) {
   if (isRefusalByServer(refusal)) {
@@ -182,7 +120,7 @@ function classifyRefusal(refusal) {
 }
 
 function classify(error) {
-  if (isTokenFailure(error)) {
+  if (isTokenFailure(error, TOKEN_SERVICE)) {
     return classifyTokenFailure(error);
   }
 

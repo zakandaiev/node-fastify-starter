@@ -20,6 +20,7 @@ export const ERROR_CODE = Object.freeze({
   REQUEST_IN_PROGRESS: 'REQUEST_IN_PROGRESS',
   IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
   API_KEY_LIMIT: 'API_KEY_LIMIT',
+  PUSH_KEY_MISMATCH: 'PUSH_KEY_MISMATCH',
   PAYLOAD_TOO_LARGE_ERROR: 'PAYLOAD_TOO_LARGE_ERROR',
   UNSUPPORTED_MEDIA_TYPE_ERROR: 'UNSUPPORTED_MEDIA_TYPE_ERROR',
   VALIDATION_ERROR: 'VALIDATION_ERROR',
@@ -68,6 +69,8 @@ export const ERROR_CATALOG = Object.freeze({
   // Not 422, whose validation[] a page binds to the fields of a form: a key of another request is a fault of the page.
   [ERROR_CODE.IDEMPOTENCY_KEY_REUSED]: defineClientError(HTTP_STATUS.CONFLICT, 'Idempotency key belongs to another request'),
   [ERROR_CODE.API_KEY_LIMIT]: defineClientError(HTTP_STATUS.CONFLICT, 'API key limit reached'),
+  // Not 422: the subscription is well formed, but made for a key the app does not sign with: the page subscribes anew.
+  [ERROR_CODE.PUSH_KEY_MISMATCH]: defineClientError(HTTP_STATUS.CONFLICT, 'Push subscription was made for another server key'),
   [ERROR_CODE.PAYLOAD_TOO_LARGE_ERROR]: defineClientError(HTTP_STATUS.PAYLOAD_TOO_LARGE, 'Payload too large'),
   [ERROR_CODE.UNSUPPORTED_MEDIA_TYPE_ERROR]: defineClientError(HTTP_STATUS.UNSUPPORTED_MEDIA_TYPE, 'Unsupported media type'),
   [ERROR_CODE.VALIDATION_ERROR]: defineClientError(HTTP_STATUS.UNPROCESSABLE_ENTITY, 'Validation error'),

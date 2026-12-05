@@ -14,6 +14,7 @@ import {
   logUpstreamFailure,
   maskUrl,
   parseUpstreamUrl,
+  readHeaders,
   readTimeout,
   toUpstreamAppError,
   UpstreamError,
@@ -1218,7 +1219,7 @@ describe('findUpstreamError and toUpstreamAppError', () => {
   });
 });
 
-describe('assertServiceOptions and readTimeout', () => {
+describe('assertServiceOptions, readTimeout and readHeaders', () => {
   const CALL = 'call(url, { service, timeout })';
 
   test('assertServiceOptions takes options that name the service and refuses the rest under the signature of the caller', () => {
@@ -1239,6 +1240,20 @@ describe('assertServiceOptions and readTimeout', () => {
         name: 'TypeError',
         message: `${CALL} requires a timeout above zero, such as "5s"`,
       }, value);
+    });
+  });
+
+  test('readHeaders keeps the defaults, lets a header of the caller win in lower case whatever case it came in, writes the JSON content type for json alone, and refuses headers that are no plain object', () => {
+    assert.deepEqual(readHeaders({}, { accept: 'application/json' }, CALL), { accept: 'application/json' });
+    assert.deepEqual(readHeaders({ headers: { Accept: 'text/plain', 'X-Trace': '1' } }, { accept: 'application/json' }, CALL), { accept: 'text/plain', 'x-trace': '1' });
+    assert.deepEqual(readHeaders({ body: 'x' }, {}, CALL), {});
+    assert.deepEqual(readHeaders({ json: {} }, {}, CALL), { 'content-type': 'application/json; charset=utf-8' });
+    assert.deepEqual(readHeaders({ json: {}, headers: { 'Content-Type': 'application/vnd.api+json' } }, {}, CALL), { 'content-type': 'application/vnd.api+json' });
+    [null, 'x-trace: 1', [['x-trace', '1']], new Headers()].forEach((headers, index) => {
+      assert.throws(() => readHeaders({ headers }, {}, CALL), {
+        name: 'TypeError',
+        message: `${CALL} requires headers to be a plain object`,
+      }, String(index));
     });
   });
 });

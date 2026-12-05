@@ -47,6 +47,7 @@ const USERS_REACH = Object.freeze({
   [TABLE.SIGN_IN_CODES]: 1,
   [TABLE.API_KEYS]: 1,
   [TABLE.API_KEY_SCOPES]: 1,
+  [TABLE.PUSH_SUBSCRIPTIONS]: 1,
 });
 const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const ANNA = Object.freeze({ email: 'anna@example.com', firstName: 'Anna' });
@@ -322,7 +323,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
     await run(() => invalidateCacheTables(WATCHED_TABLES));
   });
 
-  test('invalidateAfterWrite bumps with users the versions of user_identities, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, not that of audit_logs, with groups those of group_scopes and user_groups, and a table both reach once', async () => {
+  test('invalidateAfterWrite bumps with users the versions of user_identities, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, and push_subscriptions, also through sessions, not that of audit_logs, with groups those of group_scopes and user_groups, and a table both reach once', async () => {
     const users = await bumpAfter([TABLE.USERS]);
     const groups = await bumpAfter([TABLE.GROUPS]);
     const both = await bumpAfter([TABLE.GROUPS, TABLE.USERS]);
@@ -331,7 +332,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
   });
 
   test('invalidateAfterWrite bumps its own version alone for a table no foreign key reaches out of, a name TABLE does not know and a name Object.prototype has', async () => {
-    const tables = [TABLE.USER_IDENTITIES, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.SESSIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, MEMBERS, ...PROTOTYPE_NAMES];
+    const tables = [TABLE.USER_IDENTITIES, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.PUSH_SUBSCRIPTIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, MEMBERS, ...PROTOTYPE_NAMES];
     const bumps = await mapSeries(tables, (table) => bumpAfter([table]));
 
     assert.deepEqual(bumps, tables.map((table) => ({ [table]: 1 })));

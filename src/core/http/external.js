@@ -9,6 +9,7 @@ import {
   logUpstreamFailure,
   maskUrl,
   parseUpstreamUrl,
+  readHeaders,
   readTimeout,
   UpstreamError,
 } from '#core/http/index.js';
@@ -29,6 +30,7 @@ import {
 } from '#utils/type.js';
 import {
   ipInCidr,
+  isAllowedHost,
   isCidr,
   isPrivateAddress,
   toHostAddress,
@@ -39,13 +41,16 @@ import https from 'node:https';
 import { isIP } from 'node:net';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { isUint8Array } from 'node:util/types';
 
-const SIGNATURE = 'fetchExternal(url, { service, allowedHosts, allowedTypes, maxBytes, timeout, maxRedirects })';
+const SIGNATURE = 'fetchExternal(url, { service, method, headers, body, allowedHosts, allowedTypes, maxBytes, timeout, maxRedirects })';
+
+const METHODS = Object.freeze([HTTP_METHOD.GET, HTTP_METHOD.POST]);
+const NO_BODY = Buffer.alloc(0);
 
 const HTTPS_PROTOCOL = 'https:';
 const IDENTITY_ENCODING = 'identity';
 const ACCEPT_SEPARATOR = ', ';
-const HOST_SEPARATOR = '.';
 const CLOSED_MESSAGE = 'The connection closed without an answer';
 const CLOSED_CODE = 'ECONNRESET';
 
@@ -81,10 +86,19 @@ function readNetworks(networks) {
   return networks;
 }
 
-function readOptions(url, options) {
-  assertServiceOptions(options, SIGNATURE);
+function readMethod(method = HTTP_METHOD.GET) {
+  if (!METHODS.includes(method)) {
+    throw new TypeError(`${SIGNATURE} requires method GET or POST`);
+  }
 
-  const { external } = getContext().config.http;
+  return method;
+}
+
+function readGetOptions(options, external) {
+  if (options.body !== undefined && options.body !== null) {
+    throw new TypeError(`${SIGNATURE} sends a body with POST alone`);
+  }
+
   const maxBytes = options.maxBytes ?? external.maxBytes;
   const maxRedirects = options.maxRedirects ?? external.maxRedirects;
 
@@ -92,22 +106,59 @@ function readOptions(url, options) {
     throw new TypeError(`${SIGNATURE} requires maxBytes above zero and maxRedirects not below zero`);
   }
 
-  // The path and the subdomains of an address that came from outside may name its user: the log gets the site only.
+  const allowedTypes = readTypes(options.allowedTypes);
+  const headers = readHeaders(options, {
+    [HEADER.ACCEPT]: allowedTypes.join(ACCEPT_SEPARATOR),
+    [HEADER.ACCEPT_ENCODING]: IDENTITY_ENCODING,
+  }, SIGNATURE);
+
   return {
-    service: options.service,
-    method: HTTP_METHOD.GET,
-    loggedUrl: maskUrl(url, { isAddressSecret: true }),
-    allowedHosts: readHosts(options.allowedHosts),
-    allowedTypes: readTypes(options.allowedTypes),
-    allowedNetworks: readNetworks(external.allowedPrivateNetworks),
+    headers,
+    allowedTypes,
     maxBytes,
     maxRedirects,
-    timeoutMs: readTimeout(options.timeout, external.timeout, SIGNATURE),
   };
 }
 
-function isAllowedHost(hostname, allowedHosts) {
-  return allowedHosts.some((host) => hostname === host || hostname.endsWith(`${HOST_SEPARATOR}${host}`));
+// The body goes whole with its length: a server that takes no chunks, as WNS, refuses it otherwise. Of the answer the
+// status alone is read, and no redirect is followed, which would send the body to another address.
+function readPostOptions(options) {
+  if (options.allowedTypes !== undefined || options.maxBytes !== undefined || (options.maxRedirects ?? 0) !== 0) {
+    throw new TypeError(`${SIGNATURE} reads no answer of a POST and follows no redirect of it: allowedTypes and maxBytes are options of GET, and maxRedirects is 0`);
+  }
+
+  const body = options.body ?? NO_BODY;
+
+  if (!isUint8Array(body)) {
+    throw new TypeError(`${SIGNATURE} requires body, what a POST sends, to be a Buffer`);
+  }
+
+  return {
+    headers: { ...readHeaders(options, {}, SIGNATURE), [HEADER.CONTENT_LENGTH]: String(body.length) },
+    body,
+    maxRedirects: 0,
+  };
+}
+
+function readOptions(url, options) {
+  assertServiceOptions(options, SIGNATURE);
+
+  const { external } = getContext().config.http;
+  const method = readMethod(options.method);
+  const methodOptions = method === HTTP_METHOD.POST
+    ? readPostOptions(options)
+    : readGetOptions(options, external);
+
+  // The path and the subdomains of an address that came from outside may name its user: the log gets the site only.
+  return {
+    service: options.service,
+    method,
+    loggedUrl: maskUrl(url, { isAddressSecret: true }),
+    allowedHosts: readHosts(options.allowedHosts),
+    allowedNetworks: readNetworks(external.allowedPrivateNetworks),
+    timeoutMs: readTimeout(options.timeout, external.timeout, SIGNATURE),
+    ...methodOptions,
+  };
 }
 
 function isAllowedAddress(address, allowedNetworks) {
@@ -183,11 +234,8 @@ function requestHop(target, options, signal) {
 
   return new Promise((resolve, reject) => {
     const request = transport.request(target, {
-      method: HTTP_METHOD.GET,
-      headers: {
-        [HEADER.ACCEPT]: options.allowedTypes.join(ACCEPT_SEPARATOR),
-        [HEADER.ACCEPT_ENCODING]: IDENTITY_ENCODING,
-      },
+      method: options.method,
+      headers: options.headers,
       agent: false,
       lookup: createLookup(options.allowedNetworks),
       signal,
@@ -195,7 +243,7 @@ function requestHop(target, options, signal) {
 
     request.once('error', reject);
     request.once('close', () => reject(Object.assign(new Error(CLOSED_MESSAGE), { code: CLOSED_CODE })));
-    request.end();
+    request.end(options.body);
   });
 }
 
@@ -229,13 +277,20 @@ function isDowngrade(target, location) {
 
 async function readResponse(response, options, signal) {
   const status = response.statusCode;
-  const contentType = toMimeEssence(response.headers[HEADER.CONTENT_TYPE]);
-  const declaredLength = toNumber(response.headers[HEADER.CONTENT_LENGTH]);
 
   if (!isSuccessStatus(status)) {
     response.destroy();
     throw refuse(UPSTREAM_FAILURE.STATUS, { status });
   }
+
+  if (options.method === HTTP_METHOD.POST) {
+    response.destroy();
+
+    return { status };
+  }
+
+  const contentType = toMimeEssence(response.headers[HEADER.CONTENT_TYPE]);
+  const declaredLength = toNumber(response.headers[HEADER.CONTENT_LENGTH]);
 
   if (!options.allowedTypes.includes(contentType)) {
     response.destroy();
@@ -285,30 +340,25 @@ function toFailure(error, options, signal, durationMs) {
     : createWayFailure(options, error, signal, durationMs);
 }
 
-// For an address that came from outside, such as the avatar of a provider: the host must be on the allow-list
-// and resolve to public addresses only, at every hop of the redirects, which are followed by hand; the type of
-// the answer must be one of allowedTypes, and the body is read up to maxBytes. One deadline covers it all.
+// For an address that came from outside, such as the avatar of a provider or the endpoint of a browser: the host must be
+// on the allow-list and resolve to public addresses only, at every hop of the redirects a GET follows by hand; the answer
+// to a GET must be of allowedTypes and is read up to maxBytes, that to a POST is its status. One deadline covers it all.
 export async function fetchExternal(url, options = {}) {
   const fetchOptions = readOptions(url, options);
   const signal = AbortSignal.timeout(fetchOptions.timeoutMs);
   const startedAt = performance.now();
 
   try {
-    const result = await fetchHop(url, fetchOptions, signal, 0);
+    const { redirectCount, ...answer } = await fetchHop(url, fetchOptions, signal, 0);
 
     logUpstreamCall(fetchOptions, {
-      status: result.status,
+      status: answer.status,
       durationMs: Math.round(performance.now() - startedAt),
-      redirectCount: result.redirectCount,
-      byteLength: result.bytes.length,
+      redirectCount,
+      byteLength: answer.bytes?.length,
     });
 
-    return {
-      url: result.url,
-      status: result.status,
-      contentType: result.contentType,
-      bytes: result.bytes,
-    };
+    return answer;
   } catch (error) {
     const failure = toFailure(error, fetchOptions, signal, Math.round(performance.now() - startedAt));
 

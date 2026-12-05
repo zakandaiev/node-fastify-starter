@@ -4,6 +4,7 @@ import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
 import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
+import { omit } from '#utils/object.js';
 import { toTrimmedText } from '#utils/string.js';
 import { toIpAddress } from '#utils/validate.js';
 
@@ -40,8 +41,22 @@ const TEXTS = Object.freeze({
   }),
 });
 
+// A lock screen shows a push, and FCM and APNs read it in clear: it names no IP of the request.
+const PUSH_HIDDEN_FIELDS = Object.freeze(['ip']);
+
 function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
+}
+
+function web(payload, locale) {
+  const { notification } = getContext().config;
+  const texts = readTexts(locale);
+
+  return {
+    title: texts.summaryTitle,
+    body: texts.summary(toTrimmedText(payload?.providerName)),
+    url: notification.links.sessions,
+  };
 }
 
 export default Object.freeze({
@@ -51,16 +66,7 @@ export default Object.freeze({
     linkedAt: '2026-11-28T10:15:00.000Z',
   }),
 
-  web(payload, locale) {
-    const { notification } = getContext().config;
-    const texts = readTexts(locale);
-
-    return {
-      title: texts.summaryTitle,
-      body: texts.summary(toTrimmedText(payload?.providerName)),
-      url: notification.links.sessions,
-    };
-  },
+  web,
 
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
@@ -90,5 +96,9 @@ export default Object.freeze({
     return composeTelegram(texts.summaryTitle, [texts.linked(app.nameFormatted, providerName), texts.advice], {
       url: notification.links.sessions,
     });
+  },
+
+  push(payload, locale) {
+    return web(omit(payload, PUSH_HIDDEN_FIELDS), locale);
   },
 });

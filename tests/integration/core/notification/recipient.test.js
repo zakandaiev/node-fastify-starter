@@ -33,12 +33,12 @@ const FULL_USER_SQL = `
   INSERT INTO users (
     id, email, email_verified_at, email_undeliverable_at, phone, phone_verified_at, telegram_chat_id, telegram_linked_at,
     telegram_undeliverable_at, first_name, last_name, locale, timezone, is_email_muted, is_sms_muted, is_telegram_muted,
-    updated_at
+    is_push_muted, updated_at
   )
   VALUES (
     :id, :email, :verifiedAt, :refusedAt, :phone, :verifiedAt, :chatId, :linkedAt,
     NULL, 'Anna', 'Kovalenko', :locale, 'Europe/Kyiv', TRUE, FALSE, TRUE,
-    :changedAt
+    TRUE, :changedAt
   )
 `;
 const BARE_USER_SQL = 'INSERT INTO users (id) VALUES (:id)';
@@ -100,6 +100,7 @@ describe('findNotifiedUser()', { skip: testDb.skip }, () => {
       isEmailMuted: true,
       isSmsMuted: false,
       isTelegramMuted: true,
+      isPushMuted: true,
       avatarKey: null,
       status: USER_STATUS.ACTIVE,
       updatedAt: CHANGED_AT,
@@ -113,8 +114,8 @@ describe('findNotifiedUser()', { skip: testDb.skip }, () => {
     assert.deepEqual(Object.keys(user), READ_FIELDS);
     assert.ok(user.updatedAt instanceof Date);
     assert.deepEqual(
-      [user.email, user.phone, user.telegramChatId, user.telegramUndeliverableAt, user.isEmailMuted, user.isSmsMuted, user.isTelegramMuted],
-      [null, null, null, null, false, false, false],
+      [user.email, user.phone, user.telegramChatId, user.telegramUndeliverableAt, user.isEmailMuted, user.isSmsMuted, user.isTelegramMuted, user.isPushMuted],
+      [null, null, null, null, false, false, false, false],
     );
   });
 

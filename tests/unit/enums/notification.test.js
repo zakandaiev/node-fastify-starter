@@ -35,12 +35,13 @@ describe('NOTIFICATION_TYPE', () => {
 });
 
 describe('NOTIFICATION_CHANNEL', () => {
-  test('names the channels a notification goes by, the inbox of the site, email, SMS and Telegram, each name being its value in upper case', () => {
+  test('names the channels a notification goes by, the inbox of the site, email, SMS, Telegram and push, each name being its value in upper case', () => {
     assert.deepEqual(NOTIFICATION_CHANNEL, {
       WEB: 'web',
       EMAIL: 'email',
       SMS: 'sms',
       TELEGRAM: 'telegram',
+      PUSH: 'push',
     });
     assert.ok(Object.isFrozen(NOTIFICATION_CHANNEL));
     Object.entries(NOTIFICATION_CHANNEL).forEach(([name, channel]) => assert.equal(name, channel.toUpperCase()));
@@ -48,8 +49,14 @@ describe('NOTIFICATION_CHANNEL', () => {
 });
 
 describe('NOTIFICATION_PROVIDER', () => {
-  test('names the services a channel sends its messages through, Twilio and Kyivstar for SMS and the Bot API of Telegram, each name being its value in upper case', () => {
-    assert.deepEqual(NOTIFICATION_PROVIDER, { TWILIO: 'twilio', KYIVSTAR: 'kyivstar', TELEGRAM: 'telegram' });
+  test('names the services a channel sends its messages through, Twilio and Kyivstar for SMS, the Bot API of Telegram, and Firebase Cloud Messaging and Web Push for push, each name being its value in upper case', () => {
+    assert.deepEqual(NOTIFICATION_PROVIDER, {
+      TWILIO: 'twilio',
+      KYIVSTAR: 'kyivstar',
+      TELEGRAM: 'telegram',
+      FCM: 'fcm',
+      WEBPUSH: 'webpush',
+    });
     assert.ok(Object.isFrozen(NOTIFICATION_PROVIDER));
     Object.entries(NOTIFICATION_PROVIDER).forEach(([name, provider]) => assert.equal(name, provider.toUpperCase()));
   });

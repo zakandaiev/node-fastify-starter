@@ -74,6 +74,24 @@ const FAILOVER_ALERT = Object.freeze({
   message: 'A provider failed to send the notification and the next one of its channel sent it',
 });
 
+// Anybody can subscribe a device its provider refuses, so it is no failure of the app; yet a wrong project or a rotated
+// key loses every device at once, which this tells.
+const SUBSCRIPTION_ALERT = Object.freeze({
+  title: 'Notification subscription refused',
+  key: 'notification-subscription',
+  throttleClass: THROTTLE_CLASS.WARNING,
+  message: 'The provider refused the subscription of a device for good: it is deleted, and the device gets nothing until it subscribes again',
+});
+
+// A device that failed while another device of the user took the message misses it: the row is done. An outage of its
+// provider would otherwise show only for the users it alone reaches.
+const PARTIAL_ALERT = Object.freeze({
+  title: 'Notification missed a device',
+  key: 'notification-partial',
+  throttleClass: THROTTLE_CLASS.WARNING,
+  message: 'A device failed to take the notification while another device of the user took it: it is not sent again, so that device misses it',
+});
+
 function describeRow(row) {
   return {
     table: OUTBOX_QUEUE.NOTIFICATIONS.table,
@@ -102,12 +120,22 @@ async function sendNotice(notice, row, { provider, reason }, error) {
   return true;
 }
 
+// A routine failure tells nothing new, such as a push none of whose devices exists any more: each was told of, or needed
+// no word, as it went.
 export function alertChannelFailure(row, failure, error) {
-  return Object.hasOwn(FAILURE_ALERTS, failure.kind)
+  return Object.hasOwn(FAILURE_ALERTS, failure.kind) && failure.isRoutine !== true
     ? sendNotice(FAILURE_ALERTS[failure.kind], row, failure, error)
     : false;
 }
 
 export function alertFailover(row, failure, error) {
   return sendNotice(FAILOVER_ALERT, row, failure, error);
+}
+
+export function alertRefusedSubscription(row, failure, error) {
+  return sendNotice(SUBSCRIPTION_ALERT, row, failure, error);
+}
+
+export function alertMissedDevice(row, failure, error) {
+  return sendNotice(PARTIAL_ALERT, row, failure, error);
 }

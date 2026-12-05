@@ -4,6 +4,7 @@ import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
 import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
+import { omit } from '#utils/object.js';
 import { maskEmail } from '#utils/string.js';
 import { toIpAddress, toValidEmail } from '#utils/validate.js';
 
@@ -40,12 +41,26 @@ const TEXTS = Object.freeze({
   }),
 });
 
+// A lock screen shows a push, and FCM and APNs read it in clear: it names neither the new email nor the IP.
+const PUSH_HIDDEN_FIELDS = Object.freeze(['email', 'ip']);
+
 function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
 function readEmail(payload) {
   return toValidEmail(payload?.email);
+}
+
+function web(payload, locale) {
+  const { notification } = getContext().config;
+  const texts = readTexts(locale);
+
+  return {
+    title: texts.summaryTitle,
+    body: texts.summary(readEmail(payload)),
+    url: notification.links.sessions,
+  };
 }
 
 // The email goes to the address the change left, as to.email: its holder may be the one who lost the account. The new
@@ -59,16 +74,7 @@ export default Object.freeze({
     changedAt: '2026-11-30T10:15:00.000Z',
   }),
 
-  web(payload, locale) {
-    const { notification } = getContext().config;
-    const texts = readTexts(locale);
-
-    return {
-      title: texts.summaryTitle,
-      body: texts.summary(readEmail(payload)),
-      url: notification.links.sessions,
-    };
-  },
+  web,
 
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
@@ -100,5 +106,9 @@ export default Object.freeze({
     return composeTelegram(texts.summaryTitle, [texts.changed(app.nameFormatted, readEmail(payload)), texts.advice], {
       url: notification.links.sessions,
     });
+  },
+
+  push(payload, locale) {
+    return web(omit(payload, PUSH_HIDDEN_FIELDS), locale);
   },
 });

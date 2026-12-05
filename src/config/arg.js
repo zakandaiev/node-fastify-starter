@@ -19,9 +19,9 @@ function toPort(value) {
   return Number(value);
 }
 
-function toHost(value) {
+function toNonEmpty(value, name) {
   if (value === '') {
-    throw new Error('--host must not be empty');
+    throw new Error(`--${name} must not be empty`);
   }
 
   return value;
@@ -77,7 +77,7 @@ function toKebabName(value, name) {
 // npm passes "npm run make:module invoices" to the script as it is.
 const ARGS = Object.freeze({
   port: { type: STRING, parse: toPort },
-  host: { type: STRING, parse: toHost },
+  host: { type: STRING, parse: toNonEmpty },
   direction: { type: STRING, multiple: true, parse: toDirection },
   type: { type: STRING, multiple: true, parse: toMigrationType },
   names: { type: STRING, multiple: true, parse: toNames },
@@ -86,6 +86,8 @@ const ARGS = Object.freeze({
   name: { type: STRING, multiple: true, parse: toJobName },
   module: { isPositional: true, parse: toKebabName },
   singular: { type: STRING, parse: toKebabName },
+  fcm: { type: STRING, parse: toNonEmpty },
+  vapid: { type: BOOLEAN },
 });
 
 function isPositional(name) {

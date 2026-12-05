@@ -382,8 +382,8 @@ to SMS providers and to Telegram name `/api/v1`.
 
 ## Add a notification type
 
-A notification is a row of `notifications` per channel: `web` is the inbox, `email`, `sms` and `telegram` go through the worker
-([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). Copy `user.welcome`.
+A notification is a row of `notifications` per channel: `web` is the inbox, `email`, `sms`, `telegram` and `push` go
+through the worker ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). Copy `user.welcome`.
 
 1. **The name**: `INVOICE_PAID: 'invoice.paid'` in `src/enums/notification-type.js`.
 2. **The template** `src/core/notification/templates/invoice-paid.js`, listed in `NOTIFICATION_TEMPLATES`, exports by
@@ -392,7 +392,9 @@ A notification is a row of `notifications` per channel: `web` is the inbox, `ema
    cancel the row; `sms(payload, locale, { timeZone })` gives `{ text }` of at most 70 characters, one segment in any
    language (`composeSms()` of `src/core/notification/sms.js` cuts the app name to fit); `telegram(payload, locale,
    { timeZone })` gives `composeTelegram(title, paragraphs, { url })` of `src/core/notification/telegram.js`, at most
-   4,096 characters. Texts for each `LOCALE`,
+   4,096 characters; `push(payload, locale, { timeZone })` gives `{ title, body, url }`, its JSON within 2,048 bytes;
+   FCM and APNs read it and a lock screen shows it, so it names no contact and no text a user typed: the security
+   notices pass `web` their payload without such fields (`omit()`). Texts for each `LOCALE`,
    moments through `formatDateTime()`. Rows render at each send and read: a field an older payload lacks gives a
    neutral text, never a throw. `isAddressable: true` lets it go to an address of its own (`to: { userId, email }`,
    `{ userId, phone }` or `{ userId, telegramChatId }`), as a code does; `isMutable: true` lets a user's switches silence it, never a security notice
@@ -418,12 +420,12 @@ A notification is a row of `notifications` per channel: `web` is the inbox, `ema
 
 ## Add a language
 
-The server writes the notifications in the language of each user: the inbox and its stream at each read, email, SMS and
-Telegram at each send ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). The language is `users.locale`,
-which only `PATCH /api/v1/users/me` sets. Without it email, SMS and Telegram take `payload.locale` of the row, when its
-event names one, then `defaultLocale` of `src/config/notification.js` (English), which the inbox takes at once: a new
-account has no language, and its welcome goes in `defaultLocale`. Errors keep an English `message` for developers: a
-client shows its own text by `code`. Copy `uk`; the sample adds Polish.
+The server writes the notifications in the language of each user: the inbox and its stream at each read, email, SMS,
+Telegram and push at each send ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)). The language is
+`users.locale`, which only `PATCH /api/v1/users/me` sets. Without it email, SMS, Telegram and push take `payload.locale`
+of the row, when its event names one, then `defaultLocale` of `src/config/notification.js` (English), which the inbox
+takes at once: a new account has no language, and its welcome goes in `defaultLocale`. Errors keep an English `message`
+for developers: a client shows its own text by `code`. Copy `uk`; the sample adds Polish.
 
 1. **The name**: `PL: 'pl'` at the end of `LOCALE` of `src/enums/locale.js`, the value in upper case as the name; the
    lists of the tests follow that order. The value is the primary subtag of a language `Intl` knows
@@ -843,13 +845,13 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `MINI_APP_PATH`, `postMiniApp` and its schema, `readMiniAppLimitKey()`, the Mini App of the start lines,
   `signInitData()` of `tests/helper/telegram.js` and the tests that name them. `bodyKey` of `security.rateLimit` stays,
   and `parseFormText()` while SMS uses it.
-- **Email notifications** are off while `APP_SMTP_*` is empty: web, SMS and Telegram rows only. Gone: `channels/email.js` and
+- **Email notifications** are off while `APP_SMTP_*` is empty: web, SMS, Telegram and push rows only. Gone: `channels/email.js` and
   `email.js` of `src/core/notification/`, the `email` of each template, `EMAIL` of `NOTIFICATION_CHANNEL` and what
   names it (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
   `src/routes/v1/dev/`, `email` of `src/config/notification.js`, `nodemailer`, and the tests
   `grep -rliE "smtp|NOTIFICATION_CHANNEL\.EMAIL" tests` lists; `channelTimeout` with its check in `assertWorkerConfig()`
-  only once SMS and Telegram are gone too. `channels/failure.js` stays: the drain reads it. The email confirmation goes
-  first, and a migration drops `users.email_undeliverable_at` and `is_email_muted`, with the template
+  only once SMS, Telegram and push are gone too. `channels/failure.js` stays: the drain reads it. The email confirmation
+  goes first, and a migration drops `users.email_undeliverable_at` and `is_email_muted`, with the template
   `user.email_undeliverable`, the link `email` of the config and `isEmailMuted`.
 - **SMS** are off while no `APP_SMS_*` provider is set: the phone code routes are `404`, `DELETE /api/v1/users/me/phone`
   stays. A provider goes with its record, its settings and its id in `failover`. All of SMS goes with
@@ -860,7 +862,9 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   App sign-in is gone too, `isSmsMuted`; a migration drops `users.phone`, `phone_verified_at` and `is_sms_muted`, and
   the four delivery columns of `notifications` once Telegram is gone too. While Telegram is there, `providers/` without
   `twilio.js` and `kyivstar.js`, `src/enums/notification-provider.js` and `src/routes/v1/webhooks/` stay, rid of the
-  SMS providers: the outbox records each Telegram send in `provider` and `provider_message_id`.
+  SMS providers: the outbox records each Telegram send in `provider` and `provider_message_id`. While push is there,
+  `providers/` without them, `src/enums/notification-provider.js`, `src/core/http/access-token.js`, `tokenRefreshMargin`
+  and `defaultTokenLife` stay.
 - **Telegram** is off while `APP_TELEGRAM_BOT_*` is empty: the link route, the webhook and the Mini App sign-in are
   `404`, `DELETE /api/v1/users/me/telegram` stays. The Mini App sign-in goes first. Gone:
   `src/core/notification/telegram.js`, `channels/telegram.js` and `providers/telegram.js`, the `telegram` of each
@@ -869,6 +873,18 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   routes and the webhook's, `scripts/telegram-webhook.js`, `telegram` and the link `telegram` of
   `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*` columns and `is_telegram_muted` of
   `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
+- **Push** is off while `APP_PUSH_*` is empty: no push rows, and its routes but `DELETE /api/v1/notifications/push` are
+  `404`. A provider goes with its record, its settings and its routes. All of push goes with
+  `channels/{push,fan-out}.js`, `providers/{fcm,web-push,push}.js` and `push-subscription.js` of
+  `src/core/notification/`, `src/utils/{jwt,web-push}.js`, `PUSH` of `NOTIFICATION_CHANNEL`, `FCM` and `WEBPUSH` of
+  `NOTIFICATION_PROVIDER` and what names them (`FAN_OUT_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`), the `push` of
+  each template, the push routes of `src/routes/v1/notifications/` with their service functions and the push preview of
+  `src/routes/v1/dev/`, `push` of `src/config/notification.js`, `APP_PUSH_*` with their formats and the `--fcm` and
+  `--vapid` of keygen, `PUSH_KEY_MISMATCH`, the formats `web-push-key` and `web-push-auth`, the job
+  `push_subscription.cleanup`, `isPushMuted`, `tests/helper/push.js` and the tests that name them; a migration drops
+  `push_subscriptions` and `users.is_push_muted`. Once SMS is gone too: `providers/token.js`,
+  `src/core/http/access-token.js`, `tokenRefreshMargin` and `defaultTokenLife`, and `providers/` with
+  `src/enums/notification-provider.js` once Telegram is gone as well.
 - **The captcha** is off while `APP_RECAPTCHA_SECRET` is empty: routes with `security.captcha` check nothing. Gone:
   `src/plugins/145.captcha.js`, `src/core/captcha/`, `src/config/captcha.js`, `src/enums/captcha-{action,refusal}.js`,
   `captcha` of `SECURITY_KEYS` with `CAPTCHA_DECORATOR`, `assertCaptcha()` and the captcha of `assertBodyKey()` in
@@ -916,10 +932,10 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `src/enums/{contact-type,delivery-state}.js`, the job `verification_code.cleanup` with its settings and
   `assertCodesKept()`, the presets `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration
   drops `verification_codes`.
-- **The worker** sends the email, the SMS and the Telegram messages, runs the tasks (the copy of a provider's picture)
-  and the jobs; the inbox needs none. Without it: take `worker` out of `docker-compose.yml` and the stop step of
-  `.github/workflows/ci.yml`; write no row only a worker takes (email, SMS and Telegram off, no `claims.picture`), or
-  it stays `pending`; run
+- **The worker** sends the email, the SMS, the Telegram messages and the pushes, runs the tasks (the copy of a
+  provider's picture) and the jobs; the inbox needs none. Without it: take `worker` out of `docker-compose.yml` and the
+  stop step of `.github/workflows/ci.yml`; write no row only a worker takes (email, SMS, Telegram and push off, no
+  `claims.picture`), or it stays `pending`; run
   `npm run job -- --name=<job>` from the scheduler of the host, as `src/config/schedule.js` times them. A run records
   itself in `job_runs`, alerts when it fails, and exits with `1` when it failed, was refused or was stopped.
 

@@ -1,4 +1,5 @@
 import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
+import { PUSH_TOKEN_MAX_LENGTH } from '#core/notification/push-subscription.js';
 import { OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH } from '#core/outbox/index.js';
 import { COLLATION } from '#enums/collation.js';
 import { CONTACT_TYPE } from '#enums/contact-type.js';
@@ -14,6 +15,7 @@ import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import {
+  assertFitsVarchar,
   bindMigrator,
   listTableNames,
   REPOSITORY_MIGRATIONS,
@@ -84,6 +86,12 @@ const TEXT_COLLATIONS = Object.freeze({
   'api_keys.name': HUMAN,
   'api_keys.key_hash': MACHINE,
   'api_key_scopes.scope': MACHINE,
+  'push_subscriptions.provider': MACHINE,
+  'push_subscriptions.token': MACHINE,
+  'push_subscriptions.token_hash': MACHINE,
+  'push_subscriptions.p256dh': MACHINE,
+  'push_subscriptions.auth': MACHINE,
+  'push_subscriptions.vapid_key_hash': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -167,6 +175,62 @@ const INSERT_API_KEY_SCOPE_SQL = 'INSERT INTO api_key_scopes (api_key_id, scope)
 const UNIQUE_KEY_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_api_keys_key_hash' });
 const DUPLICATE_ROW = Object.freeze({ name: 'DbError', code: 'ER_DUP_ENTRY' });
 const API_KEY_NAME = 'Nightly import';
+
+const PUSH_SUBSCRIPTIONS_MIGRATION = Object.freeze({ id: '0025_push_subscriptions', name: 'push_subscriptions' });
+const PUSH_MUTED_MIGRATION = Object.freeze({ id: '0026_users_push_muted', name: 'users_push_muted' });
+const WEB_PUSH_MIGRATION = Object.freeze({ id: '0027_push_subscriptions_web_push', name: 'push_subscriptions_web_push' });
+
+const INSERT_PUSH_SUBSCRIPTION_SQL = `
+  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash)
+  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256))
+`;
+const UNIQUE_PUSH_SESSION = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_session' });
+const UNIQUE_PUSH_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_token_hash' });
+
+// push_subscriptions: the session a device registered under, the provider it is registered with and its token, whole and
+// as the hash that keeps it once.
+const PUSH_SUBSCRIPTION_COLUMNS = Object.freeze({
+  session_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
+  provider: Object.freeze({ type: 'varchar(16)', nullable: 'NO' }),
+  token: Object.freeze({ type: `varchar(${PUSH_TOKEN_MAX_LENGTH})`, nullable: 'NO' }),
+  token_hash: Object.freeze({ type: 'varchar(64)', nullable: 'NO' }),
+});
+
+// push_subscriptions in 0027: the keys of a subscription of Web Push and the hash of the public key of the app it was
+// made for, none of them for FCM, and a token that is the endpoint of Web Push too.
+const NULLABLE_MACHINE_TEXT = Object.freeze({ nullable: 'YES', default: 'NULL', collation: MACHINE });
+const WEB_PUSH_COLUMNS = Object.freeze({
+  p256dh: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(87)',
+    comment: 'The public key of the browser a push of Web Push is encrypted to, in base64url; NULL for FCM',
+  }),
+  auth: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(22)',
+    comment: 'The secret of the browser a push of Web Push is encrypted with, in base64url; NULL for FCM',
+  }),
+  vapid_key_hash: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(64)',
+    comment: 'SHA-256, in hex, of the public key of the app the browser subscribed with: its push service refuses a push signed with another; NULL for FCM',
+  }),
+});
+const FCM_TOKEN_COMMENT = 'What the provider knows the device by, its registration token';
+const PUSH_TOKEN_COMMENT = 'What the provider knows the device by: the registration token of FCM, the endpoint of Web Push';
+
+// The keys of RFC 8291, Appendix A: those a browser gives as it subscribes, and the public key of the application server.
+const WEB_PUSH_KEYS = Object.freeze({
+  p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+  auth: 'BTBZMqHH6r4Tts7J_aSIgg',
+});
+const WEB_PUSH_APP_KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
+const WEB_PUSH_ENDPOINT = 'https://updates.push.services.mozilla.com/wpush/v2/gAAAAABmExampleEndpointOfABrowser';
+const WEB_PUSH_PROVIDER = 'webpush';
+const INSERT_WEB_PUSH_SUBSCRIPTION_SQL = `
+  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash, p256dh, auth, vapid_key_hash)
+  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256), :p256dh, :auth, :vapidKeyHash)
+`;
 
 // audit_logs.api_key_id: the key a record was written by, kept as actor_id is once the key is deleted.
 const AUDIT_API_KEY_COLUMN = Object.freeze({
@@ -258,6 +322,10 @@ const MUTED_COLUMNS = Object.freeze({
   is_sms_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip SMS' }),
   is_telegram_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip Telegram' }),
 });
+
+// users.is_push_muted: the channel of push, muted in 0026 as those of 0020 are.
+const PUSH_MUTED_COLUMN = 'is_push_muted';
+const PUSH_MUTED_CELLS = Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip push' });
 
 // users.avatar_key: a key of the storage, never a URL, and none until the user has an avatar.
 const AVATAR_KEY_COLUMN = Object.freeze({
@@ -390,6 +458,22 @@ async function createApiKey(userId, key = uuidv7()) {
 
 function addApiKeyScope(apiKeyId, scope) {
   return testDb.readRows(INSERT_API_KEY_SCOPE_SQL, { apiKeyId, scope });
+}
+
+// A token is a text of the test: the row keeps it with its hash, as a registration writes them.
+function createPushSubscription(userId, sessionId, token = uuidv7()) {
+  return testDb.readRows(INSERT_PUSH_SUBSCRIPTION_SQL, {
+    userId,
+    sessionId,
+    provider: NOTIFICATION_PROVIDER.FCM,
+    token,
+  });
+}
+
+async function readPushSessions(userId) {
+  const rows = await testDb.readRows('SELECT session_id FROM push_subscriptions WHERE user_id = :userId ORDER BY session_id', { userId });
+
+  return rows.map((row) => row.session_id);
 }
 
 async function createRun({ job = JOB.SESSION_CLEANUP, slot = SLOT, status = JOB_RUN_STATUS.RUNNING } = {}) {
@@ -626,13 +710,13 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(recordOwnAction(uuidv7()), UNKNOWN_PARENT);
   });
 
-  test('keep the avatar of a user in 0010 as the key of its file, after the time zone and the muted channels of 0020, and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
+  test('keep the avatar of a user in 0010 as the key of its file, after the time zone and the muted channels of 0020 and 0026, and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
     const id = await createUser();
     const key = `${uuidv7()}.webp`;
     const { columns, columnOrder } = (await readOwnStructure()).tables.users;
 
     assert.deepEqual(pick(columns.avatar_key, Object.keys(AVATAR_KEY_COLUMN)), AVATAR_KEY_COLUMN);
-    assert.deepEqual(readColumnsAfter(columnOrder, 'timezone', 4), [...Object.keys(MUTED_COLUMNS), 'avatar_key']);
+    assert.deepEqual(readColumnsAfter(columnOrder, 'timezone', 5), [...Object.keys(MUTED_COLUMNS), PUSH_MUTED_COLUMN, 'avatar_key']);
     assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: null }]);
 
     await testDb.readRows('UPDATE users SET avatar_key = :key WHERE id = :id', { id, key });
@@ -1261,6 +1345,141 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       { action: 'user.block', actor_id: userId },
       { action: 'user.update', actor_id: userId },
     ]);
+  });
+
+  test('keep in 0025 a device of a session with its provider and its whole token, by the hash of the token, with a UUIDv7 and the moment of its writing; one device for a session, a token for one session alone, and none for a session that is not there', async () => {
+    const [userId, other] = await Promise.all([createUser(), createUser()]);
+    const [taken, free] = await mapSeries(['aa', 'bb'], (pair) => createSession(userId, pair.repeat(32)));
+    const otherSession = await createSession(other, 'cc'.repeat(32));
+    const token = 'A'.repeat(PUSH_TOKEN_MAX_LENGTH);
+
+    await createPushSubscription(userId, taken, token);
+
+    const [row] = await testDb.readRows('SELECT id, provider, token, token_hash, created_at FROM push_subscriptions WHERE session_id = :taken', { taken });
+    const { push_subscriptions: devices } = (await readOwnStructure()).tables;
+
+    assert.equal(uuidVersion(row.id), 7);
+    assert.ok(row.created_at instanceof Date);
+    assert.deepEqual(pick(row, ['provider', 'token', 'token_hash']), { provider: NOTIFICATION_PROVIDER.FCM, token, token_hash: sha256(token) });
+    assert.deepEqual(readCells(devices.columns, PUSH_SUBSCRIPTION_COLUMNS), PUSH_SUBSCRIPTION_COLUMNS);
+    assertFitsVarchar(Object.values(NOTIFICATION_PROVIDER), devices.columns.provider);
+
+    await assert.rejects(createPushSubscription(userId, taken), UNIQUE_PUSH_SESSION);
+    await assert.rejects(createPushSubscription(other, otherSession, token), UNIQUE_PUSH_TOKEN);
+    await assert.rejects(createPushSubscription(userId, uuidv7()), UNKNOWN_PARENT);
+    await assert.rejects(createPushSubscription(userId, null), NULL_REFUSED);
+    await createPushSubscription(userId, free);
+    assert.deepEqual(await readPushSessions(userId), [taken, free].toSorted());
+  });
+
+  test('delete in 0025 the device of a session with the session and the devices of a user with the user, and no device of another', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+    const [ended, kept] = await mapSeries(['aa', 'bb'], (pair) => createSession(deleted, pair.repeat(32)));
+    const otherSession = await createSession(other, 'cc'.repeat(32));
+
+    await mapSeries([[deleted, ended], [deleted, kept], [other, otherSession]], ([userId, sessionId]) => createPushSubscription(userId, sessionId));
+    await testDb.readRows('DELETE FROM sessions WHERE id = :ended', { ended });
+
+    assert.deepEqual(await readPushSessions(deleted), [kept]);
+
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT user_id, session_id FROM push_subscriptions'), [{ user_id: other, session_id: otherSession }]);
+  });
+
+  test('index a device by its session and by the hash of its token, each unique, and by its user for the read of a send and the foreign key; the rollback of 0025 with 0027, which alters it, drops the table, and nothing else', async () => {
+    const { push_subscriptions: devices } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(devices), [
+      ['PRIMARY', 'id'],
+      ['idx_push_subscriptions_user', 'user_id'],
+      ['uq_push_subscriptions_session', 'session_id'],
+      ['uq_push_subscriptions_token_hash', 'token_hash'],
+    ]);
+    assert.deepEqual({ ...devices.foreignKeys }, {
+      fk_push_subscriptions_user: {
+        columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+      fk_push_subscriptions_session: {
+        columns: 'session_id', references: 'sessions.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+    });
+    assert.deepEqual(await down({ names: [WEB_PUSH_MIGRATION.name, PUSH_SUBSCRIPTIONS_MIGRATION.name] }), {
+      files: [`${WEB_PUSH_MIGRATION.id}.down.sql`, `${PUSH_SUBSCRIPTIONS_MIGRATION.id}.down.sql`],
+      isDryRun: false,
+    });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.PUSH_SUBSCRIPTIONS)].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 1,
+      differences: [],
+      notes: [`not applied, and so not compared: ${PUSH_SUBSCRIPTIONS_MIGRATION.id}, ${WEB_PUSH_MIGRATION.id}`],
+    });
+  });
+
+  test('keep in 0026 whether a user muted push, right after the muted channels of 0020, none muted for a new user and never NULL; its rollback takes the column off, and nothing else of the table', async () => {
+    const id = await createUser();
+    const { users } = (await readOwnStructure()).tables;
+
+    function readMuted() {
+      return testDb.readRows(`SELECT ${PUSH_MUTED_COLUMN} FROM users WHERE id = :id`, { id });
+    }
+
+    assert.deepEqual(readCells(users.columns, { [PUSH_MUTED_COLUMN]: PUSH_MUTED_CELLS }), { [PUSH_MUTED_COLUMN]: PUSH_MUTED_CELLS });
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'is_telegram_muted', 1), [PUSH_MUTED_COLUMN]);
+    assert.deepEqual(await readMuted(), [{ [PUSH_MUTED_COLUMN]: false }]);
+
+    await testDb.readRows(`UPDATE users SET ${PUSH_MUTED_COLUMN} = TRUE WHERE id = :id`, { id });
+
+    assert.deepEqual(await readMuted(), [{ [PUSH_MUTED_COLUMN]: true }]);
+    await assert.rejects(testDb.readRows(`UPDATE users SET ${PUSH_MUTED_COLUMN} = NULL WHERE id = :id`, { id }), NULL_REFUSED);
+    assert.deepEqual(await down({ names: [PUSH_MUTED_MIGRATION.name] }), { files: [`${PUSH_MUTED_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.users;
+
+    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => column !== PUSH_MUTED_COLUMN));
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
+    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
+  });
+
+  test('keep in 0027 the keys of a subscription of Web Push and the hash of the key of the app it was made for, right after the hash of the token, none of them for FCM, and name the endpoint in the comment of the token; its rollback takes the three columns off and gives the token its comment back, and nothing else of the table', async () => {
+    const userId = await createUser();
+    const [fcmSession, webSession] = await mapSeries(['aa', 'bb'], (pair) => createSession(userId, pair.repeat(32)));
+    const vapidKeyHash = sha256(WEB_PUSH_APP_KEY);
+    const { push_subscriptions: devices } = (await readOwnStructure()).tables;
+
+    await createPushSubscription(userId, fcmSession);
+    await testDb.readRows(INSERT_WEB_PUSH_SUBSCRIPTION_SQL, {
+      userId,
+      sessionId: webSession,
+      provider: WEB_PUSH_PROVIDER,
+      token: WEB_PUSH_ENDPOINT,
+      ...WEB_PUSH_KEYS,
+      vapidKeyHash,
+    });
+
+    assert.deepEqual(readCells(devices.columns, WEB_PUSH_COLUMNS), WEB_PUSH_COLUMNS);
+    assert.deepEqual(readColumnsAfter(devices.columnOrder, 'token_hash', 3), Object.keys(WEB_PUSH_COLUMNS));
+    assert.equal(devices.columns.token.comment, PUSH_TOKEN_COMMENT);
+    assert.deepEqual(await testDb.readRows('SELECT session_id, p256dh, auth, vapid_key_hash FROM push_subscriptions ORDER BY session_id'), [
+      {
+        session_id: fcmSession, p256dh: null, auth: null, vapid_key_hash: null,
+      },
+      {
+        session_id: webSession, p256dh: WEB_PUSH_KEYS.p256dh, auth: WEB_PUSH_KEYS.auth, vapid_key_hash: vapidKeyHash,
+      },
+    ]);
+    assert.deepEqual(await down({ names: [WEB_PUSH_MIGRATION.name] }), { files: [`${WEB_PUSH_MIGRATION.id}.down.sql`], isDryRun: false });
+
+    const rolledBack = (await readOwnStructure()).tables.push_subscriptions;
+
+    assert.deepEqual(rolledBack.columnOrder, devices.columnOrder.filter((column) => !Object.hasOwn(WEB_PUSH_COLUMNS, column)));
+    assert.deepEqual(pick(rolledBack.columns.token, ['type', 'nullable', 'collation', 'comment']), {
+      ...pick(devices.columns.token, ['type', 'nullable', 'collation']),
+      comment: FCM_TOKEN_COMMENT,
+    });
+    assert.deepEqual(readIndexes(rolledBack), readIndexes(devices));
+    assert.deepEqual(await readPushSessions(userId), [fcmSession, webSession].toSorted());
   });
 
   test('give a row written without an id a UUIDv7 and the moment of its writing, and move updated_at when the row changes', async () => {

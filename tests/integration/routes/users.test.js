@@ -287,6 +287,7 @@ async function createProfile(fastify, { avatarKey = null, ...fields } = {}) {
     isEmailMuted: false,
     isSmsMuted: false,
     isTelegramMuted: false,
+    isPushMuted: false,
     status: USER_STATUS.ACTIVE,
     createdAt: LONG_AGO,
     updatedAt: LONG_AGO,

@@ -3,7 +3,7 @@ import { getContext } from '#core/context/index.js';
 import { afterCommit, isInTransaction } from '#core/db/transaction.js';
 import { readRowAddress, SECRET_FIELD, withRowAddress } from '#core/notification/address.js';
 import { findNotificationChannel } from '#core/notification/channels/index.js';
-import { isMutedFor, readSendableRecipient } from '#core/notification/recipient.js';
+import { findSendableRecipient, isMutedFor } from '#core/notification/recipient.js';
 import { renderNotification } from '#core/notification/render.js';
 import { findNotificationTemplate } from '#core/notification/templates/index.js';
 import { insertOutboxRow, OUTBOX_DEDUP_KEY_MAX_LENGTH, wakeWorkers } from '#core/outbox/index.js';
@@ -159,12 +159,14 @@ async function lockRecipient(userId) {
 }
 
 // The right to a channel is a confirmed contact, read under the lock of the user, or the address given for the channel.
-function isEligible({ channel, address }, { template, user, config }) {
+async function isEligible({ channel, address }, { template, user, config }) {
   if (!isFunction(template[channel.name]) || !channel.isEnabled(config) || isMutedFor(template, channel, user)) {
     return false;
   }
 
-  return readSendableRecipient(channel, user, { address, config }) !== null;
+  const recipient = await findSendableRecipient(channel, user, { address, config });
+
+  return recipient !== null;
 }
 
 async function insertRow({ channel, address }, {
@@ -195,6 +197,13 @@ function toTarget(to, channel) {
       ? null
       : channel.readRecipient(null, address),
   };
+}
+
+async function listEligible(to, records, context) {
+  const targets = records.map((channel) => toTarget(to, channel));
+  const verdicts = await mapSeries(targets, (target) => isEligible(target, context));
+
+  return targets.filter((target, index) => verdicts[index]);
 }
 
 // The wakes wait for the commit: a worker or a stream woken before it finds no row, and the row then waits for the next
@@ -231,9 +240,7 @@ export async function notify({
   assertImmediateMessages(template, records, notification);
 
   const user = await lockRecipient(to.userId);
-  const eligible = records
-    .map((channel) => toTarget(to, channel))
-    .filter((target) => isEligible(target, { template, user, config }));
+  const eligible = await listEligible(to, records, { template, user, config });
   const written = (await mapSeries(eligible, (target) => insertRow(target, notification))).filter((row) => row.id !== null);
 
   if (written.some((row) => !row.channel.isImmediate)) {

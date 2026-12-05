@@ -1,5 +1,12 @@
 import { resolvePath } from '#config/path.js';
-import { isBlankString, isString } from '#utils/type.js';
+import { decodeBase64Url } from '#utils/encoding.js';
+import { isSigningKey, JWT_ALGORITHM } from '#utils/jwt.js';
+import {
+  isBlankString,
+  isNonEmptyString,
+  isString,
+  parseJsonObject,
+} from '#utils/type.js';
 import { normalizePhone } from '#utils/string.js';
 import { isCredentialScopePart, isS3Endpoint } from '#utils/sigv4.js';
 import {
@@ -10,6 +17,7 @@ import {
   isS3Region,
   isWebUrl,
 } from '#utils/validate.js';
+import { readWebPushPublicKey } from '#utils/web-push.js';
 import Ajv from 'ajv';
 import {
   accessSync,
@@ -36,6 +44,9 @@ const SMS_ALPHA_SENDER_REGEXP = /^(?=.*[A-Za-z])[A-Za-z0-9](?:[A-Za-z0-9 ]{0,9}[
 const TWILIO_SERVICE_SID_REGEXP = /^MG[0-9a-f]{32}$/;
 const INTEGER_REGEXP = /^[0-9]+$/;
 const SWALLOWED_LINE_REGEXP = new RegExp(`^(export\\s+)?${ENV_PREFIX}[A-Z0-9_]*=`);
+
+const SERVICE_ACCOUNT_TYPE = 'service_account';
+const UTF8 = 'utf8';
 
 export const MODE = Object.freeze({
   DEV: 'dev',
@@ -89,6 +100,60 @@ function isTwilioSender(value) {
     || isTwilioServiceSid(value);
 }
 
+// The JSON key file of a Google service account, in base64url: one line, which a compose file takes as it is, where the
+// line breaks of its PEM would not survive. private_key_id is the kid of the assertions the key signs, when it is there.
+export function parseFcmServiceAccount(value) {
+  const bytes = decodeBase64Url(value);
+  const account = bytes === null
+    ? null
+    : parseJsonObject(bytes.toString(UTF8));
+
+  if (account === null) {
+    return null;
+  }
+
+  const {
+    type,
+    project_id: projectId,
+    client_email: clientEmail,
+    private_key_id: privateKeyId = null,
+    private_key: privateKey,
+  } = account;
+  const isAccount = type === SERVICE_ACCOUNT_TYPE
+    && isNonEmptyString(projectId)
+    && isEmail(clientEmail)
+    && (privateKeyId === null || isNonEmptyString(privateKeyId))
+    && isString(privateKey)
+    && isSigningKey(privateKey, JWT_ALGORITHM.RS256);
+
+  return isAccount
+    ? {
+      projectId,
+      clientEmail,
+      privateKeyId,
+      privateKey,
+    }
+    : null;
+}
+
+function isFcmServiceAccount(value) {
+  return parseFcmServiceAccount(value) !== null;
+}
+
+// The private key alone is set, the 32 bytes of a P-256 scalar in base64url: the public key the browsers subscribe with
+// is made from it, where a setting of its own could disagree with it.
+export function parseWebPushPrivateKey(value) {
+  const publicKey = readWebPushPublicKey(value);
+
+  return publicKey === null
+    ? null
+    : { privateKey: value, publicKey };
+}
+
+function isWebPushPrivateKey(value) {
+  return parseWebPushPrivateKey(value) !== null;
+}
+
 // A relative path is read from the working directory, as .env is, and so the database driver reads the file too.
 function isReadableFile(value) {
   try {
@@ -124,6 +189,8 @@ const FORMATS = Object.freeze({
   's3-region': isS3Region,
   's3-bucket': isS3Bucket,
   's3-access-key-id': isCredentialScopePart,
+  'fcm-service-account': isFcmServiceAccount,
+  'webpush-private-key': isWebPushPrivateKey,
   file: isReadableFile,
 });
 
@@ -135,6 +202,8 @@ const FORMAT_MESSAGES = Object.freeze({
   's3-region': 'must be a region of lower-case letters, digits and inner hyphens, such as eu-central-1, us-east-1 or auto',
   's3-bucket': 'must be a bucket name of 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last, without ".." and not an IPv4 address',
   's3-access-key-id': 'must be an access key id of printable ASCII without spaces and without "/"',
+  'fcm-service-account': 'must be the JSON key of a Google service account in base64url, of type "service_account" with project_id, client_email and an RSA private_key: "npm run keygen -- --fcm=<key file>" prints it',
+  'webpush-private-key': 'must be a private key of P-256, its 32 bytes in base64url: "npm run keygen -- --vapid" prints one',
 });
 
 const TEXT = { type: 'string' };
@@ -222,6 +291,9 @@ export const ENV_SCHEMA = Object.freeze({
 
     APP_TELEGRAM_BOT_TOKEN: { type: 'string', format: 'telegram-bot-token' },
     APP_TELEGRAM_BOT_USERNAME: { type: 'string', format: 'telegram-bot-username' },
+
+    APP_PUSH_FCM_SERVICE_ACCOUNT: { type: 'string', format: 'fcm-service-account' },
+    APP_PUSH_WEBPUSH_PRIVATE_KEY: { type: 'string', format: 'webpush-private-key' },
 
     APP_ALERT_TELEGRAM_BOT_TOKEN: { type: 'string', format: 'telegram-bot-token' },
     APP_ALERT_TELEGRAM_CHAT_ID: { type: 'string', format: 'telegram-chat-id' },

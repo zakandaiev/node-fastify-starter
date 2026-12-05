@@ -4,6 +4,7 @@ import { toSiteUrl } from '#core/notification/link.js';
 import { formatDateTime, resolveLocale } from '#core/notification/locale.js';
 import { composeTelegram } from '#core/notification/telegram.js';
 import { LOCALE } from '#enums/locale.js';
+import { omit } from '#utils/object.js';
 import { toTrimmedText } from '#utils/string.js';
 import { isNonEmptyArray, isString } from '#utils/type.js';
 
@@ -42,6 +43,9 @@ const TEXTS = Object.freeze({
   }),
 });
 
+// A lock screen shows a push, and FCM and APNs read it in clear: it names no key by the name its maker typed.
+const PUSH_HIDDEN_FIELDS = Object.freeze(['name']);
+
 function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
@@ -52,21 +56,23 @@ function readScopes(value) {
     : null;
 }
 
+function web(payload, locale) {
+  const { notification } = getContext().config;
+  const texts = readTexts(locale);
+
+  return {
+    title: texts.summaryTitle,
+    body: texts.summary(toTrimmedText(payload?.name)),
+    url: notification.links.apiKeys,
+  };
+}
+
 // Only a session of the account makes a key, and ending the sessions leaves the key working: whoever did not make it is
 // sent to the page of the keys, where it is deleted.
 export default Object.freeze({
   example: Object.freeze({ name: 'Nightly import', scopes: Object.freeze(['users:read']), createdAt: '2026-12-03T10:15:00.000Z' }),
 
-  web(payload, locale) {
-    const { notification } = getContext().config;
-    const texts = readTexts(locale);
-
-    return {
-      title: texts.summaryTitle,
-      body: texts.summary(toTrimmedText(payload?.name)),
-      url: notification.links.apiKeys,
-    };
-  },
+  web,
 
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
@@ -94,5 +100,9 @@ export default Object.freeze({
     return composeTelegram(texts.summaryTitle, [texts.created(app.nameFormatted, toTrimmedText(payload?.name)), texts.advice], {
       url: notification.links.apiKeys,
     });
+  },
+
+  push(payload, locale) {
+    return web(omit(payload, PUSH_HIDDEN_FIELDS), locale);
   },
 });

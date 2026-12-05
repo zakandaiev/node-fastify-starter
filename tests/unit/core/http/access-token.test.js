@@ -12,7 +12,7 @@ const CLOCK_START_MS = 1000;
 
 const CACHE_SIGNATURE_MESSAGE = 'createAccessTokenCache(fetchToken, { refreshMarginMs }) requires a function that fetches a token and the margin in milliseconds, not below zero';
 const ISSUED_MESSAGE = 'fetchToken() of createAccessTokenCache() must resolve with { token, expiresInMs }: a non-empty token and its life in milliseconds above zero';
-const WITH_SIGNATURE_MESSAGE = 'withAccessToken(cache, call) requires a cache of createAccessTokenCache() and a function of the token';
+const WITH_SIGNATURE_MESSAGE = 'withAccessToken(cache, call, { isTokenRefused }) requires a cache of createAccessTokenCache(), a function of the token and isTokenRefused, a function of its answer';
 
 const UNAUTHORIZED_STATUS = 401;
 
@@ -306,7 +306,44 @@ describe('withAccessToken()', () => {
     assert.deepEqual(tokens, ['token-1']);
   });
 
-  test('requires a cache of createAccessTokenCache() and a function of the token', async () => {
+  test('takes the answers isTokenRefused() names for refusals of the token instead of a 401: a 401 it does not name is the answer, with no fresh token', async () => {
+    const issuer = createIssuer();
+    const cache = createCache(issuer);
+    const thirdParty = { status: UNAUTHORIZED_STATUS, isThirdParty: true };
+    const { tokens, call } = createCall(() => thirdParty);
+
+    function isTokenRefused(answer) {
+      return answer.status === UNAUTHORIZED_STATUS && !answer.isThirdParty;
+    }
+
+    assert.equal(await withAccessToken(cache, call, { isTokenRefused }), thirdParty);
+    assert.deepEqual(tokens, ['token-1']);
+    assert.equal(await cache.read(), 'token-1');
+    assert.deepEqual(issuer.issued, ['token-1']);
+  });
+
+  test('gets a fresh token for an answer isTokenRefused() names, whatever its status, and gives back the second answer as it is', async () => {
+    const issuer = createIssuer();
+    const refused = { status: 403, isTokenExpired: true };
+    const answers = [refused, refused];
+    const { tokens, call } = createCall((token, count) => answers[count - 1]);
+
+    assert.equal(await withAccessToken(createCache(issuer), call, { isTokenRefused: (answer) => answer.isTokenExpired }), refused);
+    assert.deepEqual(tokens, ['token-1', 'token-2']);
+    assert.deepEqual(issuer.issued, ['token-1', 'token-2']);
+  });
+
+  test('takes a 401 for a refusal of the token while isTokenRefused is left out or undefined', async () => {
+    await Promise.all([{}, { isTokenRefused: undefined }].map(async (options, index) => {
+      const issuer = createIssuer();
+      const { tokens, call } = createCall((token, count) => ({ status: count === 1 ? UNAUTHORIZED_STATUS : 200 }));
+
+      assert.deepEqual(await withAccessToken(createCache(issuer), call, options), { status: 200 }, String(index));
+      assert.deepEqual(tokens, ['token-1', 'token-2'], String(index));
+    }));
+  });
+
+  test('requires a cache of createAccessTokenCache(), a function of the token and isTokenRefused, a function of its answer', async () => {
     const cache = createCache(createIssuer());
     const { call } = createCall(() => ({ status: 200 }));
     const calls = [
@@ -317,10 +354,12 @@ describe('withAccessToken()', () => {
       [{ invalidate: cache.invalidate }, call],
       [cache, null],
       [cache, 'call'],
+      [cache, call, { isTokenRefused: null }],
+      [cache, call, { isTokenRefused: 401 }],
     ];
 
-    await Promise.all(calls.map(([wrongCache, wrongCall], index) => assert.rejects(
-      withAccessToken(wrongCache, wrongCall),
+    await Promise.all(calls.map(([wrongCache, wrongCall, options], index) => assert.rejects(
+      withAccessToken(wrongCache, wrongCall, options),
       { name: 'TypeError', message: WITH_SIGNATURE_MESSAGE },
       String(index),
     )));

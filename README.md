@@ -3,10 +3,10 @@
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
 with no build step. People sign in through OIDC providers such as Google and Telegram, or from a Telegram Mini App,
 without passwords. Included: cookie sessions, groups and scopes, users, files and images on the disk or in S3, email,
-SMS, Telegram and inbox notifications with a user's switches, emails and phones confirmed by a one-time code, SMS
-providers with failover and delivery reports, the inbox pushed live over SSE on a Redis bus, a WebSocket kit,
-reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks,
-migrations, Swagger, Docker, CI.
+SMS, Telegram, push (apps by FCM, browsers by Web Push) and inbox notifications with a user's switches, emails and
+phones confirmed by a one-time code, SMS providers with failover and delivery reports, the inbox pushed live over SSE
+on a Redis bus, a WebSocket kit, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled jobs,
+alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
@@ -90,8 +90,8 @@ from another origin, `127.0.0.1` too, gets `403 ORIGIN_ERROR`.
 
 Next:
 
-- `npm run dev:worker` starts the worker: emails, SMS, Telegram messages, avatars from the providers, scheduled jobs.
-  The API runs without it.
+- `npm run dev:worker` starts the worker: emails, SMS, Telegram messages, pushes, avatars from the providers, scheduled
+  jobs. The API runs without it.
 - A frontend: [FRONTEND.md](docs/FRONTEND.md), with its dev proxy and `APP_CORS_ORIGINS`.
 - Real sign-in through Google or Telegram: set its `APP_OAUTH_*` variables; the redirect URI is in
   [RECIPES.md](docs/RECIPES.md#add-an-oidc-provider).
@@ -138,7 +138,7 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 | `seed:up` | Applies pending seeds: the `admin` group |
 | `seed:down` | **Destroys data.** Rolls back the last batch of seeds |
 | `job` | Runs a scheduled job once: `--name=session.cleanup` |
-| `keygen` | Prints a random key for a JWT secret |
+| `keygen` | Prints a random key for a JWT secret, or a push key: `--fcm=<file>` (a service-account JSON), `--vapid` |
 | `api:index` | Regenerates `docs/CORE-API.md` |
 | `make:module` | Writes a module of rows each user owns, with its tests: `npm run make:module invoices`; `--dry-run`, `--singular=invoice` |
 | `alert:test` | **Sends for real.** A test message to every configured alert channel |

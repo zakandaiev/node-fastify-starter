@@ -36,6 +36,7 @@ const USER = Object.freeze({
   isEmailMuted: true,
   isSmsMuted: false,
   isTelegramMuted: true,
+  isPushMuted: true,
   avatarUrl: 'https://app.test/upload/019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2d.webp',
   status: USER_STATUS.ACTIVE,
   createdAt: MOMENT,
@@ -58,10 +59,11 @@ const BARE_USER = Object.freeze({
   timezone: null,
   isEmailMuted: false,
   isTelegramMuted: false,
+  isPushMuted: false,
   avatarUrl: null,
 });
 
-const MUTED_FIELDS = Object.freeze(['isEmailMuted', 'isSmsMuted', 'isTelegramMuted']);
+const MUTED_FIELDS = Object.freeze(['isEmailMuted', 'isSmsMuted', 'isTelegramMuted', 'isPushMuted']);
 
 // The chat of Telegram and the deep link that links one never leave the server: no field of the API tells them.
 const SERVER_TELEGRAM_FIELDS = Object.freeze(['telegramChatId', 'telegramLinkHash', 'telegramLinkExpiresAt']);

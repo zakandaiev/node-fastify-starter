@@ -28,6 +28,7 @@ const SCHEDULE = Object.freeze({
     [JOB.JOB_RUN_CLEANUP]: { schedule: { dailyAt: '03:50' }, ...ROW_CLEANUP, keepFor: '30d' },
     [JOB.VERIFICATION_CODE_CLEANUP]: { schedule: { dailyAt: '04:00' }, ...ROW_CLEANUP, keepFor: '1d' },
     [JOB.SIGN_IN_CODE_CLEANUP]: { schedule: { dailyAt: '04:10' }, ...ROW_CLEANUP, keepFor: '1d' },
+    [JOB.PUSH_SUBSCRIPTION_CLEANUP]: { schedule: { every: '1h' }, ...ROW_CLEANUP },
     [JOB.ALERT_CANARY]: { schedule: { every: '1w', offset: '105h' }, timeout: '5m' },
   },
 });
@@ -54,7 +55,7 @@ describe('config.schedule', () => {
     assert.ok(isDeepFrozen(buildConfig().schedule));
   });
 
-  test('ticks every 15 seconds, and runs each job on its schedule with its timeout and its batches: the stuck check every 5 minutes, the cleanups at night ten minutes apart, the canary once a week', () => {
+  test('ticks every 15 seconds, and runs each job on its schedule with its timeout and its batches: the stuck check every 5 minutes, the cleanups at night ten minutes apart but that of the devices of ended sessions every hour, the canary once a week', () => {
     assert.deepEqual(createScheduleConfig(), SCHEDULE);
   });
 

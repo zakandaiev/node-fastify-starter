@@ -1,4 +1,4 @@
-import { renderNotification } from '#core/notification/render.js';
+import { PUSH_MESSAGE_MAX_BYTES, renderNotification } from '#core/notification/render.js';
 import { NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { assertRouteContract } from '#core/schema/route.js';
 import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
@@ -35,6 +35,7 @@ const TYPES = Object.freeze(Object.values(NOTIFICATION_TYPE));
 // The types written for email: the page of the email of another one is a 404.
 const EMAIL_TYPES = Object.freeze(TYPES.filter((type) => isFunction(NOTIFICATION_TEMPLATES[type].email)));
 const TELEGRAM_TYPES = Object.freeze(TYPES.filter((type) => isFunction(NOTIFICATION_TEMPLATES[type].telegram)));
+const PUSH_TYPES = Object.freeze(TYPES.filter((type) => isFunction(NOTIFICATION_TEMPLATES[type].push)));
 const CHANNELS = Object.freeze(Object.values(NOTIFICATION_CHANNEL));
 const LOCALES = Object.freeze(Object.values(LOCALE));
 const HEADLINE_FIELDS = Object.freeze({
@@ -42,6 +43,7 @@ const HEADLINE_FIELDS = Object.freeze({
   [NOTIFICATION_CHANNEL.EMAIL]: 'subject',
   [NOTIFICATION_CHANNEL.SMS]: 'text',
   [NOTIFICATION_CHANNEL.TELEGRAM]: 'text',
+  [NOTIFICATION_CHANNEL.PUSH]: 'title',
 });
 const EXAMPLE_CODE = NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_VERIFY_EMAIL].example.secret.code;
 const EXAMPLE_PHONE_CODE = NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_VERIFY_PHONE].example.secret.code;
@@ -119,6 +121,12 @@ function renderExample(fastify, type, locale) {
       payload,
       locale,
     }),
+    push: renderNotification({
+      type,
+      channel: NOTIFICATION_CHANNEL.PUSH,
+      payload,
+      locale,
+    }),
   }));
 }
 
@@ -162,7 +170,7 @@ describe('routes of dev mode: where they are', () => {
 });
 
 describe('GET /api/v1/dev/notifications/:type', () => {
-  test('renders every type from the example of its template in each language, the default one without a language: the web message, the email with its subject, its text and its HTML, the SMS and the Telegram message, without the database and Redis', async (t) => {
+  test('renders every type from the example of its template in each language, the default one without a language: the web message, the email with its subject, its text and its HTML, the SMS, the Telegram message and the push, without the database and Redis', async (t) => {
     const fastify = await buildDownApp(t, { env: DEV_ENV });
     const cases = listCases(TYPES);
     const responses = await mapSeries(cases, ({ type, locale }) => getPreview(fastify, type, locale));
@@ -211,11 +219,12 @@ describe('GET /api/v1/dev/notifications/:type', () => {
         email,
         sms,
         telegram,
+        push,
       } = response.json().data;
       const label = LOCALES[index];
 
       assert.equal(response.statusCode, 200, label);
-      assert.deepEqual([web, sms, telegram], [null, null, null], label);
+      assert.deepEqual([web, sms, telegram, push], [null, null, null, null], label);
       assert.equal(email.text.split(PARAGRAPH_SEPARATOR).includes(EXAMPLE_CODE), true, label);
       assert.match(email.html, new RegExp(`>${EXAMPLE_CODE}</p>`), label);
       assert.equal(email.subject.includes(EXAMPLE_CODE), false, label);
@@ -232,11 +241,12 @@ describe('GET /api/v1/dev/notifications/:type', () => {
         email,
         sms,
         telegram,
+        push,
       } = response.json().data;
       const label = LOCALES[index];
 
       assert.equal(response.statusCode, 200, label);
-      assert.deepEqual([web, email, telegram], [null, null, null], label);
+      assert.deepEqual([web, email, telegram, push], [null, null, null, null], label);
       assert.equal(sms.text.length <= SMS_SEGMENT_LENGTH, true, `${label}: ${sms.text.length}`);
       assert.equal(sms.text.startsWith(EXAMPLE_PHONE_CODE), true, label);
       assert.equal(sms.text.split(LINE_SEPARATOR).at(-1), ORIGIN_LINE, label);
@@ -274,16 +284,38 @@ describe('GET /api/v1/dev/notifications/:type', () => {
     assert.deepEqual(others, others.map(() => null));
   });
 
-  test('previews user.email_changed on every channel: the inbox and the Telegram message name the new address of the example, the email masks it', async (t) => {
+  test(`previews the push of each type written for one in each language, a title, a body and a path of the site, within ${PUSH_MESSAGE_MAX_BYTES} bytes of JSON, and null for another type`, async (t) => {
+    const fastify = await buildDownApp(t, { env: DEV_ENV });
+    const previews = await mapSeries(TYPES, (type) => mapSeries(LOCALES, async (locale) => (await getPreview(fastify, type, locale)).json().data.push));
+    const written = previews.filter((messages, index) => PUSH_TYPES.includes(TYPES[index])).flat();
+    const others = previews.filter((messages, index) => !PUSH_TYPES.includes(TYPES[index])).flat();
+
+    assert.deepEqual(PUSH_TYPES, TELEGRAM_TYPES);
+    written.forEach((message) => {
+      assert.deepEqual(Object.keys(message), ['title', 'body', 'url'], message.title);
+      assert.ok(Buffer.byteLength(JSON.stringify(message)) <= PUSH_MESSAGE_MAX_BYTES, message.title);
+      assert.equal(message.url.startsWith('/'), true, message.title);
+    });
+    assert.notDeepEqual(others, []);
+    assert.deepEqual(others, others.map(() => null));
+  });
+
+  test('previews user.email_changed on every channel: the inbox and the Telegram message name the new address of the example, the email masks it, the push leaves it out', async (t) => {
     const fastify = await buildDownApp(t, { env: DEV_ENV });
     const { email: newEmail } = NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_EMAIL_CHANGED].example;
     const response = await getPreview(fastify, NOTIFICATION_TYPE.USER_EMAIL_CHANGED);
-    const { web, email, telegram } = response.json().data;
+    const {
+      web,
+      email,
+      telegram,
+      push,
+    } = response.json().data;
 
     assert.equal(response.statusCode, 200);
     assert.equal(web.body.includes(newEmail), true);
     assert.equal(telegram.text.includes(newEmail), true);
     assert.equal([email.subject, email.text, email.html].some((part) => part.includes(newEmail)), false);
+    assert.equal(JSON.stringify(push).includes(newEmail), false);
   });
 
   test('answers 404 to a type no template is written for and 422 to a language no template is written in', async (t) => {
@@ -344,7 +376,7 @@ describe('GET /api/v1/dev/notifications/:type/email', () => {
 });
 
 describe('routes of dev mode: what they say', () => {
-  test('the spec documents both under the tag Dev, without a security requirement: the type in the path, the language in the query, the preview as JSON with its data, an SMS of one segment and a Telegram message of 4096 characters at most, or null, among it, and the email as text/html', async (t) => {
+  test('the spec documents both under the tag Dev, without a security requirement: the type in the path, the language in the query, the preview as JSON with its data, an SMS of one segment, a Telegram message of 4096 characters at most and a push, or null, among it, and the email as text/html', async (t) => {
     const operations = await readDocumentedOperations(t, DEV_URL);
     const parameters = [['query', 'locale', false], ['path', 'type', true]];
     const { properties } = operations[0][1].responses['200'].content[MEDIA_TYPE.JSON].schema.properties.data;
@@ -363,8 +395,9 @@ describe('routes of dev mode: what they say', () => {
       pick(operations[0][1].parameters.find(({ name }) => name === 'type').schema, ['enum']),
       { enum: Object.keys(NOTIFICATION_TEMPLATES) },
     );
-    assert.deepEqual(Object.keys(properties), ['type', 'locale', 'web', 'email', 'sms', 'telegram']);
-    assert.deepEqual([properties.sms.type, properties.telegram.type], [['object', 'null'], ['object', 'null']]);
+    assert.deepEqual(Object.keys(properties), ['type', 'locale', 'web', 'email', 'sms', 'telegram', 'push']);
+    assert.deepEqual([properties.sms.type, properties.telegram.type, properties.push.type], [['object', 'null'], ['object', 'null'], ['object', 'null']]);
+    assert.deepEqual(Object.keys(properties.push.properties), ['title', 'body', 'url']);
     assert.deepEqual(pick(properties.sms.properties.text, ['type', 'maxLength']), { type: 'string', maxLength: SMS_SEGMENT_LENGTH });
     assert.deepEqual(pick(properties.telegram.properties.text, ['type', 'maxLength']), { type: 'string', maxLength: TELEGRAM_MAX_LENGTH });
     assert.deepEqual(operations[1][1].responses['200'].content[MEDIA_TYPE.HTML].schema, { type: 'string' });

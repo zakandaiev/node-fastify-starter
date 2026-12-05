@@ -45,6 +45,7 @@ const LOCKED_FIELDS = Object.freeze([
   'isEmailMuted',
   'isSmsMuted',
   'isTelegramMuted',
+  'isPushMuted',
   'avatarKey',
   'status',
 ]);
@@ -88,6 +89,7 @@ async function insertLockedUser(fields = {}) {
     isEmailMuted: false,
     isSmsMuted: false,
     isTelegramMuted: false,
+    isPushMuted: false,
     avatarKey: null,
     status: USER_STATUS.ACTIVE,
     ...fields,

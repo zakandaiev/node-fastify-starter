@@ -22,6 +22,7 @@ describe('TABLE', () => {
       SIGN_IN_CODES: 'sign_in_codes',
       API_KEYS: 'api_keys',
       API_KEY_SCOPES: 'api_key_scopes',
+      PUSH_SUBSCRIPTIONS: 'push_subscriptions',
     });
     assert.ok(Object.isFrozen(TABLE));
   });
@@ -35,13 +36,14 @@ describe('TABLE', () => {
 });
 
 describe('TABLE_DEPENDENTS', () => {
-  test('names for users, for groups and for API keys, and for no other table, the tables whose rows a delete of theirs changes through a foreign key: audit_logs is not one, its record keeps the actor of a deleted user and the key it acted by', () => {
+  test('names for users, for groups, for API keys and for sessions, and for no other table, the tables whose rows a delete of theirs changes through a foreign key: audit_logs is not one, its record keeps the actor of a deleted user and the key it acted by', () => {
     const sorted = Object.fromEntries(Object.entries(TABLE_DEPENDENTS).map(([table, dependents]) => [table, dependents.toSorted()]));
 
     assert.deepEqual(sorted, {
       [TABLE.USERS]: [
         TABLE.API_KEYS,
         TABLE.NOTIFICATIONS,
+        TABLE.PUSH_SUBSCRIPTIONS,
         TABLE.SESSIONS,
         TABLE.SIGN_IN_CODES,
         TABLE.TASKS,
@@ -51,6 +53,7 @@ describe('TABLE_DEPENDENTS', () => {
       ],
       [TABLE.GROUPS]: [TABLE.GROUP_SCOPES, TABLE.USER_GROUPS],
       [TABLE.API_KEYS]: [TABLE.API_KEY_SCOPES],
+      [TABLE.SESSIONS]: [TABLE.PUSH_SUBSCRIPTIONS],
     });
   });
 

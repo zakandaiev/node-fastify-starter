@@ -32,21 +32,23 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
+function web(payload, locale) {
+  const { notification } = getContext().config;
+  const texts = readTexts(locale);
+
+  return {
+    title: texts.summaryTitle,
+    body: texts.summary,
+    url: notification.links.sessions,
+  };
+}
+
 // Only a session of the account makes the link a chat is linked by: a chat the user did not link means a session that is
 // not theirs. The chat itself hears where its notices come from.
 export default Object.freeze({
   example: Object.freeze({ linkedAt: '2026-12-01T10:15:00.000Z' }),
 
-  web(payload, locale) {
-    const { notification } = getContext().config;
-    const texts = readTexts(locale);
-
-    return {
-      title: texts.summaryTitle,
-      body: texts.summary,
-      url: notification.links.sessions,
-    };
-  },
+  web,
 
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
@@ -69,4 +71,6 @@ export default Object.freeze({
 
     return composeTelegram(texts.summaryTitle, [texts.chat(app.nameFormatted)], { url: notification.links.telegram });
   },
+
+  push: web,
 });

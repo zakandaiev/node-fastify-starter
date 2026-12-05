@@ -9,6 +9,7 @@ import { toMimeEssence } from '#utils/mime.js';
 import { isValidPersonName } from '#utils/person.js';
 import { isFunction, isObject } from '#utils/type.js';
 import { isEmail, isPhone } from '#utils/validate.js';
+import { isWebPushAuth, isWebPushKey } from '#utils/web-push.js';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 
@@ -51,6 +52,8 @@ export function useSchemaKeywords(ajv) {
   ajv.addFormat(SCHEMA_FORMAT.PERSON_NAME, isValidPersonName);
   ajv.addFormat(SCHEMA_FORMAT.PHONE, isInternationalPhone);
   ajv.addFormat(SCHEMA_FORMAT.TIME_ZONE, isTimeZone);
+  ajv.addFormat(SCHEMA_FORMAT.WEB_PUSH_AUTH, isWebPushAuth);
+  ajv.addFormat(SCHEMA_FORMAT.WEB_PUSH_KEY, isWebPushKey);
 
   return ajv;
 }

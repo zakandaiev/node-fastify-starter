@@ -7,11 +7,14 @@ import {
   classifyAppRefusal,
   classifyServerRefusal,
   classifyWayFailure,
+  hasErrorDetail,
   isRefusalByServer,
   PROVIDER_FAILURE_REASON,
   ProviderRefusal,
+  readErrorDetailCode,
   readProviderAnswer,
   readProviderCode,
+  toCodeReason,
 } from '#core/notification/providers/failure.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
@@ -43,6 +46,22 @@ const TLS_REFUSED = Object.freeze({ kind: CHANNEL_FAILURE.REFUSED, reason: PROVI
 const INTERRUPTED = Object.freeze({ kind: CHANNEL_FAILURE.UNKNOWN, reason: PROVIDER_FAILURE_REASON.INTERRUPTED });
 
 const CONFIG = createTestConfig();
+
+const FCM_ERROR = Object.freeze({ type: 'type.googleapis.com/google.firebase.fcm.v1.FcmError', key: 'errorCode' });
+const BAD_REQUEST_TYPE = 'type.googleapis.com/google.rpc.BadRequest';
+const NAME_MAX_LENGTH = 64;
+
+// An error of a Google API as AIP-193 writes it, with the details given.
+function googleErrorOf(details) {
+  return {
+    error: {
+      code: 400,
+      message: 'The registration token is not a valid FCM registration token',
+      status: 'INVALID_ARGUMENT',
+      details,
+    },
+  };
+}
 
 function refusalOf(status, providerCode = null) {
   return new ProviderRefusal({ provider: TWILIO, status, providerCode });
@@ -104,6 +123,8 @@ describe('PROVIDER_FAILURE_REASON', () => {
       TIMEOUT: 'timeout',
       INTERRUPTED: 'interrupted',
       ADDRESS: 'address',
+      PRIVATE_ADDRESS: 'private-address',
+      REDIRECT: 'redirect',
     });
   });
 });
@@ -139,6 +160,50 @@ describe('readProviderCode', () => {
     [{}, { code: null }, { code: '' }, { code: 'none' }, { code: ' 21211' }, { code: '21211a' }, { code: [21211] }, { code: true }, { code: Number.NaN }, { error: 21211 }]
       .forEach((answer) => assert.equal(readProviderCode(answer, CODE_KEY), null, JSON.stringify(answer)));
     [null, undefined, 'code 21211', 21211].forEach((answer) => assert.equal(readProviderCode(answer, CODE_KEY), null, String(answer)));
+  });
+});
+
+describe('readErrorDetailCode', () => {
+  test('reads the code a detail of a type names under its key in the error of a Google API, whatever details come before it', () => {
+    const badRequest = { '@type': BAD_REQUEST_TYPE, fieldViolations: [{ field: 'message.data[0].value', description: 'Invalid value' }] };
+
+    assert.equal(readErrorDetailCode(googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 'UNREGISTERED' }]), FCM_ERROR), 'UNREGISTERED');
+    assert.equal(readErrorDetailCode(googleErrorOf([badRequest, { '@type': FCM_ERROR.type, errorCode: 'INVALID_ARGUMENT' }]), FCM_ERROR), 'INVALID_ARGUMENT');
+    assert.equal(readErrorDetailCode(googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 'A'.repeat(NAME_MAX_LENGTH) }]), FCM_ERROR), 'A'.repeat(NAME_MAX_LENGTH));
+  });
+
+  test('gives null without that detail, for a code that is no name of letters, digits and underscores up to 64, which may quote the message, and for an answer of another shape', () => {
+    const answers = [
+      googleErrorOf([]),
+      googleErrorOf([{ '@type': BAD_REQUEST_TYPE, errorCode: 'UNREGISTERED' }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: '' }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 404 }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: `token ${PHONE} is not valid` }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: '_UNREGISTERED' }]),
+      googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 'A'.repeat(NAME_MAX_LENGTH + 1) }]),
+      googleErrorOf([null, 'UNREGISTERED', [FCM_ERROR.type]]),
+      googleErrorOf({ '@type': FCM_ERROR.type, errorCode: 'UNREGISTERED' }),
+      { error: 'invalid_grant', error_description: 'Invalid JWT Signature.' },
+      { details: [{ '@type': FCM_ERROR.type, errorCode: 'UNREGISTERED' }] },
+      null,
+      undefined,
+    ];
+
+    answers.forEach((answer, index) => assert.equal(readErrorDetailCode(answer, FCM_ERROR), null, String(index)));
+  });
+});
+
+describe('hasErrorDetail', () => {
+  test('tells whether the error of a Google API holds a detail of a type, whatever it names', () => {
+    const badRequest = { '@type': BAD_REQUEST_TYPE, fieldViolations: [] };
+
+    assert.equal(hasErrorDetail(googleErrorOf([badRequest]), BAD_REQUEST_TYPE), true);
+    assert.equal(hasErrorDetail(googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 'INVALID_ARGUMENT' }, badRequest]), BAD_REQUEST_TYPE), true);
+    assert.equal(hasErrorDetail(googleErrorOf([{ '@type': FCM_ERROR.type }]), FCM_ERROR.type), true);
+    [googleErrorOf([{ '@type': FCM_ERROR.type, errorCode: 'INVALID_ARGUMENT' }]), googleErrorOf([]), googleErrorOf(null), { error: 'invalid_grant' }, null].forEach((answer, index) => {
+      assert.equal(hasErrorDetail(answer, BAD_REQUEST_TYPE), false, String(index));
+    });
   });
 });
 
@@ -194,6 +259,13 @@ describe('classifyServerRefusal', () => {
   });
 });
 
+describe('toCodeReason', () => {
+  test('names a reason by the code of an answer or by its status, after "code-"', () => {
+    assert.equal(toCodeReason(400), 'code-400');
+    assert.equal(toCodeReason('SENDER_ID_MISMATCH'), 'code-SENDER_ID_MISMATCH');
+  });
+});
+
 describe('classifyAppRefusal', () => {
   test('is refused, a person must fix it: auth for a 401 whatever its code, otherwise "code-" and the code of the answer, or its status without one', () => {
     const cases = [
@@ -209,6 +281,21 @@ describe('classifyAppRefusal', () => {
       assert.deepEqual(classifyAppRefusal(refusal), { kind: CHANNEL_FAILURE.REFUSED, reason }, refusal.message);
     });
   });
+
+  test('reads the code of a 401 before its status when the code comes first, and a 401 without a code still as the credentials', () => {
+    const cases = [
+      [refusalOf(401, 'THIRD_PARTY_AUTH_ERROR'), 'code-THIRD_PARTY_AUTH_ERROR'],
+      [refusalOf(401, 20003), 'code-20003'],
+      [refusalOf(401), PROVIDER_FAILURE_REASON.AUTH],
+      [refusalOf(403, 'SENDER_ID_MISMATCH'), 'code-SENDER_ID_MISMATCH'],
+      [refusalOf(400), 'code-400'],
+    ];
+
+    cases.forEach(([refusal, reason]) => {
+      assert.deepEqual(classifyAppRefusal(refusal, { isCodeFirst: true }), { kind: CHANNEL_FAILURE.REFUSED, reason }, refusal.message);
+    });
+    assert.deepEqual(classifyAppRefusal(refusalOf(401, 'THIRD_PARTY_AUTH_ERROR'), { isCodeFirst: false }), { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.AUTH });
+  });
 });
 
 describe('classifyWayFailure', () => {
@@ -220,6 +307,12 @@ describe('classifyWayFailure', () => {
 
   test('is refused for an address that is no URL: the settings need a person', () => {
     assert.deepEqual(classifyWayFailure(wayFailureOf(UPSTREAM_FAILURE.INVALID_URL)), { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.ADDRESS });
+  });
+
+  test('is refused for a private address a fetch of an address from outside refuses, and for a redirect it never follows: nothing was sent', () => {
+    assert.deepEqual(classifyWayFailure(wayFailureOf(UPSTREAM_FAILURE.REFUSED_ADDRESS)), { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.PRIVATE_ADDRESS });
+    assert.deepEqual(classifyWayFailure(wayFailureOf(UPSTREAM_FAILURE.TOO_MANY_REDIRECTS)), { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.REDIRECT });
+    assert.deepEqual(classifyWayFailure(new UpstreamError(UPSTREAM_FAILURE.REFUSED_ADDRESS, { service: SERVICE })), { kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.PRIVATE_ADDRESS });
   });
 
   test('is unknown for a deadline, whatever code it carries: the provider may have taken the message', () => {
@@ -238,8 +331,9 @@ describe('classifyWayFailure', () => {
   });
 
   test('is unknown for a connection cut after the request may have gone, a network failure without a code, and any other failure of the call', () => {
+    const refusedReasons = [UPSTREAM_FAILURE.INVALID_URL, UPSTREAM_FAILURE.REFUSED_ADDRESS, UPSTREAM_FAILURE.TOO_MANY_REDIRECTS];
     const otherReasons = Object.values(UPSTREAM_FAILURE)
-      .filter((reason) => ![UPSTREAM_FAILURE.NETWORK, UPSTREAM_FAILURE.TIMEOUT, UPSTREAM_FAILURE.INVALID_URL].includes(reason));
+      .filter((reason) => ![UPSTREAM_FAILURE.NETWORK, UPSTREAM_FAILURE.TIMEOUT, ...refusedReasons].includes(reason));
 
     CUT_CODES.forEach((code) => assert.deepEqual(classifyWayFailure(wayFailureOf(UPSTREAM_FAILURE.NETWORK, code)), INTERRUPTED, code));
     assert.deepEqual(classifyWayFailure(wayFailureOf(UPSTREAM_FAILURE.NETWORK)), INTERRUPTED);

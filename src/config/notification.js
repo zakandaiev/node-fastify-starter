@@ -1,8 +1,15 @@
-import { isTwilioServiceSid } from '#config/env.js';
+import { createAppConfig } from '#config/app.js';
+import {
+  isTwilioServiceSid,
+  parseFcmServiceAccount,
+  parseWebPushPrivateKey,
+  readEnvList,
+} from '#config/env.js';
 import { TELEGRAM_API_URL } from '#config/telegram.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { normalizeEmail } from '#utils/string.js';
+import { isLoopbackHostname } from '#utils/validate.js';
 
 const TWILIO_API_URL = 'https://api.twilio.com/2010-04-01';
 
@@ -11,6 +18,14 @@ const KYIVSTAR_TOKEN_URL = 'https://api-gateway.kyivstar.ua/idp/oauth2/token';
 // The production server; its test servers are /sandbox/rest/v1 and /mock/rest/v1 of the same host, named by
 // APP_SMS_KYIVSTAR_API_URL.
 const KYIVSTAR_API_URL = 'https://api-gateway.kyivstar.ua/rest/v1';
+
+const FCM_API_URL = 'https://fcm.googleapis.com/v1';
+
+// Where the key of the service account trades its signed assertion for an access token.
+const FCM_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+const HTTPS_PROTOCOL = 'https:';
+const MAILTO_SCHEME = 'mailto:';
 
 // Without a user the mail goes without AUTH, as to a relay that lets the address of the app in.
 function readEmail(env) {
@@ -76,6 +91,61 @@ function readTelegram(env) {
   });
 }
 
+function readFcm(env) {
+  if (!env.APP_PUSH_FCM_SERVICE_ACCOUNT) {
+    return null;
+  }
+
+  return Object.freeze({
+    apiUrl: FCM_API_URL,
+    tokenUrl: FCM_TOKEN_URL,
+    ...parseFcmServiceAccount(env.APP_PUSH_FCM_SERVICE_ACCOUNT),
+  });
+}
+
+// The subject of a VAPID token: RFC 8292 asks for an https or a mailto: URL, and Apple refuses every push of an http or a
+// loopback one, so such an address of the app gives way to the first admin email, and stays only without one.
+function readWebPushSubject(env) {
+  const { url } = createAppConfig(env);
+  const { protocol, hostname } = new URL(url);
+  const [adminEmail] = readEnvList(env.APP_ADMIN_EMAILS);
+
+  if ((protocol === HTTPS_PROTOCOL && !isLoopbackHostname(hostname)) || adminEmail === undefined) {
+    return url;
+  }
+
+  return `${MAILTO_SCHEME}${normalizeEmail(adminEmail)}`;
+}
+
+export function readWebPushSettings(env) {
+  if (!env.APP_PUSH_WEBPUSH_PRIVATE_KEY) {
+    return null;
+  }
+
+  return Object.freeze({
+    ...parseWebPushPrivateKey(env.APP_PUSH_WEBPUSH_PRIVATE_KEY),
+    subject: readWebPushSubject(env),
+
+    // An endpoint is an address the browser gives: one off the push services of Chrome (jmt17 for its Beta, Dev and
+    // Canary), Firefox, Safari and Edge, a host here or its subdomain, is refused at its registration and at each send.
+    // Firefox and Safari are named by the host of their endpoints: other hosts of their domains are no push services.
+    allowedHosts: Object.freeze([
+      'fcm.googleapis.com',
+      'jmt17.google.com',
+      'updates.push.services.mozilla.com',
+      'web.push.apple.com',
+      'notify.windows.com',
+    ]),
+
+    // A VAPID token lives this long, and is signed again config.notification.tokenRefreshMargin before its end: a push
+    // service refuses one of more than a day, and Apple asks for a new one no more often than hourly.
+    tokenTtl: '12h',
+
+    // The VAPID tokens kept at once, one for each push service an endpoint names: the one used longest ago goes first.
+    tokenCacheSize: 1000,
+  });
+}
+
 export function createNotificationConfig(env) {
   return Object.freeze({
     // The email channel is on when its settings are there, null otherwise.
@@ -110,6 +180,19 @@ export function createNotificationConfig(env) {
       // The largest update the webhook of the bot reads: a message of 4096 characters with its entities, and the message
       // it replies to.
       webhookBodyLimit: 256 * 1024,
+    }),
+
+    push: Object.freeze({
+      // A provider is on when its settings are there, null otherwise; the channel is on with any of them. A device is
+      // registered with one of them, so they are no failover: each device gets a push through its own.
+      providers: Object.freeze({
+        [NOTIFICATION_PROVIDER.FCM]: readFcm(env),
+        [NOTIFICATION_PROVIDER.WEBPUSH]: readWebPushSettings(env),
+      }),
+
+      // How long a push may wait for its device, counted from its notification, or less when its payload ends sooner: a
+      // device that comes back later would show a notice of something long over.
+      ttl: '1d',
     }),
 
     // The language of a notification when neither the user nor its payload names one the templates are written in.

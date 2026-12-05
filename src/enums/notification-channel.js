@@ -3,4 +3,5 @@ export const NOTIFICATION_CHANNEL = Object.freeze({
   EMAIL: 'email',
   SMS: 'sms',
   TELEGRAM: 'telegram',
+  PUSH: 'push',
 });

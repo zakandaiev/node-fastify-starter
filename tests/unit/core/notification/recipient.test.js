@@ -3,21 +3,24 @@ import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { emailChannel } from '#core/notification/channels/email.js';
 import { NOTIFICATION_CHANNELS } from '#core/notification/channels/index.js';
+import { pushChannel } from '#core/notification/channels/push.js';
 import { smsChannel } from '#core/notification/channels/sms.js';
 import { telegramChannel } from '#core/notification/channels/telegram.js';
 import { webChannel } from '#core/notification/channels/web.js';
 import {
+  findSendableRecipient,
   isChannelMuted,
   isMutableChannel,
   isMutedFor,
   MUTED_FIELDS,
-  readSendableRecipient,
 } from '#core/notification/recipient.js';
 import { NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { FCM_TEST_ENV } from '#root/tests/helper/push.js';
 import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
 import * as userSchema from '#schemas/entity/user.js';
+import { mapSeries } from '#utils/async.js';
 import { freezeDeep } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -25,9 +28,11 @@ import { describe, test } from 'node:test';
 const EMAIL_FLAG = 'isEmailMuted';
 const SMS_FLAG = 'isSmsMuted';
 const TELEGRAM_FLAG = 'isTelegramMuted';
+const PUSH_FLAG = 'isPushMuted';
 
 const CONFIG = createTestConfig();
 const SMS_CONFIG = createTestConfig({ env: SMS_TEST_ENV });
+const FCM_CONFIG = createTestConfig({ env: FCM_TEST_ENV });
 
 const VERIFIED_AT = new Date('2026-11-01T09:00:00.000Z');
 const ADDRESS = 'anna@example.com';
@@ -53,6 +58,7 @@ const USER = freezeDeep({
   isEmailMuted: false,
   isSmsMuted: false,
   isTelegramMuted: false,
+  isPushMuted: false,
 });
 
 // Every flag a user has is set: the inbox is muted by none of them.
@@ -61,11 +67,15 @@ const ALL_MUTED = freezeDeep({
   isEmailMuted: true,
   isSmsMuted: true,
   isTelegramMuted: true,
+  isPushMuted: true,
 });
 
 const UNCONFIRMED = freezeDeep({ ...USER, emailVerifiedAt: null, phoneVerifiedAt: null });
 
 const WELCOME = NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_WELCOME];
+
+// The devices a channel that keeps its recipients apart from the user finds, as push finds its subscriptions.
+const DEVICES = freezeDeep([{ id: '01930000-0000-7000-8000-000000000001', provider: 'fcm' }]);
 
 function runIn(config, fn) {
   return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
@@ -76,19 +86,20 @@ function mutedOf(flag, value = true) {
 }
 
 describe('the flags of the channels', () => {
-  test('name the flag of the user that mutes email, the one that mutes sms and the one that mutes telegram, and none that mutes the inbox', () => {
+  test('name the flag of the user that mutes email, the one that mutes sms, the one that mutes telegram and the one that mutes push, and none that mutes the inbox', () => {
     assert.equal(webChannel.mutedField, undefined);
     assert.equal(emailChannel.mutedField, EMAIL_FLAG);
     assert.equal(smsChannel.mutedField, SMS_FLAG);
     assert.equal(telegramChannel.mutedField, TELEGRAM_FLAG);
+    assert.equal(pushChannel.mutedField, PUSH_FLAG);
   });
 });
 
 describe('MUTED_FIELDS', () => {
   test('lists the flag each record of a channel names, in the order of the registry, frozen', () => {
-    assert.deepEqual(MUTED_FIELDS, [EMAIL_FLAG, SMS_FLAG, TELEGRAM_FLAG]);
-    assert.deepEqual(MUTED_FIELDS, [emailChannel, smsChannel, telegramChannel].map((channel) => channel.mutedField));
-    assert.deepEqual(Object.keys(NOTIFICATION_CHANNELS), [webChannel, emailChannel, smsChannel, telegramChannel].map((channel) => channel.name));
+    assert.deepEqual(MUTED_FIELDS, [EMAIL_FLAG, SMS_FLAG, TELEGRAM_FLAG, PUSH_FLAG]);
+    assert.deepEqual(MUTED_FIELDS, [emailChannel, smsChannel, telegramChannel, pushChannel].map((channel) => channel.mutedField));
+    assert.deepEqual(Object.keys(NOTIFICATION_CHANNELS), [webChannel, emailChannel, smsChannel, telegramChannel, pushChannel].map((channel) => channel.name));
     assert.equal(Object.isFrozen(MUTED_FIELDS), true);
   });
 
@@ -101,8 +112,8 @@ describe('MUTED_FIELDS', () => {
 });
 
 describe('isMutableChannel()', () => {
-  test('holds for a channel that names a flag of the user, email, sms and telegram, and not for the inbox', () => {
-    assert.deepEqual([webChannel, emailChannel, smsChannel, telegramChannel].map((channel) => isMutableChannel(channel)), [false, true, true, true]);
+  test('holds for a channel that names a flag of the user, email, sms, telegram and push, and not for the inbox', () => {
+    assert.deepEqual([webChannel, emailChannel, smsChannel, telegramChannel, pushChannel].map((channel) => isMutableChannel(channel)), [false, true, true, true, true]);
   });
 
   test('does not hold for a flag that is no name, or for no channel', () => {
@@ -117,6 +128,8 @@ describe('isChannelMuted()', () => {
     assert.equal(isChannelMuted(emailChannel, mutedOf(EMAIL_FLAG)), true);
     assert.equal(isChannelMuted(smsChannel, mutedOf(SMS_FLAG)), true);
     assert.equal(isChannelMuted(telegramChannel, mutedOf(TELEGRAM_FLAG)), true);
+    assert.equal(isChannelMuted(pushChannel, mutedOf(PUSH_FLAG)), true);
+    assert.equal(isChannelMuted(pushChannel, USER), false);
     assert.equal(isChannelMuted(emailChannel, USER), false);
     assert.equal(isChannelMuted(smsChannel, USER), false);
     assert.equal(isChannelMuted(telegramChannel, USER), false);
@@ -126,6 +139,7 @@ describe('isChannelMuted()', () => {
     assert.equal(isChannelMuted(emailChannel, mutedOf(SMS_FLAG)), false);
     assert.equal(isChannelMuted(smsChannel, mutedOf(TELEGRAM_FLAG)), false);
     assert.equal(isChannelMuted(telegramChannel, mutedOf(EMAIL_FLAG)), false);
+    assert.equal(isChannelMuted(pushChannel, mutedOf(TELEGRAM_FLAG)), false);
   });
 
   test('never holds for the inbox, which has no flag, whatever the user has set', () => {
@@ -153,7 +167,7 @@ describe('isMutedFor()', () => {
 
   test('lets user.welcome alone of the types of the core be silenced: a security notice, a code and a notice of the inbox go to a muted channel all the same', () => {
     const silenced = Object.keys(NOTIFICATION_TEMPLATES)
-      .filter((type) => [emailChannel, smsChannel, telegramChannel].some((channel) => isMutedFor(NOTIFICATION_TEMPLATES[type], channel, ALL_MUTED)));
+      .filter((type) => [emailChannel, smsChannel, telegramChannel, pushChannel].some((channel) => isMutedFor(NOTIFICATION_TEMPLATES[type], channel, ALL_MUTED)));
 
     assert.deepEqual(silenced, [NOTIFICATION_TYPE.USER_WELCOME]);
   });
@@ -165,40 +179,67 @@ describe('isMutedFor()', () => {
   });
 });
 
-describe('readSendableRecipient()', () => {
-  test('gives the user for the inbox, whatever the config', () => {
-    [CONFIG, SMS_CONFIG].forEach((config) => {
-      assert.equal(readSendableRecipient(webChannel, USER, { config }), USER);
+describe('findSendableRecipient()', () => {
+  test('gives the user for the inbox, whatever the config', async () => {
+    await mapSeries([CONFIG, SMS_CONFIG], async (config) => {
+      assert.equal(await findSendableRecipient(webChannel, USER, { config }), USER);
     });
   });
 
-  test('gives the confirmed address of the user, or the address given in the form addresses are stored, and null without either', () => {
-    assert.equal(readSendableRecipient(emailChannel, USER, { config: CONFIG }), ADDRESS);
-    assert.equal(readSendableRecipient(emailChannel, USER, { address: OTHER_ADDRESS, config: CONFIG }), OTHER_ADDRESS);
-    assert.equal(readSendableRecipient(emailChannel, UNCONFIRMED, { address: TYPED_ADDRESS, config: CONFIG }), ADDRESS);
-    assert.equal(readSendableRecipient(emailChannel, UNCONFIRMED, { config: CONFIG }), null);
-    assert.equal(readSendableRecipient(emailChannel, USER, { address: 'anna.example.com', config: CONFIG }), null);
+  test('gives the confirmed address of the user, or the address given in the form addresses are stored, and null without either', async () => {
+    assert.equal(await findSendableRecipient(emailChannel, USER, { config: CONFIG }), ADDRESS);
+    assert.equal(await findSendableRecipient(emailChannel, USER, { address: OTHER_ADDRESS, config: CONFIG }), OTHER_ADDRESS);
+    assert.equal(await findSendableRecipient(emailChannel, UNCONFIRMED, { address: TYPED_ADDRESS, config: CONFIG }), ADDRESS);
+    assert.equal(await findSendableRecipient(emailChannel, UNCONFIRMED, { config: CONFIG }), null);
+    assert.equal(await findSendableRecipient(emailChannel, USER, { address: 'anna.example.com', config: CONFIG }), null);
   });
 
-  test('gives the confirmed number of the user, or the number given, in E.164, only while a provider that is on reaches it in a country the app texts', () => {
-    assert.equal(readSendableRecipient(smsChannel, USER, { config: SMS_CONFIG }), PHONE);
-    assert.equal(readSendableRecipient(smsChannel, UNCONFIRMED, { address: TYPED_PHONE, config: SMS_CONFIG }), PHONE);
-    assert.equal(readSendableRecipient(smsChannel, UNCONFIRMED, { config: SMS_CONFIG }), null);
-    assert.equal(readSendableRecipient(smsChannel, USER, { address: FOREIGN_PHONE, config: SMS_CONFIG }), null);
-    assert.equal(readSendableRecipient(smsChannel, USER, { config: CONFIG }), null);
+  test('gives the confirmed number of the user, or the number given, in E.164, only while a provider that is on reaches it in a country the app texts', async () => {
+    assert.equal(await findSendableRecipient(smsChannel, USER, { config: SMS_CONFIG }), PHONE);
+    assert.equal(await findSendableRecipient(smsChannel, UNCONFIRMED, { address: TYPED_PHONE, config: SMS_CONFIG }), PHONE);
+    assert.equal(await findSendableRecipient(smsChannel, UNCONFIRMED, { config: SMS_CONFIG }), null);
+    assert.equal(await findSendableRecipient(smsChannel, USER, { address: FOREIGN_PHONE, config: SMS_CONFIG }), null);
+    assert.equal(await findSendableRecipient(smsChannel, USER, { config: CONFIG }), null);
   });
 
-  test('gives the chat of Telegram a deep link linked as the id of the chat, and null while the user has blocked the bot there or has no chat', () => {
+  test('gives the chat of Telegram a deep link linked as the id of the chat, and null while the user has blocked the bot there or has no chat', async () => {
     const linked = { ...USER, telegramChatId: CHAT_ID, telegramUndeliverableAt: null };
 
-    assert.equal(readSendableRecipient(telegramChannel, linked, { config: CONFIG }), String(CHAT_ID));
-    assert.equal(readSendableRecipient(telegramChannel, { ...linked, telegramUndeliverableAt: BLOCKED_AT }, { config: CONFIG }), null);
-    assert.equal(readSendableRecipient(telegramChannel, USER, { config: CONFIG }), null);
+    assert.equal(await findSendableRecipient(telegramChannel, linked, { config: CONFIG }), String(CHAT_ID));
+    assert.equal(await findSendableRecipient(telegramChannel, { ...linked, telegramUndeliverableAt: BLOCKED_AT }, { config: CONFIG }), null);
+    assert.equal(await findSendableRecipient(telegramChannel, USER, { config: CONFIG }), null);
   });
 
-  test('reads the config of the context without one given, and no address of its own without one given', () => {
-    assert.equal(runIn(SMS_CONFIG, () => readSendableRecipient(smsChannel, USER)), PHONE);
-    assert.equal(runIn(CONFIG, () => readSendableRecipient(smsChannel, USER)), null);
-    assert.equal(runIn(CONFIG, () => readSendableRecipient(emailChannel, USER)), ADDRESS);
+  test('reads the config of the context without one given, and no address of its own without one given', async () => {
+    assert.equal(await runIn(SMS_CONFIG, () => findSendableRecipient(smsChannel, USER)), PHONE);
+    assert.equal(await runIn(CONFIG, () => findSendableRecipient(smsChannel, USER)), null);
+    assert.equal(await runIn(CONFIG, () => findSendableRecipient(emailChannel, USER)), ADDRESS);
+  });
+
+  test('gives what findRecipient() of a channel finds for the user and the config, never reading an address for it, and what isSendable() takes of it', async () => {
+    const calls = [];
+    const channel = {
+      async findRecipient(...args) {
+        calls.push(args);
+
+        return DEVICES;
+      },
+      readRecipient() {
+        throw new Error('A channel that finds its recipient is never asked to read one');
+      },
+    };
+
+    assert.equal(await findSendableRecipient(channel, USER, { address: ADDRESS, config: FCM_CONFIG }), DEVICES);
+    assert.deepEqual(calls, [[USER, { config: FCM_CONFIG }]]);
+    assert.equal(await findSendableRecipient({ ...channel, isSendable: () => false }, USER, { config: FCM_CONFIG }), null);
+    assert.equal(await findSendableRecipient({ ...channel, findRecipient: async () => null }, USER, { config: FCM_CONFIG }), null);
+  });
+
+  test('gives no device of push for no user, whatever the config, nor while no provider of push is on, without reading the database', async () => {
+    await mapSeries([CONFIG, FCM_CONFIG], async (config) => {
+      assert.equal(await findSendableRecipient(pushChannel, null, { config }), null);
+      assert.equal(await findSendableRecipient(pushChannel, { ...USER, id: null }, { config }), null);
+    });
+    assert.equal(await findSendableRecipient(pushChannel, USER, { config: CONFIG }), null);
   });
 });

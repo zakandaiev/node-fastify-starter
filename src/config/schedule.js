@@ -82,6 +82,13 @@ export function createScheduleConfig() {
         // After the code expired: nobody can exchange it by then, and a day of them is left to look into a failed sign-in.
         keepFor: '1d',
       },
+      [JOB.PUSH_SUBSCRIPTION_CLEANUP]: {
+        // Every hour, not at night: the token of a device whose session has ended goes within the hour.
+        schedule: { every: '1h' },
+        timeout: '10m',
+        batchSize: 1000,
+        maxBatches: 100,
+      },
       [JOB.ALERT_CANARY]: {
         // Mondays at 09:00: the slots of "every" count from 1970-01-01, a Thursday.
         schedule: { every: '1w', offset: '105h' },

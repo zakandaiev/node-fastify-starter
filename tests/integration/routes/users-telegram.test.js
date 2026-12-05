@@ -959,8 +959,18 @@ describe('PATCH /api/v1/users/me: the switches of the channels', { skip: SKIP },
     const me = readData(await send(fastify, device, getMeRequest()));
     const channelsAfter = readData(await send(fastify, device, channelsRequest()));
 
-    assert.deepEqual(pick(muted, MUTED_FIELDS), { isEmailMuted: true, isSmsMuted: false, isTelegramMuted: true });
-    assert.deepEqual(pick(unmuted, MUTED_FIELDS), { isEmailMuted: true, isSmsMuted: true, isTelegramMuted: false });
+    assert.deepEqual(pick(muted, MUTED_FIELDS), {
+      isEmailMuted: true,
+      isSmsMuted: false,
+      isTelegramMuted: true,
+      isPushMuted: false,
+    });
+    assert.deepEqual(pick(unmuted, MUTED_FIELDS), {
+      isEmailMuted: true,
+      isSmsMuted: true,
+      isTelegramMuted: false,
+      isPushMuted: false,
+    });
     assert.deepEqual(me, unmuted);
     assert.deepEqual(channels.map((item) => [item.channel, item.isMutable, item.isMuted]), [
       [NOTIFICATION_CHANNEL.WEB, false, false],

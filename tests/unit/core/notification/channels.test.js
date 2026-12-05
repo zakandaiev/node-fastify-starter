@@ -14,6 +14,7 @@ import {
   listSendingChannels,
   NOTIFICATION_CHANNELS,
 } from '#core/notification/channels/index.js';
+import { pushChannel } from '#core/notification/channels/push.js';
 import { smsChannel } from '#core/notification/channels/sms.js';
 import { telegramChannel } from '#core/notification/channels/telegram.js';
 import { webChannel } from '#core/notification/channels/web.js';
@@ -23,6 +24,7 @@ import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { FCM_TEST_ENV } from '#root/tests/helper/push.js';
 import {
   createSmsReceiver,
   KYIVSTAR_TEST_ENV,
@@ -142,16 +144,32 @@ describe('NOTIFICATION_CHANNELS', () => {
       });
   });
 
-  test('names the key of notify({ to }) for an address of its own on email, sms and telegram, never on the immediate web', () => {
+  test('names the key of notify({ to }) for an address of its own on email, sms and telegram, never on the immediate web or on push, whose devices are no address', () => {
     assert.deepEqual(Object.values(NOTIFICATION_CHANNELS).map((channel) => [channel.name, channel.contact]), [
       [NOTIFICATION_CHANNEL.WEB, undefined],
       [NOTIFICATION_CHANNEL.EMAIL, EMAIL_ADDRESS_KEY],
       [NOTIFICATION_CHANNEL.SMS, PHONE_ADDRESS_KEY],
       [NOTIFICATION_CHANNEL.TELEGRAM, TELEGRAM_ADDRESS_KEY],
+      [NOTIFICATION_CHANNEL.PUSH, undefined],
     ]);
     Object.values(NOTIFICATION_CHANNELS)
       .filter((channel) => channel.contact !== undefined)
       .forEach((channel) => assert.equal(channel.isImmediate, false, channel.name));
+  });
+
+  test('reads the recipient of a channel with an address of its own off the user, as readRecipient() does, never by findRecipient(): an address given to notify() is read in that form alone; push alone finds its devices', () => {
+    const finding = Object.values(NOTIFICATION_CHANNELS).filter((channel) => channel.findRecipient !== undefined);
+
+    assert.deepEqual(finding.map((channel) => channel.name), [NOTIFICATION_CHANNEL.PUSH]);
+    Object.values(NOTIFICATION_CHANNELS)
+      .filter((channel) => channel.contact !== undefined)
+      .forEach((channel) => {
+        assert.equal(channel.findRecipient, undefined, channel.name);
+        assert.equal(typeof channel.readRecipient, 'function', channel.name);
+      });
+    Object.values(NOTIFICATION_CHANNELS).forEach((channel) => {
+      assert.equal([channel.readRecipient, channel.findRecipient].filter((read) => typeof read === 'function').length, 1, channel.name);
+    });
   });
 
   test('names the refused address in the notice of a mark on email alone, a channel with an address of its own: a chat of Telegram never leaves the server', () => {
@@ -183,6 +201,7 @@ describe('NOTIFICATION_CHANNELS', () => {
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.EMAIL), emailChannel);
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.SMS), smsChannel);
     assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.TELEGRAM), telegramChannel);
+    assert.equal(findNotificationChannel(NOTIFICATION_CHANNEL.PUSH), pushChannel);
     ['whatsapp', 'twilio', 'Telegram', 'constructor', '__proto__', 'toString', '', null, undefined, 42].forEach((name) => {
       assert.equal(findNotificationChannel(name), null, String(name));
     });
@@ -197,12 +216,26 @@ describe('listEnabledChannels() and listSendingChannels()', () => {
 
   test('add telegram, which a worker sends, with the settings of the bot', () => {
     const botConfig = createTestConfig({ env: TELEGRAM_BOT_ENV });
-    const allConfig = createTestConfig({ env: { ...SMTP_ENV, ...SMS_TEST_ENV, ...TELEGRAM_BOT_ENV } });
+    const allConfig = createTestConfig({
+      env: {
+        ...SMTP_ENV,
+        ...SMS_TEST_ENV,
+        ...TELEGRAM_BOT_ENV,
+        ...FCM_TEST_ENV,
+      },
+    });
 
     assert.deepEqual(listEnabledChannels(botConfig), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.TELEGRAM]);
     assert.deepEqual(listSendingChannels(botConfig), [NOTIFICATION_CHANNEL.TELEGRAM]);
     assert.deepEqual(listEnabledChannels(allConfig), Object.values(NOTIFICATION_CHANNEL));
-    assert.deepEqual(listSendingChannels(allConfig), [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS, NOTIFICATION_CHANNEL.TELEGRAM]);
+    assert.deepEqual(listSendingChannels(allConfig), [NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.SMS, NOTIFICATION_CHANNEL.TELEGRAM, NOTIFICATION_CHANNEL.PUSH]);
+  });
+
+  test('add push, which a worker sends, with the settings of FCM', () => {
+    const fcmConfig = createTestConfig({ env: FCM_TEST_ENV });
+
+    assert.deepEqual(listEnabledChannels(fcmConfig), [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.PUSH]);
+    assert.deepEqual(listSendingChannels(fcmConfig), [NOTIFICATION_CHANNEL.PUSH]);
   });
 
   test('add email, which a worker sends, with them', () => {

@@ -32,22 +32,24 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
+function web(payload, locale) {
+  const { notification } = getContext().config;
+  const texts = readTexts(locale);
+
+  return {
+    title: texts.summaryTitle,
+    body: texts.summary,
+    url: notification.links.sessions,
+  };
+}
+
 // The chat that leaves is told at its own address, as to.telegramChatId: once unlinked it is no chat of the user.
 export default Object.freeze({
   isAddressable: true,
 
   example: Object.freeze({ unlinkedAt: '2026-12-01T10:15:00.000Z' }),
 
-  web(payload, locale) {
-    const { notification } = getContext().config;
-    const texts = readTexts(locale);
-
-    return {
-      title: texts.summaryTitle,
-      body: texts.summary,
-      url: notification.links.sessions,
-    };
-  },
+  web,
 
   email(payload, locale, { timeZone } = {}) {
     const { app, notification } = getContext().config;
@@ -70,4 +72,6 @@ export default Object.freeze({
 
     return composeTelegram(texts.summaryTitle, [texts.chat(app.nameFormatted)], { url: notification.links.sessions });
   },
+
+  push: web,
 });

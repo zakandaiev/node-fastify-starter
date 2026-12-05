@@ -58,17 +58,22 @@ export function createAccessTokenCache(fetchToken, { refreshMarginMs } = {}) {
   return Object.freeze({ read, invalidate });
 }
 
-// call(token) resolves with an answer of fetchUpstream(); a 401 to a token the provider has dropped before its end gets
-// one more call with a fresh token, and a second 401 is the answer the caller judges: the credentials themselves fail.
-export async function withAccessToken(cache, call) {
-  if (!isFunction(cache?.read) || !isFunction(cache?.invalidate) || !isFunction(call)) {
-    throw new TypeError('withAccessToken(cache, call) requires a cache of createAccessTokenCache() and a function of the token');
+function isUnauthorized(answer) {
+  return answer?.status === HTTP_STATUS.UNAUTHORIZED;
+}
+
+// call(token) resolves with an answer, one of fetchUpstream() for the default isTokenRefused(). An answer isTokenRefused()
+// takes for a refusal of the token, by default a 401, gets one more call with a fresh token, since the provider may drop
+// a token before its end; a second refusal is the answer the caller judges: the credentials themselves fail.
+export async function withAccessToken(cache, call, { isTokenRefused = isUnauthorized } = {}) {
+  if (!isFunction(cache?.read) || !isFunction(cache?.invalidate) || !isFunction(call) || !isFunction(isTokenRefused)) {
+    throw new TypeError('withAccessToken(cache, call, { isTokenRefused }) requires a cache of createAccessTokenCache(), a function of the token and isTokenRefused, a function of its answer');
   }
 
   const token = await cache.read();
   const answer = await call(token);
 
-  if (answer?.status !== HTTP_STATUS.UNAUTHORIZED) {
+  if (!isTokenRefused(answer)) {
     return answer;
   }
 

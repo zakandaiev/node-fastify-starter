@@ -5,4 +5,6 @@ export const SCHEMA_FORMAT = Object.freeze({
   PERSON_NAME: 'person-name',
   PHONE: 'phone',
   TIME_ZONE: 'time-zone',
+  WEB_PUSH_AUTH: 'web-push-auth',
+  WEB_PUSH_KEY: 'web-push-key',
 });

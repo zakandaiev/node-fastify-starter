@@ -28,6 +28,7 @@ export const ACCOUNT_FIELDS = Object.freeze([
   'isEmailMuted',
   'isSmsMuted',
   'isTelegramMuted',
+  'isPushMuted',
   'avatarKey',
   'status',
 ]);

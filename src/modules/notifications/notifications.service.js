@@ -1,15 +1,18 @@
 import { getContext } from '#core/context/index.js';
 import { AppError } from '#core/error/index.js';
 import { findNotificationChannel, listEnabledChannels } from '#core/notification/channels/index.js';
+import { findNotificationProvider, readProviderSettings } from '#core/notification/providers/index.js';
+import { deleteSessionPushSubscription, savePushSubscription } from '#core/notification/push-subscription.js';
 import {
   findNotifiedUser,
+  findSendableRecipient,
   isChannelMuted,
   isMutableChannel,
-  readSendableRecipient,
 } from '#core/notification/recipient.js';
 import { renderNotification } from '#core/notification/render.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
+import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { REALTIME_EVENT } from '#enums/realtime-event.js';
 import {
   findFeedAnchor,
@@ -22,8 +25,13 @@ import {
   markRead,
 } from '#modules/notifications/notifications.repository.js';
 import { readOwnProfile } from '#modules/users/users.service.js';
+import { mapSeries } from '#utils/async.js';
 import { assertUuid } from '#utils/id.js';
+import { isWebPushEndpoint, toVapidKeyHash } from '#utils/web-push.js';
 import { inspect } from 'node:util';
+
+const ENDPOINT_FIELD = 'endpoint';
+const PUSH_SERVICE_OPERATOR = 'pushService';
 
 // A web row is written only once its template has given a message for its payload: none at a read is a fault of the
 // template, not a row to leave out.
@@ -109,12 +117,14 @@ export async function markAllNotificationsRead(userId) {
   return markAllRead(userId);
 }
 
-function toChannelSetting(channel, user, config) {
+async function toChannelSetting(channel, user, config) {
+  const recipient = await findSendableRecipient(channel, user, { config });
+
   return {
     channel: channel.name,
     isMutable: isMutableChannel(channel),
     isMuted: isChannelMuted(channel, user),
-    isReachable: readSendableRecipient(channel, user, { config }) !== null,
+    isReachable: recipient !== null,
   };
 }
 
@@ -131,5 +141,84 @@ export async function listNotificationChannels(userId) {
 
   const { config } = getContext();
 
-  return listEnabledChannels(config).map((name) => toChannelSetting(findNotificationChannel(name), user, config));
+  return mapSeries(listEnabledChannels(config), (name) => toChannelSetting(findNotificationChannel(name), user, config));
+}
+
+export function registerPushDevice({
+  userId,
+  sessionId,
+  provider,
+  token,
+} = {}) {
+  return savePushSubscription({
+    userId,
+    sessionId,
+    provider,
+    token,
+  });
+}
+
+function requireWebPushSettings() {
+  const settings = readProviderSettings(getContext().config, findNotificationProvider(NOTIFICATION_PROVIDER.WEBPUSH));
+
+  if (settings === null) {
+    throw new TypeError('Web Push is off: config.notification.push.providers.webpush has no settings, and its routes are not there');
+  }
+
+  return settings;
+}
+
+export function readWebPushKey() {
+  return { publicKey: requireWebPushSettings().publicKey };
+}
+
+// Each send checks the rule again, but a device it refuses there is deleted without a word to the page.
+function assertPushService(endpoint, settings) {
+  if (isWebPushEndpoint(endpoint, settings.allowedHosts)) {
+    return true;
+  }
+
+  throw new AppError(ERROR_CODE.VALIDATION_ERROR, {
+    validation: [{
+      column: ENDPOINT_FIELD,
+      columnValue: endpoint,
+      operator: PUSH_SERVICE_OPERATOR,
+      operatorValue: [...settings.allowedHosts],
+    }],
+  });
+}
+
+// A push service refuses every push to a subscription made for another key than the one the app signs with.
+function assertCurrentKey(applicationServerKey, settings) {
+  if (applicationServerKey === settings.publicKey) {
+    return true;
+  }
+
+  throw new AppError(ERROR_CODE.PUSH_KEY_MISMATCH);
+}
+
+export async function registerWebPushDevice({
+  userId,
+  sessionId,
+  endpoint,
+  keys,
+  applicationServerKey,
+} = {}) {
+  const settings = requireWebPushSettings();
+
+  assertPushService(endpoint, settings);
+  assertCurrentKey(applicationServerKey, settings);
+
+  return savePushSubscription({
+    userId,
+    sessionId,
+    provider: NOTIFICATION_PROVIDER.WEBPUSH,
+    token: endpoint,
+    keys: { p256dh: keys?.p256dh, auth: keys?.auth },
+    vapidKeyHash: toVapidKeyHash(settings.publicKey),
+  });
+}
+
+export function removePushDevice({ userId, sessionId } = {}) {
+  return deleteSessionPushSubscription({ userId, sessionId });
 }
