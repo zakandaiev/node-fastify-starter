@@ -108,7 +108,9 @@ export const postInvoiceSchema = createSchema(invoiceSchema)
 
 - `.body(keys, { required })` requires nothing by default; a `PATCH` takes `{ isPatch: true }` and no `required`.
 - A list: `createSchema(invoiceSchema, paginationSchema)`, `.query(['status', 'sort', 'limit', 'offset'])`,
-  `.response(HTTP_STATUS.OK, { data, format: 'array' })`, `reply.list(query.getAll())`.
+  `.response(HTTP_STATUS.OK, { data, format: 'array' })`, `reply.list(query.getAll())`. A feed pages by cursor:
+  `cursor-pagination.js` for `paginationSchema`, `'cursor'` for `'offset'` and `.paginate(payload, { isCursor: true })`
+  ([GUIDE](GUIDE.md#62-createquery)).
 - `data` filters what leaves; answer through `reply.ok`, `reply.list`, `reply.created`, `reply.noContent` only.
 - `.defaultResponses()` adds no `409`: `.response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.…] })` names yours.
 - A row of another user is `404`, as is a path id that is no UUID: `.params(['id'])` checks it. Cookies are set after

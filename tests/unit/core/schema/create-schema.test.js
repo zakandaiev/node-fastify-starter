@@ -24,6 +24,7 @@ import {
   text,
   uuid,
 } from '#schemas/common/field.js';
+import * as cursorPaginationSchema from '#schemas/common/cursor-pagination.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as groupSchema from '#schemas/entity/group.js';
 import * as userSchema from '#schemas/entity/user.js';
@@ -108,6 +109,19 @@ const OTHER_ID = '019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2d';
 const STATUS_LIST_PATTERN = '^(?:active|blocked)(?:,(?:active|blocked)){0,1}$';
 const STATUS_LIST_MAX_LENGTH = 'active,blocked'.length;
 const SORT_DESCRIPTION = 'Order of the rows';
+
+const FEED_SOURCE = freezeDeep({
+  properties: pick(userSchema.properties, ['id', 'firstName', 'createdAt']),
+  sort: [
+    {
+      value: 'newest',
+      label: 'Newest first',
+      orderBy: 'created_at DESC, id DESC',
+      isDefault: true,
+    },
+    { value: 'oldest', label: 'Oldest first', orderBy: 'created_at ASC, id ASC' },
+  ],
+});
 
 const LEAK = /row-secret/;
 
@@ -320,6 +334,90 @@ describe('createSchema: sources', () => {
 
     assertRefused(() => createSchema(twoDefaults), /"sort" has more than one entry with isDefault/);
     assertRefused(() => createSchema(userSchema, oldestFirst), /"sort" has more than one entry with isDefault/);
+  });
+
+  test('takes the "pagination" of a source as the block of its lists, and the block of offsets when no source gives one', () => {
+    const list = { data: ['id'], format: 'array' };
+
+    assert.deepEqual(readResponse(200, list, userSchema).properties.pagination, paginationSchema.pagination);
+    assert.deepEqual(readResponse(200, list, userSchema, paginationSchema).properties.pagination, paginationSchema.pagination);
+    assert.deepEqual(readResponse(200, { ...list, data: ['id', 'createdAt'] }, FEED_SOURCE, cursorPaginationSchema).properties.pagination, cursorPaginationSchema.pagination);
+    assert.equal(Object.hasOwn(readResponse(200, { data: ['id'] }, FEED_SOURCE, cursorPaginationSchema).properties, 'pagination'), false);
+  });
+
+  test('refuses "pagination" from two sources, and one that is not a schema: a list pages one way', () => {
+    const refusal = 'createSchema(...sources) takes "pagination" as the schema of one source: a list pages one way';
+
+    assertRefused(() => createSchema(userSchema, paginationSchema, cursorPaginationSchema), /"limit" is in the "properties" of two sources/);
+    assertRefused(() => createSchema(userSchema, paginationSchema, { properties: {}, pagination: cursorPaginationSchema.pagination }), refusal);
+    assertRefused(() => createSchema(userSchema, { properties: {}, pagination: 'offset' }), refusal);
+  });
+});
+
+describe('createSchema: a list read by a cursor', () => {
+  test('takes a limit and a cursor in the query, and gives the list the block of cursor-pagination.js', () => {
+    const schema = createSchema(FEED_SOURCE, cursorPaginationSchema)
+      .query(['sort', 'limit', 'cursor'])
+      .response(200, { data: ['id', 'createdAt'], format: 'array' })
+      .build();
+
+    assert.deepEqual(Object.keys(schema.querystring.properties), ['sort', 'limit', 'cursor']);
+    assert.deepEqual(schema.querystring.properties.cursor, cursorPaginationSchema.properties.cursor);
+    assert.deepEqual(schema.response[200].properties.pagination.properties.nextCursor, { type: ['string', 'null'] });
+  });
+
+  test('refuses at build() a query of a cursor with no list to send its next cursor in, and with a list whose block has none', () => {
+    const refusal = 'createSchema(...sources).query() names "cursor", and no success response is a list that answers "nextCursor": give one with .response(200, { data, format: "array" }) and the source #schemas/common/cursor-pagination.js';
+    const builder = createSchema(FEED_SOURCE, cursorPaginationSchema).query(['limit', 'cursor']);
+    const list = { data: ['id', 'createdAt'], format: 'array' };
+    const cursorField = { properties: { cursor: cursorPaginationSchema.properties.cursor } };
+
+    assertRefused(() => builder.response(200, { data: ['id'] }).build(), refusal);
+    assertRefused(() => createSchema(FEED_SOURCE, cursorPaginationSchema).query(['cursor']).response(204).build(), refusal);
+    assertRefused(() => createSchema(FEED_SOURCE, paginationSchema, cursorField).query(['limit', 'cursor']).response(200, list).build(), refusal);
+    assertRefused(() => createSchema(FEED_SOURCE, cursorField).query(['cursor']).response(200, list).build(), refusal);
+  });
+
+  test('refuses at build() a column of the order that the rows do not send, whichever entry orders by it: the client would read it in the cursor', () => {
+    const slugged = {
+      properties: { ...FEED_SOURCE.properties, slug: text('Slug', { maxLength: 50 }) },
+      sort: [...FEED_SOURCE.sort, { value: 'slug', label: 'Slug', orderBy: 'slug ASC, id ASC' }],
+    };
+
+    assertRefused(
+      () => createSchema(FEED_SOURCE, cursorPaginationSchema).query(['cursor']).response(200, { data: ['id', 'firstName'], format: 'array' }).build(),
+      'createSchema(...sources): the cursor of the list holds "createdAt", which is no field of its "data": the client would read it in the cursor',
+    );
+    assertRefused(
+      () => createSchema(slugged, cursorPaginationSchema).query(['cursor']).response(200, { data: ['id', 'createdAt'], format: 'array' }).build(),
+      'createSchema(...sources): the cursor of the list holds "slug", which is no field of its "data": the client would read it in the cursor',
+    );
+  });
+
+  test('checks a list that answers a next cursor though its query takes none, and leaves alone a source of cursors with no list', () => {
+    assertRefused(
+      () => createSchema(FEED_SOURCE, cursorPaginationSchema).query(['limit']).response(200, { data: ['id'], format: 'array' }).build(),
+      'createSchema(...sources): the cursor of the list holds "createdAt", which is no field of its "data": the client would read it in the cursor',
+    );
+    assertRefused(
+      () => createSchema(FEED_SOURCE, cursorPaginationSchema).response(200, { data: ['id'], format: 'array' }).build(),
+      'createSchema(...sources): the cursor of the list holds "createdAt", which is no field of its "data": the client would read it in the cursor',
+    );
+    assert.doesNotThrow(() => createSchema(userSchema, cursorPaginationSchema).query(['limit']).response(200, { data: ['id'] }).build());
+  });
+
+  test('refuses at build() an entry the cursor cannot walk, and a sort without a default', () => {
+    const list = { data: ['id', 'firstName', 'createdAt'], format: 'array' };
+
+    assertRefused(
+      () => createSchema(userSchema, cursorPaginationSchema).query(['cursor']).response(200, list).build(),
+      'createSchema(...sources): the sort entry "name" orders by "first_name", and the cursor needs a field "firstName" of the schema that is a string and never null: text or a moment',
+    );
+    assertRefused(
+      () => createSchema({ properties: FEED_SOURCE.properties }, cursorPaginationSchema).query(['cursor']).response(200, list).build(),
+      'createSchema(...sources) requires a sort entry with isDefault: a page that names no "sort" walks that order',
+    );
+    assert.doesNotThrow(() => createSchema(userSchema, paginationSchema).query(['limit', 'offset']).response(200, list).build());
   });
 });
 

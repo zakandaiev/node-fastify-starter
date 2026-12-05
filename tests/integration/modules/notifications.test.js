@@ -1,3 +1,4 @@
+import { readCursorOrders } from '#core/db/cursor.js';
 import { renderNotification } from '#core/notification/render.js';
 import { insertOutboxRow } from '#core/outbox/index.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
@@ -10,6 +11,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '#modules/notifications/notifications.service.js';
+import { findNotifications } from '#modules/notifications/notifications.repository.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import {
   createDownDb,
@@ -30,10 +32,14 @@ import {
 } from '#root/tests/helper/session.js';
 import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
 import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
+import * as notificationSchema from '#schemas/entity/notification.js';
 import { mapSeries } from '#utils/async.js';
 import { rowToCamel } from '#utils/case.js';
+import { encodeBase64Url } from '#utils/encoding.js';
 import { uuidv7 } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
+import { serializeValue } from '#utils/serialize.js';
+import { isArray, isObject } from '#utils/type.js';
 import assert from 'node:assert/strict';
 import {
   after,
@@ -70,7 +76,15 @@ const INBOX_INDEX = 'idx_notifications_inbox';
 const PRIMARY_INDEX = 'PRIMARY';
 const QUERY_VALUES_MESSAGE = 'Database query with its values';
 
+// Rows enough for the server to read the range of one user, as it would in a table of many, and the page of the plan.
+const ANALYZED_ROWS = 40;
+const ANALYZED_LIMIT = 5;
+const PAGE_HEAD = 'SELECT * FROM (';
+
 const ROW_SQL = 'SELECT * FROM notifications WHERE id = :id';
+const MOMENT_SQL = 'UPDATE notifications SET created_at = :createdAt WHERE id = :id';
+const FIRST_MOMENT_MS = Date.parse('2026-11-20T08:00:00.000Z');
+const MOMENT_STEP_MS = 1000;
 const USER_ROWS_SQL = 'SELECT id, read_at, updated_at FROM notifications WHERE user_id = :userId ORDER BY id';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
 const CHANNELS_SQL = `
@@ -126,6 +140,16 @@ function insertNotification(userId, { channel = NOTIFICATION_CHANNEL.WEB, isDone
 
 function insertAll(userId, rows) {
   return mapSeries(rows, (row) => insertNotification(userId, row));
+}
+
+// Each row gets a later moment than the one before: DEFAULT CURRENT_TIMESTAMP(3) reads the clock of the database,
+// which steps back, so a row inserted later could come out older.
+async function insertInOrder(userId, rows) {
+  const ids = await insertAll(userId, rows);
+
+  await mapSeries(ids, (id, index) => readAppRows(fastify, MOMENT_SQL, { id, createdAt: new Date(FIRST_MOMENT_MS + index * MOMENT_STEP_MS) }));
+
+  return ids;
 }
 
 async function readRow(id) {
@@ -222,6 +246,23 @@ function describeNotification(row, { locale = null, timezone = null } = {}) {
   };
 }
 
+// The tables of a plan of ANALYZE FORMAT=JSON, at any depth: a derived table the server did not merge is one of them.
+function findTables(node) {
+  if (isArray(node)) {
+    return node.flatMap((item) => findTables(item));
+  }
+
+  if (!isObject(node)) {
+    return [];
+  }
+
+  const own = Object.hasOwn(node, 'table_name')
+    ? [node]
+    : [];
+
+  return [...own, ...Object.values(node).flatMap((value) => findTables(value))];
+}
+
 function idRefusal(signature, what) {
   return `${signature} requires the UUID of ${what}`;
 }
@@ -274,26 +315,99 @@ describe('the service of notifications', { skip: testRedis.skip || testDb.skip }
   test('lists the web rows of the user rendered in the language and the time zone of their profile, the moments as dates, with the filters, the order and the page of the list', async () => {
     const user = { locale: LOCALE.UK, timezone: KYIV };
     const userId = await insertUser(fastify, user);
-    const ids = await insertAll(userId, [WELCOME, LINKED]);
+    const ids = await insertInOrder(userId, [WELCOME, LINKED]);
 
     await insertAll(userId, [{ ...WELCOME, channel: NOTIFICATION_CHANNEL.EMAIL }, { type: FUTURE_TYPE, payload: {} }]);
 
     const rows = await mapSeries(ids.toReversed(), (id) => readRow(id));
     const result = await list(userId, { isRead: false, limit: 1 });
+    const next = await list(userId, { isRead: false, limit: 1, cursor: result.pagination.nextCursor });
 
     assert.deepEqual(result.data, [describeNotification(rows[0], user)]);
     assert.ok(result.data[0].createdAt instanceof Date);
     assert.deepEqual(result.pagination, {
       total: 2,
       limit: 1,
-      offset: 0,
-      totalPages: 2,
-      currentPage: 1,
+      nextCursor: result.pagination.nextCursor,
       canLoadMore: true,
     });
+    assert.match(result.pagination.nextCursor, /^[A-Za-z0-9_-]+$/);
+    assert.deepEqual([next.data, next.pagination.nextCursor], [[describeNotification(rows[1], user)], null]);
     assert.deepEqual(result.filters.map(({ name, value }) => [name, value]), [['isRead', false]]);
     assert.deepEqual(result.sort.map(({ value, isChecked }) => [value, isChecked]), [['newest', true]]);
     assert.deepEqual((await list(userId)).data, rows.map((row) => describeNotification(row, user)));
+  });
+
+  test('reads the page after a cursor through the range of the index of the inbox, in its order, reading about the rows of the page', async (t) => {
+    const sink = createLogSink();
+    const logged = testDb.open({ logger: { level: 'debug', stream: sink.stream } }, t);
+    const [userId, strangerId] = await mapSeries([1, 2], () => insertUser(fastify));
+
+    await insertAll(strangerId, Array.from({ length: ANALYZED_ROWS }, () => WELCOME));
+    await insertAll(userId, Array.from({ length: ANALYZED_ROWS }, () => WELCOME));
+
+    const first = await list(userId, { limit: ANALYZED_LIMIT });
+
+    await logged.run(() => findNotifications(userId, { limit: ANALYZED_LIMIT, cursor: first.pagination.nextCursor }));
+
+    const statement = findLogLines(sink, QUERY_VALUES_MESSAGE).map((line) => line.sql).find((sql) => sql.startsWith(PAGE_HEAD));
+    const [plan] = await testDb.readRows(`ANALYZE FORMAT=JSON ${statement}`);
+    const text = Object.values(plan)[0];
+    const tables = findTables(JSON.parse(text));
+
+    assert.match(statement, /^SELECT \* FROM \(SELECT id, type, payload, read_at, created_at FROM notifications WHERE .+\) q WHERE created_at < .+ ORDER BY created_at DESC, id DESC LIMIT 6$/s);
+    assert.deepEqual(tables.map((table) => [table.table_name, table.access_type, table.key]), [['notifications', 'range', INBOX_INDEX]], text);
+    assert.ok(tables[0].r_rows <= ANALYZED_LIMIT + 1, text);
+    assert.deepEqual(tables[0].used_key_parts, ['user_id', 'channel', 'created_at', 'id'], text);
+    assert.ok(!text.includes('filesort'), text);
+  });
+
+  test('a cursor walks the unread rows while the user marks each page read and a newer row comes in: no row of the list is skipped, none comes twice, the newer one stays out', async () => {
+    const userId = await insertUser(fastify);
+    const ids = await insertInOrder(userId, Array.from({ length: 5 }, () => WELCOME));
+    const first = await list(userId, { isRead: false, limit: 2 });
+
+    await mapSeries(first.data, ({ id }) => mark(userId, id));
+    await insertNotification(userId, WELCOME);
+
+    const second = await list(userId, { isRead: false, limit: 2, cursor: first.pagination.nextCursor });
+
+    await mapSeries(second.data, ({ id }) => mark(userId, id));
+
+    const third = await list(userId, { isRead: false, limit: 2, cursor: second.pagination.nextCursor });
+
+    assert.deepEqual([first, second, third].flatMap((page) => page.data.map(({ id }) => id)), ids.toReversed());
+    assert.deepEqual([first, second, third].map((page) => page.pagination.total), [5, 4, 2]);
+    assert.equal(third.pagination.nextCursor, null);
+  });
+
+  test('refuses with 422 VALIDATION_ERROR a cursor no page of the inbox wrote, a moment where its id is due among them', async () => {
+    const userId = await insertUser(fastify);
+    const { tag } = readCursorOrders(notificationSchema.sort, notificationSchema.properties, 'inbox').get('newest');
+    const moment = new Date('2026-11-20T10:00:00.000Z');
+    const cursors = ['not-a-cursor', encodeBase64Url(serializeValue([tag, moment, moment])), encodeBase64Url(serializeValue(['AAAAAAAA', moment, uuidv7()]))];
+    const errors = await mapSeries(cursors, (cursor) => rejectionOf(list(userId, { cursor })));
+
+    errors.forEach((error, index) => {
+      assertAppError(error, REFUSAL.VALIDATION);
+      assert.deepEqual(error.validation, [{
+        column: 'cursor',
+        columnValue: cursors[index],
+        operator: 'format',
+        operatorValue: 'cursor',
+      }]);
+    });
+  });
+
+  test('reads a cursor whose id is no UUID as no id at all: the rows before its moment, never an error of the database', async () => {
+    const userId = await insertUser(fastify);
+    const ids = await insertInOrder(userId, Array.from({ length: 3 }, () => WELCOME));
+    const { tag } = readCursorOrders(notificationSchema.sort, notificationSchema.properties, 'inbox').get('newest');
+    const moment = new Date(FIRST_MOMENT_MS + MOMENT_STEP_MS);
+    const forgedIds = ['zzz', 'z'.repeat(1400), String.fromCharCode(0xd800)];
+    const pages = await mapSeries(forgedIds, (id) => list(userId, { cursor: encodeBase64Url(serializeValue([tag, moment, id])) }));
+
+    assert.deepEqual(pages.map((page) => page.data.map((item) => item.id)), forgedIds.map(() => [ids[0]]));
   });
 
   test('refuses with 401 AUTHENTICATION_ERROR the list of a user who is there no more', async () => {

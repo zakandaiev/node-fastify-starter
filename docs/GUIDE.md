@@ -97,8 +97,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 - `createConfig(env)` builds a frozen tree (`app`, `db`, `redis`, `auth`, `upload`, `worker`, `alert`, …); code reads
   `fastify.config` or the context's `config`. Only entrypoints, scripts and the test helper call `initEnv()`; tests use
   `createTestConfig()`, never `process.env`.
-- `PAGINATION` (`defaultLimit` 20, `maxLimit` 100, `maxOffset` 10,000) and `SCHEMA_LIMITS` are static constants:
-  schema modules read them at load.
+- `PAGINATION` (`defaultLimit` 20, `maxLimit` 100, `maxOffset` 10,000, `maxCursorLength` 2,048) and `SCHEMA_LIMITS`
+  are static constants: schema modules read them at load.
 
 ### 4.3 CLI arguments
 
@@ -217,8 +217,17 @@ return reply.list(query.getAll()); // { data, filters, sort, pagination }
 - Steps are optional, in any order, once each. `.filter()`, `.sort()` and `.paginate()` need a `SELECT`, and
   `.filter()` and `.paginate()` refuse `FOR UPDATE`. With `.filter()`, a statement that needs a derived table
   ([§6.3]) is wrapped, so its `ORDER BY`, sort and filter columns name result columns only.
-- Reserved binding names: `filter_*`, `pagination_limit`, `pagination_offset`. In a transaction a query skips the
-  cache.
+- Reserved binding names: `filter_*`, `pagination_limit`, `pagination_offset`, `pagination_cursor_*`. In a transaction
+  a query skips the cache.
+- **A feed pages by cursor**: `.paginate(payload, { isCursor: true })` reads `limit` and `cursor`, not `offset`, so a
+  deep page skips no rows. It needs `.sort()` with an `isDefault` entry, and each `orderBy` of the entity lists bare
+  columns of the result, `ASC` or `DESC` at most, each a field that is a string and never `null` (text or a moment),
+  the last one unique; the statement goes into a derived table ([§6.3]). A text column compares as text (no `ENUM` or
+  `SET`), and its `maxLength` or `enum` keeps its longest value, each character a six-character JSON escape, within
+  `maxCursorLength`: about 210 characters beside an id, checked at load. `getPagination()` gives
+  `{ total, limit, nextCursor, canLoadMore }`, the total counted on every page. A cursor of another order, or one that
+  does not decode, is `422 VALIDATION_ERROR`; a page with a cursor skips the cache. The inbox pages so; its route takes
+  `#schemas/common/cursor-pagination.js` ([§7]).
 - Chains exist only in `createQuery()` and `createSchema()`; everything else is a plain call.
 
 ### 6.3 The lexer and the operations on SQL
@@ -331,6 +340,9 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
   `{ mediaType }` describes a text of its own type, a page or a stream, with no envelope.
 - `.query()` unfolds filters (`<key>From`, `<key>To`, comma lists; up to 20 ids from the database) and `sort` into an
   `enum` of codes.
+- A list read by a cursor takes `#schemas/common/cursor-pagination.js` for `pagination.js` and `'cursor'` for
+  `'offset'`; `build()` fails when a column of a cursor is no field of the list's `data`, since a client reads a cursor
+  in the clear, and when the query takes `'cursor'` without such a list.
 - `.params(['id'])` validates the path: an id that is no UUID is `404`; without it the handler gets any string.
 - `.body(keys, { required, isPatch })`; `.defaultResponses()` adds 400, 401, 403, 404, 413, 415, 422, 429, 500 and
   503, and a route declares its own 200 and 409. A step given twice or an unknown field fails at load.
@@ -1068,7 +1080,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 24 | `Idempotency-Key` | built: [§11](#11-guards-in-one-line) |
 | 25 | S3 storage | built: [§14](#14-files) |
 | 28 | `Deprecation` and `Sunset` headers | a recipe: [RECIPES](RECIPES.md#deprecate-a-route) |
-| 29 | Cursor pagination | an opt-in mode of `createQuery()`; offset stays the default |
+| 29 | Cursor pagination | built: [§6.2] |
 | 31 | Background tasks | a recipe on `enqueueTask()`: [RECIPES](RECIPES.md#add-a-background-task) |
 | 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
 | 35 | A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
@@ -1239,6 +1251,9 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - `migrate:verify` repeats a file's effects outside its database (`GRANT`, `SET GLOBAL`, other databases) and does not
   compare triggers, procedures, events, sequences or partitions.
 - A lost answer to a `COMMIT` bumps no version: entries may be stale until their TTL.
+- A cursor page counts the whole filtered list each time. A cursor holds a moment in milliseconds, as the driver reads
+  it: a `DATETIME` or `TIMESTAMP` column of more than 3 fractional digits in the order skips rows between pages
+  (`DESC`) or repeats them (`ASC`).
 - OIDC has no nonce, so a provider must require PKCE. Basic client credentials are form-encoded (RFC 6749 §2.3.1):
   test a secret with `+`, `/`, `=` or `:` against the real endpoint.
 - The message of a code a newer one ended still goes when a worker already holds it, and typing it counts as a wrong
@@ -1279,6 +1294,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 
 [§2]: #2-stack
 [§5]: #5-the-app-buildapp-the-context-plugins-routes
+[§6.2]: #62-createquery
 [§6.3]: #63-the-lexer-and-the-operations-on-sql
 [§6.5]: #65-the-cache-versions-of-tables
 [§6.7]: #67-migrations

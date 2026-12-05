@@ -1,10 +1,12 @@
 import { SCHEMA_LIMITS } from '#config/schema.js';
+import { readCursorOrders } from '#core/db/cursor.js';
 import {
   assertFilterDefinition,
   FILTER_LIST_SEPARATOR,
   readFilterOptions,
   readFilterParameters,
 } from '#core/db/filter.js';
+import { CURSOR_PARAMETER, NEXT_CURSOR_FIELD } from '#core/db/pagination.js';
 import { assertSortEntries, SORT_PARAMETER } from '#core/db/sort.js';
 import { isRedirectStatus } from '#core/http/index.js';
 import { isJsonMediaType } from '#core/schema/route.js';
@@ -108,6 +110,17 @@ function mergeSort(sources) {
   return sort;
 }
 
+// The block of a list is that of the source that gives one, such as cursor-pagination.js; with none, that of offsets.
+function readPagination(sources) {
+  const given = sources.filter((source) => source.pagination !== undefined);
+
+  if (given.length > 1 || (given.length && !isObject(given[0].pagination))) {
+    throw new TypeError(`${SIGNATURE} takes "pagination" as the schema of one source: a list pages one way`);
+  }
+
+  return given[0]?.pagination;
+}
+
 // Each source is a module of src/schemas (import * as userSchema) or an object of the same shape.
 function readSources(sources) {
   if (!isNonEmptyArray(sources) || !sources.every((source) => isObject(source) && isObject(source.properties))) {
@@ -119,6 +132,7 @@ function readSources(sources) {
     filters: mergeMaps(sources, 'filters'),
     example: mergeMaps(sources, 'example'),
     sort: mergeSort(sources),
+    pagination: readPagination(sources),
   };
 }
 
@@ -483,7 +497,7 @@ function buildSuccessResponse(statusCode, sources, {
 
   const built = buildData(data, format, sources);
   const envelope = format === ARRAY_FORMAT
-    ? listEnvelope(built.schema)
+    ? listEnvelope(built.schema, sources.pagination)
     : successEnvelope(built.schema);
   const response = { ...envelope, description: description ?? STATUS_CODES[statusCode] };
 
@@ -584,11 +598,38 @@ function buildResponses({ steps, responses }) {
     : { ...responses };
 }
 
+// The cursor a list answers carries the columns of the last row of its page in the clear, whether or not its query
+// takes one back: each must be a field of the row.
+function assertCursorList({ sources, parts, lists }) {
+  const isTaken = Object.hasOwn(parts.querystring?.properties ?? {}, CURSOR_PARAMETER);
+  const isAnswered = lists.length > 0 && Object.hasOwn(sources.pagination?.properties ?? {}, NEXT_CURSOR_FIELD);
+
+  if (isTaken && !isAnswered) {
+    throw new TypeError(`${SIGNATURE}.query() names "${CURSOR_PARAMETER}", and no success response is a list that answers "${NEXT_CURSOR_FIELD}": give one with .response(200, { data, format: "${ARRAY_FORMAT}" }) and the source #schemas/common/cursor-pagination.js`);
+  }
+
+  if (!isAnswered) {
+    return true;
+  }
+
+  const fields = Array.from(readCursorOrders(sources.sort, sources.properties, SIGNATURE).values())
+    .flatMap((order) => order.keys.map((key) => key.field));
+  const hidden = lists.flatMap((data) => fields.filter((field) => !data.includes(field)));
+
+  if (hidden.length) {
+    throw new TypeError(`${SIGNATURE}: the cursor of the list holds "${hidden[0]}", which is no field of its "data": the client would read it in the cursor`);
+  }
+
+  return true;
+}
+
 // A copy is frozen: freezing in place would reach the arrays and objects the caller passed in.
 function buildRouteSchema(state) {
   if (!Object.keys(state.responses).some((statusCode) => Number(statusCode) < HTTP_STATUS.BAD_REQUEST)) {
     throw new TypeError(`${SIGNATURE}.build() requires a success response, such as .response(200, { data })`);
   }
+
+  assertCursorList(state);
 
   return freezeDeep(structuredClone({ ...state.meta, ...state.parts, response: buildResponses(state) }));
 }
@@ -600,6 +641,7 @@ export function createSchema(...sources) {
     steps: new Set(),
     parts: {},
     responses: {},
+    lists: [],
     meta: {},
   };
 
@@ -621,6 +663,10 @@ export function createSchema(...sources) {
     },
     response(statusCode, options) {
       takeStep(state, `response(${statusCode})`).responses[statusCode] = buildResponse(statusCode, options, state.sources);
+
+      if (options?.format === ARRAY_FORMAT) {
+        state.lists.push([...options.data]);
+      }
 
       return builder;
     },

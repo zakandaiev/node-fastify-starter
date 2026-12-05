@@ -42,6 +42,15 @@ const UNREADABLE_JSON_CODE = 'UNREADABLE_JSON';
 const DUPLICATE_COLUMN_CODE = 'DUPLICATE_COLUMN';
 const PROVIDER = 'test';
 const TABLE_NAMES = Object.freeze(Object.values(TABLE));
+const SLUG_SORT = Object.freeze({
+  properties: groupSchema.properties,
+  sort: [{
+    value: 'slug',
+    label: 'Slug',
+    orderBy: 'slug ASC',
+    isDefault: true,
+  }],
+});
 const USERS_REACH = Object.freeze({
   [TABLE.USERS]: 1,
   [TABLE.USER_IDENTITIES]: 1,
@@ -409,6 +418,34 @@ describe('createQuery and the cache', { skip: testRedis.skip || testDb.skip }, (
 
     assert.deepEqual([first.getPagination().total, second.getPagination().total], [2, 2]);
     assert.deepEqual(second.fetchAll(), first.fetchAll());
+  });
+
+  test('the first page of a cursor is cached with its total and its next cursor, and a page after a cursor leaves the cache aside', async () => {
+    const marker = nextMarker('cursor');
+
+    function listPage(cursor = null) {
+      return execute(listGroups(marker).sort(SLUG_SORT, {}).paginate({ limit: 1, cursor }, { isCursor: true }));
+    }
+
+    await Promise.all([insertGroup(`${marker}a`, 'A'), insertGroup(`${marker}b`, 'B')]);
+
+    const entriesBefore = await countCacheEntries();
+    const first = await listPage();
+
+    await insertGroup(`${marker}0`, 'Zero');
+
+    const again = await listPage();
+    const next = await listPage(first.getPagination().nextCursor);
+
+    await insertGroup(`${marker}aa`, 'AA');
+
+    const nextAgain = await listPage(first.getPagination().nextCursor);
+
+    assert.deepEqual(again.getAll(), first.getAll());
+    assert.deepEqual([first.fetchAll().map((row) => row.name), first.getPagination().total], [['A'], 2]);
+    assert.deepEqual([next.fetchAll().map((row) => row.name), next.getPagination().total], [['B'], 3]);
+    assert.deepEqual([nextAgain.fetchAll().map((row) => row.name), nextAgain.getPagination().total], [['AA'], 4]);
+    assert.equal(await countCacheEntries(), entriesBefore + 1);
   });
 
   test('a heavy SELECT with .cache() is cut by the time limit, as is a SELECT that asks for it; inside withTransaction there is no limit', async (t) => {

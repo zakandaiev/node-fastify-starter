@@ -16,6 +16,7 @@ export const REFUSAL = Object.freeze({
   PROTECTED: toRefusal(ERROR_CODE.GROUP_PROTECTED),
   CONTACT_TAKEN: toRefusal(ERROR_CODE.CONTACT_TAKEN),
   IDENTITY_TAKEN: toRefusal(ERROR_CODE.IDENTITY_TAKEN),
+  VALIDATION: toRefusal(ERROR_CODE.VALIDATION_ERROR),
 });
 
 // A string is the whole message, a pattern a part of it. The true it gives back is what assert.rejects() and

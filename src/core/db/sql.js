@@ -93,6 +93,8 @@ const SELECT_OPTION_WORDS = Object.freeze([
   'SQL_BIG_RESULT',
   ...FIRST_SELECT_OPTION_WORDS,
 ]);
+const DESC_WORD = 'DESC';
+const DIRECTION_WORDS = Object.freeze(['ASC', DESC_WORD]);
 const NAME_TYPES = Object.freeze([TOKEN_TYPE.WORD, TOKEN_TYPE.QUOTED]);
 const BLANKS = Object.freeze([' ', '\t', '\n', '\v', '\f', '\r']);
 const DOT = '.';
@@ -582,6 +584,40 @@ function readBody({ sql }, end) {
   return sql.slice(skipBlanks(sql, 0), end);
 }
 
+function isBlank(text) {
+  return [...text].every((char) => BLANKS.includes(char));
+}
+
+// The lexer passes over operators, numbers and variables, and sets the comments apart: an item is a bare name only
+// when nothing but blanks stands between its tokens.
+function hasOnlyBlanksBetween(sql, tokens) {
+  const gaps = tokens.map((token, index) => sql.slice(index ? tokens[index - 1].end : 0, token.start));
+
+  return [...gaps, sql.slice(tokens.at(-1).end)].every((gap) => isBlank(gap));
+}
+
+function splitOnCommas(tokens) {
+  return tokens.reduce((items, token) => {
+    if (isSymbol(token, SYMBOL.COMMA)) {
+      items.push([]);
+    } else {
+      items.at(-1).push(token);
+    }
+
+    return items;
+  }, [[]]);
+}
+
+function toOrderKey([name, direction, ...rest]) {
+  const isName = name?.type === TOKEN_TYPE.WORD && !name.value.includes(DOT) && !isWord(name, DIRECTION_WORDS);
+
+  if (!isName || rest.length || (direction !== undefined && !isWord(direction, DIRECTION_WORDS))) {
+    return null;
+  }
+
+  return { column: name.value, isDescending: isWord(direction, [DESC_WORD]) };
+}
+
 // Text of the caller goes in as one piece: it must read as SQL on its own, and it ends with its code,
 // so that a line comment at its end cannot swallow the clause written after it.
 function readFragment(text, name, signature) {
@@ -628,6 +664,22 @@ export function namesResultColumns(text) {
   const { sql, tokens } = readText(text, 'namesResultColumns(text)', { name: TEXT_NAME, subject: TEXT_NAME });
 
   return namesOnlyResults(sql, tokens);
+}
+
+// The columns of an ORDER BY with their directions, or null when it orders by more than bare names: by a qualified
+// or a quoted name, an expression, a position, COLLATE or with a comment.
+export function readOrderKeys(orderBy) {
+  const { sql, tokens } = readText(orderBy, 'readOrderKeys(orderBy)', { name: 'orderBy', subject: 'orderBy' });
+
+  if (!tokens.length || !hasOnlyBlanksBetween(sql, tokens)) {
+    return null;
+  }
+
+  const keys = splitOnCommas(tokens).map((item) => toOrderKey(item));
+
+  return keys.includes(null)
+    ? null
+    : keys;
 }
 
 // The rows of a query expression, a grouping, a window and a query without FROM exist only once the statement

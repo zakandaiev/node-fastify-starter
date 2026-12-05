@@ -292,6 +292,14 @@
 - `DATETIME_MIN_MS`
 - `bindSql(sql, binding = {}, { render = renderMark } = {})`
 
+## #core/db/cursor.js
+
+- `CURSOR_BINDING_PREFIX`
+- `buildKeysetCondition(order, values)`
+- `decodeCursor(text, order)`
+- `encodeCursor(order, row)`
+- `readCursorOrders(entries, properties, signature)`
+
 ## #core/db/driver/mariadb.js
 
 - `SESSION_SQL`
@@ -377,8 +385,11 @@
 
 ## #core/db/pagination.js
 
+- `CURSOR_PARAMETER`
+- `NEXT_CURSOR_FIELD`
+- `buildCursorPagination({ limit, total, nextCursor } = {})`
 - `buildPagination({ limit, offset, total } = {})`
-- `readPage(payload = {})`
+- `readPage(payload = {}, { isCursor = false } = {})`
 
 ## #core/db/patch.js
 
@@ -406,6 +417,7 @@
 - `isLockingRead(sql)`
 - `isSelect(sql)`
 - `namesResultColumns(text)`
+- `readOrderKeys(orderBy)`
 - `replaceOrderBy(sql, orderBy)`
 - `replacePagination(sql, limit)`
 - `requiresDerivedTable(sql)`
@@ -1067,6 +1079,7 @@
 
 ## #utils/encoding.js
 
+- `BASE64URL_REGEXP`
 - `decodeBase64Url(text)`
 - `decodeFormValue(text)`
 - `decodeHex(text)`

@@ -1,5 +1,5 @@
 import { PAGINATION } from '#config/pagination.js';
-import { buildPagination, readPage } from '#core/db/pagination.js';
+import { buildCursorPagination, buildPagination, readPage } from '#core/db/pagination.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -7,11 +7,21 @@ const LIMIT_REFUSAL = /readPage\(payload\) requires limit to be an integer from 
 const OFFSET_REFUSAL = /readPage\(payload\) requires offset to be an integer from 0 to 10000/;
 const TOTAL_REFUSAL = /buildPagination\(\{ limit, offset, total \}\) requires total to be an integer that is not negative/;
 
+const CURSOR_REFUSAL = 'readPage(payload) requires cursor to be a string of 2048 characters at most: give the route the query fields of #schemas/common/cursor-pagination.js, which keep a client inside these bounds';
+const CURSOR_LIMIT_REFUSAL = 'readPage(payload) requires limit to be an integer from 1 to 100: give the route the query fields of #schemas/common/cursor-pagination.js, which keep a client inside these bounds';
+const CURSOR_SIGNATURE = 'buildCursorPagination({ limit, total, nextCursor })';
+
+const CURSOR = 'WyJhYmNkZWZnaCJd';
 const MANY_ROWS = 1_000_000;
 
 describe('readPage', () => {
   test('reads the bounds this test is written for', () => {
-    assert.deepEqual(PAGINATION, { defaultLimit: 20, maxLimit: 100, maxOffset: 10_000 });
+    assert.deepEqual(PAGINATION, {
+      defaultLimit: 20,
+      maxLimit: 100,
+      maxOffset: 10_000,
+      maxCursorLength: 2048,
+    });
   });
 
   test('gives the default limit and the first row without a limit and an offset', () => {
@@ -53,6 +63,31 @@ describe('readPage', () => {
   test('requires a plain object', () => {
     [null, 'limit=1', [], new Map()].forEach((payload) => {
       assert.throws(() => readPage(payload), /readPage\(payload\) requires a plain object, such as request\.query/);
+    });
+  });
+
+  test('with isCursor reads a limit and a cursor and no offset: no cursor, an empty one or null is the first page', () => {
+    const isCursor = true;
+
+    assert.deepEqual(readPage({}, { isCursor }), { limit: 20, cursor: null });
+    assert.deepEqual(readPage({ limit: 5, offset: 40, total: 3 }, { isCursor }), { limit: 5, cursor: null });
+    assert.deepEqual(readPage({ cursor: '' }, { isCursor }), { limit: 20, cursor: null });
+    assert.deepEqual(readPage({ cursor: null }, { isCursor }), { limit: 20, cursor: null });
+    assert.deepEqual(readPage({ limit: 100, cursor: CURSOR }, { isCursor }), { limit: 100, cursor: CURSOR });
+    assert.deepEqual(readPage({ cursor: 'a'.repeat(2048) }, { isCursor }), { limit: 20, cursor: 'a'.repeat(2048) });
+    assert.deepEqual(readPage({ cursor: CURSOR, offset: 20 }, { isCursor: false }), { limit: 20, offset: 20 });
+  });
+
+  test('with isCursor refuses a cursor that is no string or is longer than the query field takes, and a limit out of its bounds', () => {
+    ['a'.repeat(2049), 7, ['a'], { cursor: 'a' }, false].forEach((cursor) => {
+      assert.throws(() => readPage({ cursor }, { isCursor: true }), { name: 'TypeError', message: CURSOR_REFUSAL }, String(cursor));
+    });
+    assert.throws(() => readPage({ limit: 101, cursor: CURSOR }, { isCursor: true }), { name: 'TypeError', message: CURSOR_LIMIT_REFUSAL });
+  });
+
+  test('requires isCursor to be a boolean', () => {
+    ['true', 1, null].forEach((isCursor) => {
+      assert.throws(() => readPage({}, { isCursor }), { name: 'TypeError', message: 'readPage(payload, { isCursor }) requires isCursor to be a boolean' }, String(isCursor));
     });
   });
 });
@@ -128,5 +163,36 @@ describe('buildPagination', () => {
     assert.throws(() => buildPagination({ limit: 20, offset: 10_001, total: 1 }), /requires offset to be an integer from 0 to 10000/);
     assert.throws(() => buildPagination({ total: 1 }), TypeError);
     assert.throws(() => buildPagination(), TypeError);
+  });
+});
+
+describe('buildCursorPagination', () => {
+  test('tells the total, the limit and where the next page starts, and loads more only with a cursor', () => {
+    assert.deepEqual(buildCursorPagination({ limit: 20, total: 45, nextCursor: CURSOR }), {
+      total: 45,
+      limit: 20,
+      nextCursor: CURSOR,
+      canLoadMore: true,
+    });
+    assert.deepEqual(buildCursorPagination({ limit: 20, total: 45, nextCursor: null }), {
+      total: 45,
+      limit: 20,
+      nextCursor: null,
+      canLoadMore: false,
+    });
+  });
+
+  test('refuses a limit readPage would not give, a total that is not an integer of zero or more and a cursor that is neither text nor null', () => {
+    assert.throws(() => buildCursorPagination({ limit: 101, total: 1, nextCursor: null }), {
+      name: 'TypeError',
+      message: `${CURSOR_SIGNATURE} requires limit to be an integer from 1 to 100: give the route the query fields of #schemas/common/cursor-pagination.js, which keep a client inside these bounds`,
+    });
+    [-1, 1.5, null, undefined].forEach((total) => {
+      assert.throws(() => buildCursorPagination({ limit: 20, total, nextCursor: null }), { name: 'TypeError', message: `${CURSOR_SIGNATURE} requires total to be an integer that is not negative` }, String(total));
+    });
+    ['', 7, undefined, ['a']].forEach((nextCursor) => {
+      assert.throws(() => buildCursorPagination({ limit: 20, total: 1, nextCursor }), { name: 'TypeError', message: `${CURSOR_SIGNATURE} requires nextCursor to be a cursor or null` }, String(nextCursor));
+    });
+    assert.throws(() => buildCursorPagination(), TypeError);
   });
 });

@@ -8,6 +8,7 @@ import {
   isLockingRead,
   isSelect,
   namesResultColumns,
+  readOrderKeys,
   replaceOrderBy,
   replacePagination,
   requiresDerivedTable,
@@ -1108,6 +1109,57 @@ describe('namesResultColumns', () => {
   });
 });
 
+describe('readOrderKeys', () => {
+  test('reads bare columns with their directions, ASC when none is written, across blanks and line breaks', () => {
+    assert.deepEqual(readOrderKeys('created_at DESC, id DESC'), [
+      { column: 'created_at', isDescending: true },
+      { column: 'id', isDescending: true },
+    ]);
+    assert.deepEqual(readOrderKeys('name,birth_date desc ,\n\tid Asc'), [
+      { column: 'name', isDescending: false },
+      { column: 'birth_date', isDescending: true },
+      { column: 'id', isDescending: false },
+    ]);
+    assert.deepEqual(readOrderKeys(' status '), [{ column: 'status', isDescending: false }]);
+  });
+
+  test('gives null for more than bare columns: a qualified or quoted name, an expression, a position, COLLATE, a comment or a broken list', () => {
+    [
+      'u.created_at DESC',
+      '`id`',
+      '"id"',
+      'created_at + 1',
+      'created_at-1',
+      'COALESCE(read_at, created_at)',
+      '(id)',
+      '1',
+      '2 DESC, id',
+      ':order',
+      '@order',
+      'name COLLATE utf8mb4_bin',
+      'id NULLS LAST',
+      'id DESC DESC',
+      'DESC',
+      'id, ASC',
+      'id -- last',
+      'id /* last */',
+      '/* first */ id',
+      'id,',
+      ', id',
+      'id,,name',
+      '   ',
+      '-- nothing',
+    ].forEach((text) => assert.equal(readOrderKeys(text), null, text));
+  });
+
+  test('requires a text of one piece', () => {
+    assert.throws(() => readOrderKeys(''), { name: 'TypeError', message: 'readOrderKeys(orderBy) requires orderBy to be a non-empty string' });
+    assert.throws(() => readOrderKeys(null), TypeError);
+    assert.throws(() => readOrderKeys('id; DROP TABLE users'), { name: 'SyntaxError', message: 'readOrderKeys(orderBy) takes orderBy without a semicolon' });
+    assert.throws(() => readOrderKeys("'abc"), /an unclosed '/);
+  });
+});
+
 describe('the checks of a statement for a caller', () => {
   test('assertOneStatement names the caller and takes any one statement', () => {
     assert.throws(() => checkOneStatement(''), { name: 'TypeError', message: `${CALLER} requires sql to be a non-empty string` });
@@ -1203,4 +1255,6 @@ describe('sql: cost on a long hostile input', () => {
   test('appendToWhere answers instantly', () => assertQuick(() => HOSTILE_STATEMENTS.slice(0, 2).forEach((sql) => where(sql))));
 
   test('namesResultColumns answers instantly', () => assertQuick(() => HOSTILE_ORDER_LISTS.forEach((text) => namesResultColumns(text))));
+
+  test('readOrderKeys answers instantly', () => assertQuick(() => [...HOSTILE_ORDER_LISTS, `${'n DESC, '.repeat(20000)}id`].forEach((text) => readOrderKeys(text))));
 });

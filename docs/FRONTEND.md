@@ -22,7 +22,7 @@ out of the box, a dev server aside ([Development](#development)). Swagger (`/doc
 
 ## Lists
 
-The paged lists (users, groups, members, notifications) take `limit`, `offset`, `sort` and filters, and answer:
+The paged lists (users, groups, members) take `limit`, `offset`, `sort` and filters, and answer:
 
 ```jsonc
 { "data": [ … ],
@@ -39,6 +39,11 @@ The paged lists (users, groups, members, notifications) take `limit`, `offset`, 
   included. `text` matches a substring, `options` takes option values (comma-separated with `isMultiple`), `boolean`
   `true` or `false`, `date` `YYYY-MM-DD` (a whole day), `datetime` ISO 8601 ending in `Z` or `+00:00`.
 - `filters[].value` is what was applied (`[from, to]` for a range, `null` for none): draw the controls from the answer.
+- **A feed** (notifications) takes `cursor` for `offset` and has no page numbers:
+  `"pagination": { "total": 45, "limit": 20, "nextCursor": "…", "canLoadMore": true }`. Read the first page without
+  `cursor`, each next one with the `nextCursor` of the page before, until it is `null`; rows added or marked read since
+  do not shift the pages. A cursor goes with the `sort` of its page: another `sort` or a broken cursor (a deploy may
+  change the order) is a `422`, after which read the first page again. An `offset` is ignored there.
 
 ## Signing in
 
@@ -314,8 +319,9 @@ provider's picture fills an empty avatar a moment after a sign-up, a merge or a 
 
 ## Notifications
 
-- `GET /api/v1/notifications` (newest first, filter `isRead`) gives `title`, `body` and `url` (a path or `null`) in the
-  language and the time zone of the profile at each read. A badge is `pagination.total` of `?isRead=false&limit=1`.
+- `GET /api/v1/notifications` (newest first, filter `isRead`, a [feed](#lists)) gives `title`, `body` and `url` (a
+  path or `null`) in the language and the time zone of the profile at each read. A badge is `pagination.total` of
+  `?isRead=false&limit=1`.
 - `PUT /api/v1/notifications/:id/read` marks one read, `PUT /api/v1/notifications/read` all.
 - The notices of a new sign-in method, a changed email and a linked or unlinked Telegram chat link to
   `/settings/sessions` (`config.notification.links`): build that page to end a stranger's session. The notice of an
@@ -347,8 +353,8 @@ stream.addEventListener('error', () => { if (stream.readyState === EventSource.C
 
 - An event's `id` is the notification's and its data the item of the list. The browser sends the last id back when it
   reconnects by itself, and the stream replays what came after it; a reconnect may repeat one, so drop a known id.
-- Read the badge and the list on every `open` and on `reset`: a stream that has just opened sends nothing old, and
-  `reset` means it cannot tell what was missed.
+- Read the badge and the first page of the list on every `open` and on `reset`: a stream that has just opened sends
+  nothing old, and `reset` means it cannot tell what was missed.
 - **`close` ends the session**: clear both markers and sign in again, without retries.
 - **A refused open is final for `EventSource`** (`401`, `429`, `503`, a deploy): it fires `error` with `readyState`
   `CLOSED` and never retries. Then refresh if `hasAccess` is gone (`refreshSession()`), and open a new one after a

@@ -1,6 +1,6 @@
 import { ERROR_CODE } from '#enums/error-code.js';
 import { RESPONSE_STATUS } from '#enums/response-status.js';
-import { pagination } from '#schemas/common/pagination.js';
+import { pagination as offsetPagination } from '#schemas/common/pagination.js';
 import { PRIMITIVE_TYPES, primitiveOrList, validation } from '#schemas/common/validation.js';
 import { freezeDeep } from '#utils/object.js';
 
@@ -67,7 +67,7 @@ export function successEnvelope(data) {
   };
 }
 
-export function listEnvelope(item) {
+export function listEnvelope(item, pagination = offsetPagination) {
   return {
     type: 'object',
     properties: {

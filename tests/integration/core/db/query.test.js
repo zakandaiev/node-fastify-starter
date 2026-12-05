@@ -1,3 +1,4 @@
+import { readCursorOrders } from '#core/db/cursor.js';
 import { DbError } from '#core/db/error.js';
 import { createQuery } from '#core/db/query.js';
 import { withTransaction } from '#core/db/transaction.js';
@@ -10,13 +11,19 @@ import { rejectionOf, timeIt } from '#root/tests/helper/async.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
+import { dateTimeUtc, uuid } from '#schemas/common/field.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as groupSchema from '#schemas/entity/group.js';
 import * as userSchema from '#schemas/entity/user.js';
+import { mapSeries } from '#utils/async.js';
 import { convertStringToMs, toDate } from '#utils/date.js';
+import { encodeBase64Url } from '#utils/encoding.js';
 import { uuidv7 } from '#utils/id.js';
+import { freezeDeep } from '#utils/object.js';
+import { serializeValue } from '#utils/serialize.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
+import { inspect } from 'node:util';
 
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
@@ -395,5 +402,152 @@ describe('createQuery on MariaDB', { skip: testDb.skip }, () => {
     assert.equal(allFirst.fetchAll()[0].firstName, 'Andrii');
     assert.ok(oneFirst.fetch().createdAt instanceof Date);
     assert.deepEqual(oneFirst.fetchColumn(1), oneFirst.fetch().createdAt);
+  });
+});
+
+// A table of the test alone: its rows tie on a moment or on text of a collation that takes a2 and A2 for one value.
+const PROBE_TABLE_SQL = `
+  CREATE TABLE cursor_probe (
+    id UUID NOT NULL,
+    batch VARCHAR(16) NOT NULL,
+    name VARCHAR(32) COLLATE utf8mb4_uca1400_ai_ci NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+`;
+const INSERT_PROBE_SQL = 'INSERT INTO cursor_probe (id, batch, name, created_at) VALUES (:id, :batch, :name, :createdAt)';
+const PROBE_SQL = 'SELECT id, name, created_at FROM cursor_probe WHERE batch = :batch';
+
+const PROBE_SCHEMA = freezeDeep({
+  properties: {
+    id: uuid('Id'),
+    name: { type: 'string', maxLength: 32 },
+    createdAt: dateTimeUtc('Created'),
+  },
+  sort: [
+    {
+      value: 'newest',
+      label: 'Newest first',
+      orderBy: 'created_at DESC, id DESC',
+      isDefault: true,
+    },
+    { value: 'name', label: 'Name', orderBy: 'name ASC, id ASC' },
+    { value: 'mixed', label: 'Name, newest first', orderBy: 'name ASC, created_at DESC, id ASC' },
+  ],
+});
+const NEWEST_ORDER = readCursorOrders(PROBE_SCHEMA.sort, PROBE_SCHEMA.properties, 'probe').get('newest');
+
+const TIE_MOMENT = '2026-12-01T10:00:00.000Z';
+
+function insertProbes(batch, rows) {
+  return mapSeries(rows, ({ name = 'probe', createdAt }) => testDb.readRows(INSERT_PROBE_SQL, {
+    id: uuidv7(),
+    batch,
+    name,
+    createdAt: toDate(createdAt),
+  }));
+}
+
+function readProbePage(batch, { sort, limit, cursor = null }) {
+  return execute(createQuery(PROBE_SQL, { batch }).sort(PROBE_SCHEMA, { sort }).paginate({ limit, cursor }, { isCursor: true }));
+}
+
+// A cursor that does not move on would walk for ever: past this many pages the walk fails instead.
+const WALK_MAX_PAGES = 20;
+
+async function walkProbes(batch, page, cursor = null, pages = []) {
+  assert.ok(pages.length < WALK_MAX_PAGES, `the walk of ${batch} has not ended after ${WALK_MAX_PAGES} pages`);
+
+  const read = await readProbePage(batch, { ...page, cursor });
+  const walked = [...pages, read];
+  const { nextCursor } = read.getPagination();
+
+  return nextCursor === null
+    ? walked
+    : walkProbes(batch, page, nextCursor, walked);
+}
+
+function readIds(pages) {
+  return pages.flatMap((page) => page.fetchAll().map((row) => row.id));
+}
+
+async function readOrderedIds(batch, orderBy) {
+  return (await testDb.readRows(`${PROBE_SQL} ORDER BY ${orderBy}`, { batch })).map((row) => row.id);
+}
+
+describe('createQuery: a page read by a cursor on MariaDB', { skip: testDb.skip }, () => {
+  before(() => testDb.readRows(PROBE_TABLE_SQL));
+
+  test('walks rows made in one millisecond by their id: each row once, in the order of a read of them all, with the total on every page', async () => {
+    await insertProbes('tied', [
+      { createdAt: '2026-12-01T09:59:59.999Z' },
+      ...Array.from({ length: 5 }, () => ({ createdAt: TIE_MOMENT })),
+      { createdAt: '2026-12-01T10:00:00.001Z' },
+    ]);
+
+    const pages = await walkProbes('tied', { sort: 'newest', limit: 2 });
+
+    assert.deepEqual(readIds(pages), await readOrderedIds('tied', 'created_at DESC, id DESC'));
+    assert.deepEqual(pages.map((page) => page.fetchAll().length), [2, 2, 2, 1]);
+    assert.deepEqual(pages.map((page) => [page.getPagination().total, page.getPagination().canLoadMore]), [[7, true], [7, true], [7, true], [7, false]]);
+  });
+
+  test('walks text that its collation takes for one value, a2, A2 and á2, as the server orders it, at any limit', async () => {
+    await insertProbes('ci', ['a2', 'B1', 'A2', 'a1', 'á2', 'b1', 'A1', 'a2'].map((name, index) => ({ name, createdAt: `2026-12-01T10:00:0${index}.000Z` })));
+
+    const ordered = await readOrderedIds('ci', 'name ASC, id ASC');
+    const walks = await Promise.all([1, 2, 3].map((limit) => walkProbes('ci', { sort: 'name', limit })));
+
+    walks.forEach((pages, index) => assert.deepEqual(readIds(pages), ordered, `limit ${index + 1}`));
+    assert.equal(new Set(ordered).size, 8);
+  });
+
+  test('walks an order of mixed directions, its rows tied on the text and on the moment, as the server orders it, at any limit', async () => {
+    await insertProbes('mixed', [
+      ['a', TIE_MOMENT],
+      ['A', TIE_MOMENT],
+      ['á', '2026-12-01T09:00:00.000Z'],
+      ['b', TIE_MOMENT],
+      ['a', '2026-12-01T11:00:00.000Z'],
+      ['B', '2026-12-01T09:00:00.000Z'],
+      ['b', TIE_MOMENT],
+    ].map(([name, createdAt]) => ({ name, createdAt })));
+
+    const ordered = await readOrderedIds('mixed', 'name ASC, created_at DESC, id ASC');
+    const walks = await Promise.all([1, 2, 3].map((limit) => walkProbes('mixed', { sort: 'mixed', limit })));
+
+    walks.forEach((pages, index) => assert.deepEqual(readIds(pages), ordered, `limit ${index + 1}`));
+    assert.equal(new Set(ordered).size, 7);
+  });
+
+  test('a row made between two pages does not come on a later one, and an older one does: the cursor marks a place, not a count', async () => {
+    await insertProbes('moving', [1, 2, 3, 4].map((second) => ({ name: `row ${second}`, createdAt: `2026-12-01T10:00:0${second}.000Z` })));
+
+    const first = await readProbePage('moving', { sort: 'newest', limit: 2 });
+
+    await insertProbes('moving', [{ name: 'newer', createdAt: '2026-12-01T10:00:09.000Z' }, { name: 'older', createdAt: '2026-12-01T10:00:00.000Z' }]);
+
+    const rest = await walkProbes('moving', { sort: 'newest', limit: 2 }, first.getPagination().nextCursor);
+    const names = [first, ...rest].map((page) => page.fetchAll().map((row) => row.name));
+
+    assert.deepEqual(names, [['row 4', 'row 3'], ['row 2', 'row 1'], ['older']]);
+    assert.deepEqual([first.getPagination().total, rest[0].getPagination().total], [4, 6]);
+  });
+
+  test('a cursor with text where an id is due fails no statement: the server takes it for no id, and no row past it ties on the moment', async () => {
+    await insertProbes('forged', [{ createdAt: TIE_MOMENT }, { createdAt: TIE_MOMENT }, { createdAt: '2026-12-01T09:00:00.000Z' }]);
+    await insertProbes('other', [{ createdAt: '2026-12-01T08:00:00.000Z' }]);
+
+    const forged = encodeBase64Url(serializeValue([NEWEST_ORDER.tag, toDate(TIE_MOMENT), 'not-an-id']));
+    const page = await readProbePage('forged', { sort: 'newest', limit: 5, cursor: forged });
+    const [older] = await readOrderedIds('forged', 'created_at ASC');
+
+    assert.deepEqual(page.fetchAll().map((row) => row.id), [older], inspect(page.fetchAll()));
+    assert.deepEqual(page.getPagination(), {
+      total: 3,
+      limit: 5,
+      nextCursor: null,
+      canLoadMore: false,
+    });
   });
 });

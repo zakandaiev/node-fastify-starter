@@ -1,4 +1,5 @@
 import { createContext, runInContext } from '#core/context/index.js';
+import { decodeCursor, readCursorOrders } from '#core/db/cursor.js';
 import { createQuery } from '#core/db/query.js';
 import { createLogger } from '#core/logger/index.js';
 import { createSchema } from '#core/schema/create-schema.js';
@@ -8,8 +9,10 @@ import { TABLE } from '#enums/table.js';
 import { buildTestApp, readRequestId } from '#root/tests/helper/app.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import * as cursorPaginationSchema from '#schemas/common/cursor-pagination.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as userSchema from '#schemas/entity/user.js';
+import { freezeDeep } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -772,6 +775,249 @@ describe('createQuery: getAll() and reply.list()', () => {
       sort: query.getSort(),
       filters: query.getFilters(),
       meta: { requestId: readRequestId(response) },
+    });
+  });
+});
+
+const FEED_SCHEMA = freezeDeep({
+  properties: userSchema.properties,
+  sort: [
+    {
+      value: 'newest',
+      label: 'Newest first',
+      orderBy: 'created_at DESC, id DESC',
+      isDefault: true,
+    },
+    { value: 'oldest', label: 'Oldest first', orderBy: 'created_at ASC, id ASC' },
+  ],
+});
+const STATUS_SCHEMA = freezeDeep({
+  properties: userSchema.properties,
+  sort: [{
+    value: 'status',
+    label: 'Status',
+    orderBy: 'status ASC',
+    isDefault: true,
+  }],
+});
+
+const CURSOR_STEP = `${SIGNATURE}.paginate(payload, { isCursor: true })`;
+const NEWEST_ORDER = 'ORDER BY created_at DESC, id DESC';
+const CURSOR_PAGE = 'LIMIT :pagination_limit';
+const NEWEST_KEYSET = 'WHERE created_at < :pagination_cursor_0 OR (created_at = :pagination_cursor_0 AND id < :pagination_cursor_1)';
+
+const FEED_ROWS = Object.freeze([3, 2, 1].map((second) => Object.freeze({
+  ...ROW,
+  id: `019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a0${second}`,
+  created_at: new Date(`2026-11-19T10:00:0${second}.000Z`),
+})));
+const STATUS_ROWS = Object.freeze([{ status: 'active', user_count: 3 }, { status: 'blocked', user_count: 1 }]);
+const STATUS_FIELDS = Object.freeze([{ name: 'status' }, { name: 'user_count' }]);
+
+const CURSOR_STEPS = Object.freeze({
+  filter: addFilter,
+  sort: (query) => query.sort(FEED_SCHEMA, {}),
+  paginate: (query) => query.paginate({ limit: 2 }, { isCursor: true }),
+});
+
+function applyCursorSteps(query, names) {
+  return names.reduce((built, name) => CURSOR_STEPS[name](built), query);
+}
+
+async function readNextCursor(query, rows = FEED_ROWS, fields = FIELDS) {
+  await execute(query, createFakeDb({ rows, fields, total: rows.length }));
+
+  return query.getPagination().nextCursor;
+}
+
+function isCursorRefusal(error) {
+  assert.equal(error.code, 'VALIDATION_ERROR', String(error));
+  assert.deepEqual(error.validation.map(({ column, operator, operatorValue }) => [column, operator, operatorValue]), [['cursor', 'format', 'cursor']]);
+
+  return true;
+}
+
+describe('createQuery: a page read by a cursor', () => {
+  test('takes isCursor as a boolean only', () => {
+    ['true', 1, null].forEach((isCursor) => {
+      assert.throws(() => createQuery(LIST_SQL).paginate({}, { isCursor }), {
+        name: 'TypeError',
+        message: `${SIGNATURE}.paginate(payload, { isCursor }) requires isCursor to be a boolean`,
+      }, String(isCursor));
+    });
+  });
+
+  test('reads the first page as a derived table in the order of its entry, one row past the limit, and counts the rows of the filter, whatever order the steps come in', async () => {
+    const orders = permute(Object.keys(CURSOR_STEPS));
+    const runs = await Promise.all(orders.map(async (order) => {
+      const db = createFakeDb();
+
+      await execute(applyCursorSteps(createQuery(LIST_SQL), order), db);
+
+      return db.calls;
+    }));
+
+    runs.forEach((calls, index) => assert.deepEqual(calls, runs[0], orders[index].join(', ')));
+    assert.deepEqual(readStatements({ calls: runs[0] }), [
+      `SELECT * FROM (${LIST_SQL} ${WHERE}) q ${NEWEST_ORDER} ${CURSOR_PAGE}`,
+      `${COUNT_HEAD}${LIST_SQL} ${WHERE}) q`,
+    ]);
+    assert.deepEqual(runs[0][0].binding, { filter_status: 'active', pagination_limit: 3 });
+  });
+
+  test('reads the page after a cursor: the rows past the last row of the page before, in the order of its entry', async () => {
+    const cursor = await readNextCursor(createQuery(LIST_SQL).sort(FEED_SCHEMA, {}).paginate({ limit: 2 }, { isCursor: true }));
+    const db = createFakeDb();
+
+    await execute(createQuery(LIST_SQL).paginate({ limit: 2, cursor }, { isCursor: true }).sort(FEED_SCHEMA, {}), db);
+
+    assert.deepEqual(readStatements(db), [
+      `SELECT * FROM (${LIST_SQL}) q ${NEWEST_KEYSET} ${NEWEST_ORDER} ${CURSOR_PAGE}`,
+      `${COUNT_HEAD}${LIST_SQL}) q`,
+    ]);
+    assert.deepEqual(db.calls[0].binding, {
+      pagination_limit: 3,
+      pagination_cursor_0: FEED_ROWS[1].created_at,
+      pagination_cursor_1: FEED_ROWS[1].id,
+    });
+    assert.deepEqual(db.calls[1].binding, db.calls[0].binding);
+  });
+
+  test('keeps limit rows of the row read past the page in every reader, and points nextCursor past the last row it keeps', async () => {
+    const query = createQuery(LIST_SQL).sort(FEED_SCHEMA, {}).paginate({ limit: 2 }, { isCursor: true });
+
+    await execute(query, createFakeDb({ rows: FEED_ROWS, total: 7 }));
+
+    const pagination = query.getPagination();
+
+    assert.deepEqual(query.fetchAll().map((row) => row.id), FEED_ROWS.slice(0, 2).map((row) => row.id));
+    assert.equal(query.affectedRows(), 2);
+    assert.deepEqual(query.getAll().data, query.fetchAll());
+    assert.deepEqual(pagination, {
+      total: 7,
+      limit: 2,
+      nextCursor: pagination.nextCursor,
+      canLoadMore: true,
+    });
+    assert.deepEqual(decodeCursor(pagination.nextCursor, readCursorOrders(FEED_SCHEMA.sort, FEED_SCHEMA.properties, 'feed').get('newest')), [FEED_ROWS[1].created_at, FEED_ROWS[1].id]);
+    assert.deepEqual(query.getAll().pagination, pagination);
+  });
+
+  test('a page that holds the last row has no nextCursor', async () => {
+    await Promise.all([FEED_ROWS.slice(0, 2), []].map(async (rows) => {
+      const query = createQuery(LIST_SQL).sort(FEED_SCHEMA, {}).paginate({ limit: 2 }, { isCursor: true });
+
+      await execute(query, createFakeDb({ rows, total: rows.length }));
+
+      assert.deepEqual(query.getPagination(), {
+        total: rows.length,
+        limit: 2,
+        nextCursor: null,
+        canLoadMore: false,
+      });
+      assert.equal(query.affectedRows(), rows.length);
+    }));
+  });
+
+  test('refuses with 422 at the second of sort() and paginate() a cursor of another entry and one no page wrote, before any statement runs', async () => {
+    const cursor = await readNextCursor(createQuery(LIST_SQL).sort(FEED_SCHEMA, {}).paginate({ limit: 2 }, { isCursor: true }));
+
+    [cursor, 'not-a-cursor', cursor.slice(1)].forEach((text) => {
+      assert.throws(() => createQuery(LIST_SQL).sort(FEED_SCHEMA, { sort: 'oldest' }).paginate({ cursor: text }, { isCursor: true }), isCursorRefusal, text);
+      assert.throws(() => createQuery(LIST_SQL).paginate({ cursor: text }, { isCursor: true }).sort(FEED_SCHEMA, { sort: 'oldest' }), isCursorRefusal, text);
+    });
+    assert.doesNotThrow(() => createQuery(LIST_SQL).paginate({ cursor }, { isCursor: true }).sort(FEED_SCHEMA, { sort: 'newest' }));
+  });
+
+  test('requires sort(): without it execute() fails before any statement', async () => {
+    const db = createFakeDb();
+
+    await assert.rejects(execute(createQuery(LIST_SQL).paginate({}, { isCursor: true }), db), {
+      name: 'TypeError',
+      message: `${CURSOR_STEP} requires .sort(): a cursor marks a place in the order of the rows`,
+    });
+    assert.deepEqual(db.calls, []);
+  });
+
+  test('refuses at the second of sort() and paginate(), whatever the payload, an entry a cursor cannot walk and a sort without a default', () => {
+    const nullable = `${CURSOR_STEP}: the sort entry "name" orders by "first_name", and the cursor needs a field "firstName" of the schema that is a string and never null: text or a moment`;
+    const noDefault = { properties: userSchema.properties, sort: [{ value: 'newest', orderBy: 'created_at DESC, id DESC' }] };
+
+    [{}, { sort: 'newest' }].forEach((payload) => {
+      assert.throws(() => createQuery(LIST_SQL).sort(userSchema, payload).paginate({}, { isCursor: true }), { name: 'TypeError', message: nullable });
+      assert.throws(() => createQuery(LIST_SQL).paginate({}, { isCursor: true }).sort(userSchema, payload), { name: 'TypeError', message: nullable });
+      assert.throws(() => createQuery(LIST_SQL).sort(noDefault, payload).paginate({}, { isCursor: true }), {
+        name: 'TypeError',
+        message: `${CURSOR_STEP} requires a sort entry with isDefault: a page that names no "sort" walks that order`,
+      });
+    });
+    assert.throws(() => createQuery(LIST_SQL).sort(BUSIEST_SORT, {}).paginate({}, { isCursor: true }), /requires the sort entries and the "properties" of a schema/);
+    assert.doesNotThrow(() => createQuery(LIST_SQL).sort(userSchema, {}).paginate({}));
+  });
+
+  test('refuses a key of the binding that the page binds, and a statement whose own ORDER BY cannot stand outside a derived table', () => {
+    assert.throws(() => createQuery(LIST_SQL, { pagination_limit: 5 }).paginate({}, { isCursor: true }), /\.paginate\(\) binds :pagination_limit, which the binding of the query has too/);
+    assert.throws(() => createQuery(LIST_SQL, { pagination_cursor_7: 5 }).paginate({}, { isCursor: true }), {
+      name: 'TypeError',
+      message: `${CURSOR_STEP} binds the names that start with pagination_cursor_, and the binding of the query has :pagination_cursor_7: give that key of the binding another name`,
+    });
+    assert.doesNotThrow(() => createQuery(LIST_SQL, { pagination_offset: 5 }).paginate({}, { isCursor: true }));
+    assert.throws(() => createQuery('SELECT u.id, u.created_at FROM users u ORDER BY u.created_at').paginate({}, { isCursor: true }), {
+      name: 'TypeError',
+      message: `${SIGNATURE}.paginate() moves the ORDER BY of the statement out of the derived table, ${OUTSIDE_NAMES}: order by an alias or a position of the result, not by an aggregate, a window or a qualified name, or use .sort()`,
+    });
+    assert.doesNotThrow(() => createQuery('SELECT u.id, u.created_at FROM users u ORDER BY u.created_at').paginate({}));
+  });
+
+  test('wraps a statement that needs a derived table once, and puts the cursor beside the filter outside it', async () => {
+    const steps = (query, cursor) => query.sort(STATUS_SCHEMA, {}).paginate({ limit: 1, cursor }, { isCursor: true });
+    const cursor = await readNextCursor(steps(createQuery(GROUPED_BODY)), STATUS_ROWS, STATUS_FIELDS);
+    const db = createFakeDb({ rows: STATUS_ROWS, fields: STATUS_FIELDS });
+
+    await execute(steps(createQuery(GROUPED_BODY)), db);
+    await execute(steps(addFilter(createQuery(GROUPED_BODY)), cursor), db);
+
+    assert.deepEqual(readStatements(db), [
+      `${WRAPPED_GROUPED} ORDER BY status ASC ${CURSOR_PAGE}`,
+      `${COUNT_HEAD}${GROUPED_BODY}) q`,
+      `${WRAPPED_GROUPED} WHERE (status = :filter_status) AND (status > :pagination_cursor_0) ORDER BY status ASC ${CURSOR_PAGE}`,
+      `${COUNT_HEAD}${WRAPPED_GROUPED} ${WHERE}) q`,
+    ]);
+    assert.equal(db.calls[2].binding.pagination_cursor_0, 'active');
+  });
+
+  test('getAll() is what reply.list() takes: the list of cursor-pagination.js sends nextCursor, and null on the last page', async (t) => {
+    const fastify = await buildTestApp();
+    const schema = createSchema(FEED_SCHEMA, cursorPaginationSchema)
+      .query(['limit', 'cursor'])
+      .response(HTTP_STATUS.OK, { data: ['id', 'firstName', 'status', 'createdAt'], format: 'array' })
+      .build();
+    const pages = await Promise.all([FEED_ROWS, FEED_ROWS.slice(0, 1)].map(async (rows) => {
+      const query = createQuery(LIST_SQL).sort(FEED_SCHEMA, {}).paginate({ limit: 2 }, { isCursor: true });
+
+      await execute(query, createFakeDb({ rows, total: rows.length }));
+
+      return query.getAll();
+    }));
+
+    t.after(() => fastify.close());
+    fastify.get('/api/v1/query-probe/feed/:page', { schema, security: PUBLIC }, (request, reply) => reply.list(pages[Number(request.params.page)]));
+
+    const [first, last] = await Promise.all([0, 1].map((page) => fastify.inject(`/api/v1/query-probe/feed/${page}`)));
+
+    assert.equal(first.statusCode, HTTP_STATUS.OK, first.body);
+    assert.deepEqual(first.json().pagination, {
+      total: 3,
+      limit: 2,
+      nextCursor: pages[0].pagination.nextCursor,
+      canLoadMore: true,
+    });
+    assert.deepEqual(first.json().data.map((row) => row.id), FEED_ROWS.slice(0, 2).map((row) => row.id));
+    assert.deepEqual(last.json().pagination, {
+      total: 1,
+      limit: 2,
+      nextCursor: null,
+      canLoadMore: false,
     });
   });
 });

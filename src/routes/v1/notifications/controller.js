@@ -13,7 +13,7 @@ import {
   notificationFeed,
 } from '#modules/notifications/notifications.service.js';
 import { enumOf } from '#schemas/common/field.js';
-import * as paginationSchema from '#schemas/common/pagination.js';
+import * as cursorPaginationSchema from '#schemas/common/cursor-pagination.js';
 import * as notificationSchema from '#schemas/entity/notification.js';
 import { UUID_LENGTH } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
@@ -43,13 +43,13 @@ export async function getNotifications(request, reply) {
   return reply.list(await listNotifications(request.user.id, request.query));
 }
 
-export const getNotificationsSchema = createSchema(notificationSchema, paginationSchema)
+export const getNotificationsSchema = createSchema(notificationSchema, cursorPaginationSchema)
   .meta({
     tags: TAGS,
     summary: 'List the notifications of the user, the newest first',
     description: `${INBOX_RULE}. Each is written at the read in the language of the profile of the user, and names a moment in the time zone of the profile`,
   })
-  .query(['isRead', 'sort', 'limit', 'offset'])
+  .query(['isRead', 'sort', 'limit', 'cursor'])
   .response(HTTP_STATUS.OK, { data: Object.keys(notificationSchema.properties), format: 'array' })
   .defaultResponses()
   .build();

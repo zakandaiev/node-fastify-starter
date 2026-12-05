@@ -1,3 +1,4 @@
+import { encodeCursor, readCursorOrders } from '#core/db/cursor.js';
 import { assertRouteContract } from '#core/schema/route.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
@@ -56,6 +57,9 @@ const FIELDS = Object.freeze(['id', 'type', 'title', 'body', 'url', 'isRead', 'r
 const CHANNEL_FIELDS = Object.freeze(['channel', 'isMutable', 'isMuted', 'isReachable']);
 const LIST_ORDER = freezeDeep({ enum: ['newest'], default: 'newest' });
 
+const INBOX_ORDER = readCursorOrders(notificationSchema.sort, notificationSchema.properties, 'inbox').get('newest');
+const PAGE_CURSOR = encodeCursor(INBOX_ORDER, { id: uuidv7(), createdAt: new Date() });
+
 // Every route takes any signed-in user: past the guard, each goes to the database.
 const REQUESTS = freezeDeep([
   ['GET /', { method: 'GET', url: NOTIFICATIONS_URL }],
@@ -78,7 +82,8 @@ const WRONG_REQUESTS = freezeDeep([
   ['GET / of a read flag that is no boolean', { url: `${NOTIFICATIONS_URL}?isRead=maybe` }, INVALID],
   ['GET / of an order it does not know', { url: `${NOTIFICATIONS_URL}?sort=oldest` }, INVALID],
   ['GET / of a page of no rows', { url: `${NOTIFICATIONS_URL}?limit=0` }, INVALID],
-  ['GET / past the deepest page', { url: `${NOTIFICATIONS_URL}?offset=10001` }, INVALID],
+  ['GET / of a cursor longer than a page writes', { url: `${NOTIFICATIONS_URL}?cursor=${'a'.repeat(2049)}` }, INVALID],
+  ['GET / of a cursor of astral characters, within maxLength as code points and past it as UTF-16 units', { url: `${NOTIFICATIONS_URL}?cursor=${encodeURIComponent('😀'.repeat(1100))}` }, INVALID],
   ['PUT /:id/read of no UUID', { method: 'PUT', url: `${NOTIFICATIONS_URL}/${BAD_ID}/read` }, NOT_FOUND],
   ['PUT /:id/read of a UUID in capitals', { method: 'PUT', url: `${NOTIFICATIONS_URL}/${CAPITAL_ID}/read` }, NOT_FOUND],
 ]);
@@ -177,7 +182,7 @@ describe('routes of notifications with a service down', () => {
     const requests = [
       ...REQUESTS,
       ...STREAM_REQUESTS,
-      ['GET / of the unread ones, a page deep', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=false&sort=newest&limit=5&offset=5` }],
+      ['GET / of the unread ones, a page deep', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=false&sort=newest&limit=5&cursor=${PAGE_CURSOR}` }],
       ['GET / of the read ones', { method: 'GET', url: `${NOTIFICATIONS_URL}?isRead=true` }],
     ];
     const responses = await injectAs(fastify, issueFor(fastify), requests);
@@ -232,7 +237,7 @@ describe('routes of notifications: what they say', () => {
         ['query', 'isRead', false],
         ['query', 'sort', false],
         ['query', 'limit', false],
-        ['query', 'offset', false],
+        ['query', 'cursor', false],
       ]],
       [`GET ${CHANNELS_URL}`, []],
       [`GET ${STREAM_URL}`, [['header', 'last-event-id', false]]],
@@ -249,6 +254,8 @@ describe('routes of notifications: what they say', () => {
       [`PUT ${DOCUMENTED_READ_URL}`, ['204']],
     ]);
     assert.deepEqual(readJsonSchema(list.responses['200']).properties.data, rows);
+    assert.deepEqual(Object.keys(readJsonSchema(list.responses['200']).properties.pagination.properties), ['total', 'limit', 'nextCursor', 'canLoadMore']);
+    assert.deepEqual(pick(list.parameters.find(({ name }) => name === 'cursor').schema, ['type', 'maxLength']), { type: 'string', maxLength: 2048 });
     assert.deepEqual(Object.keys(operations.find(([name]) => name === `GET ${STREAM_URL}`)[1].responses['200'].content), [MEDIA_TYPE.EVENT_STREAM]);
     assert.deepEqual(Object.keys(notificationSchema.properties), FIELDS);
     assert.deepEqual(Object.keys(channelItems.properties), CHANNEL_FIELDS);

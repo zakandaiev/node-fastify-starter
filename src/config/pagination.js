@@ -5,4 +5,7 @@ export const PAGINATION = Object.freeze({
 
   // MariaDB reads and throws away every row an OFFSET skips: a client must not choose how deep that goes.
   maxOffset: 10_000,
+
+  // A cursor carries the order keys of the last row of a page: a row whose keys encode longer fails its read.
+  maxCursorLength: 2048,
 });

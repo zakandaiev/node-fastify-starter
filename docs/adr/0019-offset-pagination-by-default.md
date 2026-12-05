@@ -20,4 +20,4 @@ the cost of the database reading every row it skips.
 ## Consequences
 
 - `maxOffset` bounds what a deep page costs.
-- The core has no cursor pagination: a feed that needs one adds it.
+- A feed without page numbers, such as the inbox, pages by cursor instead: `.paginate(payload, { isCursor: true })`.

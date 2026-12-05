@@ -27,6 +27,9 @@ const VALUE_SEPARATOR = '=';
 // Only the path of it is ever written: any http address would do.
 const URL_PATH_BASE = 'http://path.invalid';
 
+// The alphabet alone: decodeBase64Url() also checks that a text is the one spelling of its bytes.
+export const BASE64URL_REGEXP = /^[A-Za-z0-9_-]*$/;
+
 function toBytes(value, name) {
   if (isString(value)) {
     return Buffer.from(value, UTF8);

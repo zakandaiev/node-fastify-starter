@@ -235,15 +235,32 @@ function startHeldCleanup(t) {
   return { taken: taken.promise, release: () => released.resolve(true), cleaning };
 }
 
-function pageOf(total, { limit, offset }) {
+function pageOf(total, { limit = 20, nextCursor = null } = {}) {
   return {
     total,
     limit,
-    offset,
-    totalPages: Math.ceil(total / limit),
-    currentPage: Math.floor(offset / limit) + 1,
-    canLoadMore: offset + limit < total,
+    nextCursor,
+    canLoadMore: nextCursor !== null,
   };
+}
+
+// A cursor that does not move on would walk for ever: past this many pages the walk fails instead.
+const WALK_MAX_PAGES = 20;
+
+// The pages of a walk of the list, each read with the nextCursor of the one before, to the last.
+async function walkPages(fastify, device, query, cursor = null, pages = []) {
+  assert.ok(pages.length < WALK_MAX_PAGES, `the walk of ${query} has not ended after ${WALK_MAX_PAGES} pages`);
+
+  const suffix = cursor === null
+    ? ''
+    : `&cursor=${cursor}`;
+  const response = await send(fastify, device, listRequest(`${query}${suffix}`));
+  const walked = [...pages, response];
+  const { nextCursor } = response.json().pagination;
+
+  return nextCursor === null
+    ? walked
+    : walkPages(fastify, device, query, nextCursor, walked);
 }
 
 describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, () => {
@@ -265,7 +282,7 @@ describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, (
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual(body.data, pickIndexes(listed, NEWEST_FIRST));
     assert.deepEqual(body.data.map((item) => Object.keys(item).toSorted()), body.data.map(() => FIELDS));
-    assert.deepEqual(body.pagination, pageOf(LISTED.length, { limit: 20, offset: 0 }));
+    assert.deepEqual(body.pagination, pageOf(LISTED.length));
     assert.deepEqual(body.sort, [{
       label: 'Newest first',
       value: 'newest',
@@ -306,21 +323,17 @@ describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, (
     assert.deepEqual(readData(await send(fastify, english.device, listRequest())), pickIndexes(await describeRows(fastify, englishIds, { locale: LOCALE.UK, timezone: KYIV }), NEWEST_FIRST));
   });
 
-  test('gives the read ones or the unread ones by isRead, and a page at a time, its total counted after the filter', async (t) => {
+  test('gives the read ones or the unread ones by isRead, its total counted after the filter, and drops the offset of an older client for the first page', async (t) => {
     const fastify = await openRouteApp(t, testDb);
     const user = await signInUser(fastify);
     const ids = await insertAll(fastify, user.userId, LISTED);
     const listed = await describeRows(fastify, ids, user);
     const unread = NEWEST_FIRST.filter((index) => index !== READ_INDEX);
     const pages = [
-      ['?isRead=true', [READ_INDEX], pageOf(1, { limit: 20, offset: 0 })],
-      ['?isRead=false', unread, pageOf(unread.length, { limit: 20, offset: 0 })],
-      ['?sort=newest', NEWEST_FIRST, pageOf(LISTED.length, { limit: 20, offset: 0 })],
-      ['?limit=2', NEWEST_FIRST.slice(0, 2), pageOf(LISTED.length, { limit: 2, offset: 0 })],
-      ['?limit=2&offset=2', NEWEST_FIRST.slice(2, 4), pageOf(LISTED.length, { limit: 2, offset: 2 })],
-      ['?limit=2&offset=4', NEWEST_FIRST.slice(4), pageOf(LISTED.length, { limit: 2, offset: 4 })],
-      ['?isRead=false&limit=3&offset=3', unread.slice(3), pageOf(unread.length, { limit: 3, offset: 3 })],
-      ['?offset=10', [], pageOf(LISTED.length, { limit: 20, offset: 10 })],
+      ['?isRead=true', [READ_INDEX], pageOf(1)],
+      ['?isRead=false', unread, pageOf(unread.length)],
+      ['?sort=newest', NEWEST_FIRST, pageOf(LISTED.length)],
+      ['?offset=4', NEWEST_FIRST, pageOf(LISTED.length)],
     ];
     const responses = await mapSeries(pages, ([query]) => send(fastify, user.device, listRequest(query)));
 
@@ -331,12 +344,47 @@ describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, (
     assert.deepEqual(responses.slice(0, 2).map((response) => response.json().filters[0].value), [true, false]);
   });
 
+  test('gives a page at a time from where the cursor of the page before points, across two rows made at one moment, the total on every page', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const user = await signInUser(fastify);
+    const ids = await insertAll(fastify, user.userId, LISTED);
+    const listed = await describeRows(fastify, ids, user);
+    const unread = NEWEST_FIRST.filter((index) => index !== READ_INDEX);
+    const [all, ofUnread] = await mapSeries(['?limit=2', '?isRead=false&limit=3'], (query) => walkPages(fastify, user.device, query));
+
+    assert.deepEqual(all.map((response) => readData(response)), [NEWEST_FIRST.slice(0, 2), NEWEST_FIRST.slice(2, 4), NEWEST_FIRST.slice(4)].map((indexes) => pickIndexes(listed, indexes)));
+    assert.deepEqual(ofUnread.map((response) => readData(response)), [unread.slice(0, 3), unread.slice(3)].map((indexes) => pickIndexes(listed, indexes)));
+    assert.deepEqual(all.map((response) => response.json().pagination), all.map((response, index) => pageOf(LISTED.length, {
+      limit: 2,
+      nextCursor: index < all.length - 1
+        ? response.json().pagination.nextCursor
+        : null,
+    })));
+    assert.deepEqual(ofUnread.map((response) => response.json().pagination.total), [unread.length, unread.length]);
+  });
+
+  test('answers 422 VALIDATION_ERROR to a cursor no page wrote and to one longer than a page writes, and reads only the own rows past the place the cursor of another user marks', async (t) => {
+    const fastify = await openRouteApp(t, testDb);
+    const [user, stranger] = await mapSeries([1, 2], () => signInUser(fastify));
+    const ids = await insertAll(fastify, user.userId, LISTED);
+
+    await insertAll(fastify, stranger.userId, LISTED);
+
+    const [firstOfStranger] = await walkPages(fastify, stranger.device, '?limit=2');
+    const refused = await mapSeries(['not-a-cursor', 'a'.repeat(2049)], (cursor) => send(fastify, user.device, listRequest(`?cursor=${cursor}`)));
+    const crossed = await send(fastify, user.device, listRequest(`?limit=2&cursor=${firstOfStranger.json().pagination.nextCursor}`));
+    const crossedIds = readData(crossed).map((item) => item.id);
+
+    assert.deepEqual(refused.map((response) => [response.statusCode, response.json().code, response.json().validation[0].column]), [[422, 'VALIDATION_ERROR', 'cursor'], [422, 'VALIDATION_ERROR', 'cursor']]);
+    assert.deepEqual([crossedIds.length, crossedIds.every((id) => ids.includes(id)), crossedIds.includes(ids[NEWEST_FIRST[0]])], [2, true, false]);
+  });
+
   test('answers an empty list to a user who has no notification', async (t) => {
     const fastify = await openRouteApp(t, testDb);
     const user = await signInUser(fastify);
     const empty = await send(fastify, user.device, listRequest());
 
-    assert.deepEqual([readData(empty), empty.json().pagination], [[], pageOf(0, { limit: 20, offset: 0 })]);
+    assert.deepEqual([readData(empty), empty.json().pagination], [[], pageOf(0)]);
   });
 
   // Deleted outside the API, the user takes their rows along through the foreign keys, and no version of the cache

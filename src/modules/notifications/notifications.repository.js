@@ -63,7 +63,7 @@ export async function findNotifications(userId, payload) {
   const query = await createQuery(LIST_SQL, toInbox(userId))
     .filter(notificationSchema, payload)
     .sort(notificationSchema, payload)
-    .paginate(payload)
+    .paginate(payload, { isCursor: true })
     .execute();
 
   return query.getAll();

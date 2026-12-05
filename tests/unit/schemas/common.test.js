@@ -32,10 +32,12 @@ import {
   withDescription,
   withoutNull,
 } from '#schemas/common/field.js';
+import * as cursorPaginationSchema from '#schemas/common/cursor-pagination.js';
 import { pagination } from '#schemas/common/pagination.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import { PRIMITIVE_TYPES, primitiveOrList, validation } from '#schemas/common/validation.js';
 import { TIME_ZONE_MAX_LENGTH } from '#utils/date.js';
+import { BASE64URL_REGEXP } from '#utils/encoding.js';
 import { UUID_REGEXP, uuidv7 } from '#utils/id.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { PERSON_NAME_MAX_LENGTH } from '#utils/person.js';
@@ -1082,6 +1084,69 @@ describe('pagination', () => {
   test('freezes the fields of the query and the example to their leaves: every list shares them', () => {
     assert.ok(isDeepFrozen(paginationSchema.properties));
     assert.ok(isDeepFrozen(paginationSchema.example));
+  });
+});
+
+describe('cursor pagination', () => {
+  test('declares the four fields of the block of a list read by a cursor, in its order, and serializes the last page with a null cursor', () => {
+    const { pagination: block } = cursorPaginationSchema;
+    const pages = [
+      {
+        total: 45,
+        limit: 20,
+        nextCursor: 'WyJhYmNkZWZnaCJd',
+        canLoadMore: true,
+      },
+      {
+        total: 45,
+        limit: 20,
+        nextCursor: null,
+        canLoadMore: false,
+      },
+    ];
+
+    assert.deepEqual(Object.keys(block.properties), ['total', 'limit', 'nextCursor', 'canLoadMore']);
+    assert.deepEqual(readTypes(block.properties), {
+      total: 'integer',
+      limit: 'integer',
+      nextCursor: ['string', 'null'],
+      canLoadMore: 'boolean',
+    });
+    pages.forEach((page) => assert.deepEqual(serialize(block, page), page));
+  });
+
+  test('gives a list query the limit of pagination.js and a cursor as long as the config takes, with no offset', () => {
+    const { properties } = cursorPaginationSchema;
+
+    assert.deepEqual(Object.keys(properties), ['limit', 'cursor']);
+    assert.equal(properties.limit, paginationSchema.properties.limit);
+    assert.deepEqual(omit(properties.cursor, ['description']), {
+      type: 'string',
+      maxLength: PAGINATION_CONFIG.maxCursorLength,
+      pattern: BASE64URL_REGEXP.source,
+    });
+    assert.ok(isNonEmptyString(properties.cursor.description));
+    assert.deepEqual(cursorPaginationSchema.example, { limit: PAGINATION_CONFIG.defaultLimit });
+  });
+
+  test('takes a cursor as long as the config allows and refuses with 422 a longer one and one with a character no base64url text has, an astral one within maxLength included', async (t) => {
+    const responses = await postFields(t, cursorPaginationSchema.properties, [
+      { cursor: 'a'.repeat(PAGINATION_CONFIG.maxCursorLength) },
+      { cursor: 'a'.repeat(PAGINATION_CONFIG.maxCursorLength + 1) },
+      { cursor: '😀'.repeat(PAGINATION_CONFIG.maxCursorLength / 2 + 1) },
+      { cursor: 'Zm9v+/==' },
+    ]);
+
+    assert.equal(responses[0].statusCode, 200, responses[0].body);
+    assert.deepEqual(responses.slice(1).map((response) => readFailures(response)), [
+      [['cursor', 'maxLength']],
+      [['cursor', 'pattern']],
+      [['cursor', 'pattern']],
+    ]);
+  });
+
+  test('freezes its fields, its example and its block to their leaves', () => {
+    [cursorPaginationSchema.properties, cursorPaginationSchema.example, cursorPaginationSchema.pagination].forEach((part) => assert.ok(isDeepFrozen(part)));
   });
 });
 

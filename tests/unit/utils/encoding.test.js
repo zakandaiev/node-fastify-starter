@@ -1,4 +1,5 @@
 import {
+  BASE64URL_REGEXP,
   decodeBase64Url,
   decodeFormValue,
   decodeHex,
@@ -124,6 +125,16 @@ describe('encodeBase64Url', () => {
   test('rejects what is neither a string, a Buffer nor a Uint8Array', () => {
     NOT_BYTES.forEach((value) => {
       assert.throws(() => encodeBase64Url(value), { name: 'TypeError', message: /^encodeBase64Url\(value\) requires/ });
+    });
+  });
+});
+
+describe('BASE64URL_REGEXP', () => {
+  test('matches what encodeBase64Url writes, the empty text and the whole alphabet, and nothing with another character', () => {
+    BYTE_SAMPLES.forEach((bytes) => assert.match(encodeBase64Url(bytes), BASE64URL_REGEXP));
+    assert.match(BASE64URL_ALPHABET.join(''), BASE64URL_REGEXP);
+    ['+', '/', '=', ' ', 'Zm9v=', 'Zm9v\n', LOW_BYTE_BASE64URL, FULLWIDTH_DIGITS, '😀', NUL].forEach((text) => {
+      assert.doesNotMatch(text, BASE64URL_REGEXP, JSON.stringify(text));
     });
   });
 });

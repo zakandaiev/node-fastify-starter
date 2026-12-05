@@ -1,9 +1,16 @@
 import { assertCacheTables, assertCacheTtl, wrapCache } from '#core/cache/index.js';
 import { bindSql } from '#core/db/binding.js';
+import {
+  buildKeysetCondition,
+  CURSOR_BINDING_PREFIX,
+  decodeCursor,
+  encodeCursor,
+  readCursorOrders,
+} from '#core/db/cursor.js';
 import { describeColumn } from '#core/db/error.js';
 import { buildFilter, readFilterColumns, readFilterPlaceholders } from '#core/db/filter.js';
 import { getDb, invalidateAfterWrite } from '#core/db/index.js';
-import { buildPagination, readPage } from '#core/db/pagination.js';
+import { buildCursorPagination, buildPagination, readPage } from '#core/db/pagination.js';
 import { buildSort, readSortEntries } from '#core/db/sort.js';
 import {
   appendToWhere,
@@ -37,9 +44,12 @@ const STEP = Object.freeze({
   PAGINATE: 'paginate()',
 });
 
+const CURSOR_STEP = 'paginate(payload, { isCursor: true })';
+
 const PAGE_LIMIT_KEY = 'pagination_limit';
 const PAGE_OFFSET_KEY = 'pagination_offset';
 const PAGE_SQL = `:${PAGE_LIMIT_KEY} OFFSET :${PAGE_OFFSET_KEY}`;
+const CURSOR_PAGE_SQL = `:${PAGE_LIMIT_KEY}`;
 
 const TABLE_NAMES = Object.freeze(Object.values(TABLE));
 
@@ -79,6 +89,8 @@ function createState(sql, binding, { isTimeLimited, signal }) {
     isWrapped: false,
     sort: null,
     page: null,
+    isCursor: false,
+    keyset: null,
     isExecuted: false,
     result: null,
   };
@@ -156,8 +168,31 @@ function assertOwnBinding(state, names, step) {
   return true;
 }
 
-function toPageBinding({ limit, offset }) {
-  return { [PAGE_LIMIT_KEY]: limit, [PAGE_OFFSET_KEY]: offset };
+function assertPageBinding(state, isCursor) {
+  if (!isCursor) {
+    return assertOwnBinding(state, [PAGE_LIMIT_KEY, PAGE_OFFSET_KEY], STEP.PAGINATE);
+  }
+
+  assertOwnBinding(state, [PAGE_LIMIT_KEY], STEP.PAGINATE);
+
+  const taken = Object.keys(state.binding).find((name) => name.startsWith(CURSOR_BINDING_PREFIX));
+
+  if (taken !== undefined) {
+    throw new TypeError(`${SIGNATURE}.${CURSOR_STEP} binds the names that start with ${CURSOR_BINDING_PREFIX}, and the binding of the query has :${taken}: give that key of the binding another name`);
+  }
+
+  return true;
+}
+
+// One row past a page read by a cursor: it tells whether another page follows.
+function toPageBinding({ page, isCursor, keyset }) {
+  if (page === null) {
+    return {};
+  }
+
+  return isCursor
+    ? { [PAGE_LIMIT_KEY]: page.limit + 1, ...keyset.binding }
+    : { [PAGE_LIMIT_KEY]: page.limit, [PAGE_OFFSET_KEY]: page.offset };
 }
 
 function assertFilterColumns(schema) {
@@ -211,6 +246,23 @@ function addFilter(state, schema, payload, options) {
   return true;
 }
 
+// At the second of sort() and paginate(), before any statement: a cursor is read against the order the page walks.
+function prepareCursor(state) {
+  if (!state.isCursor || state.sort === null) {
+    return false;
+  }
+
+  const orders = readCursorOrders(state.sort.entries, state.sort.properties, `${SIGNATURE}.${CURSOR_STEP}`);
+  const order = orders.get(state.sort.sort.find((entry) => entry.isChecked).value);
+  const { cursor } = state.page;
+
+  state.keyset = cursor === null
+    ? { order, condition: null, binding: {} }
+    : { order, ...buildKeysetCondition(order, decodeCursor(cursor, order)) };
+
+  return true;
+}
+
 function addSort(state, schema, payload) {
   takeReadStep(state, STEP.SORT);
   assertEditableSelect(state.sql, `${SIGNATURE}.${STEP.SORT}`);
@@ -222,19 +274,31 @@ function addSort(state, schema, payload) {
     assertSortOrders(entries);
   }
 
-  state.sort = { ...sort, entries };
+  state.sort = { ...sort, entries, properties: schema.properties };
+  prepareCursor(state);
 
   return true;
 }
 
-function addPage(state, payload) {
+function addPage(state, payload, { isCursor }) {
   takeReadStep(state, STEP.PAGINATE, { isLockRefused: true });
-  assertCountableSelect(state.sql, `${SIGNATURE}.${STEP.PAGINATE}`);
 
-  const page = readPage(payload);
+  if (!isBoolean(isCursor)) {
+    throw new TypeError(`${SIGNATURE}.paginate(payload, { isCursor }) requires isCursor to be a boolean`);
+  }
 
-  assertOwnBinding(state, Object.keys(toPageBinding(page)), STEP.PAGINATE);
+  const assertStatement = isCursor
+    ? assertWrappableSelect
+    : assertCountableSelect;
+
+  assertStatement(state.sql, `${SIGNATURE}.${STEP.PAGINATE}`);
+
+  const page = readPage(payload, { isCursor });
+
+  assertPageBinding(state, isCursor);
   state.page = page;
+  state.isCursor = isCursor;
+  prepareCursor(state);
 
   return true;
 }
@@ -249,36 +313,50 @@ function applyFilter(sql, condition, isWrapped) {
     : appendToWhere(target, condition);
 }
 
-function buildSql({
-  sql,
-  filter,
-  isWrapped,
-  sort,
-  page,
-}) {
-  const filtered = applyFilter(sql, filter?.condition ?? null, isWrapped);
-  const orderBy = sort?.orderBy ?? null;
+function orderAndCut(sql, orderBy, pageSql) {
   const ordered = orderBy === null
-    ? filtered
-    : replaceOrderBy(filtered, orderBy);
+    ? sql
+    : replaceOrderBy(sql, orderBy);
 
-  return page === null
+  return pageSql === null
     ? ordered
-    : replacePagination(ordered, PAGE_SQL);
+    : replacePagination(ordered, pageSql);
 }
 
+function buildPlainSql({ sort, page }, filtered) {
+  const pageSql = page === null
+    ? null
+    : PAGE_SQL;
+
+  return orderAndCut(filtered, sort?.orderBy ?? null, pageSql);
+}
+
+// In a derived table whatever the payload: the condition of a cursor names the columns of the result, as the
+// ORDER BY outside does.
+function buildCursorSql({ isWrapped, sort, keyset }, filtered) {
+  const outer = isWrapped
+    ? filtered
+    : wrapSelect(filtered);
+  const keyed = keyset.condition === null
+    ? outer
+    : appendToWhere(outer, keyset.condition);
+
+  return orderAndCut(keyed, sort.orderBy, CURSOR_PAGE_SQL);
+}
+
+// The count takes the filter and not the cursor: the total is that of the whole list.
 function buildStatement(state) {
-  const sql = buildSql(state);
-  const pageBinding = state.page === null
-    ? {}
-    : toPageBinding(state.page);
+  const filtered = applyFilter(state.sql, state.filter?.condition ?? null, state.isWrapped);
+  const sql = state.isCursor
+    ? buildCursorSql(state, filtered)
+    : buildPlainSql(state, filtered);
 
   return {
     sql,
-    binding: { ...state.binding, ...state.filter?.binding, ...pageBinding },
+    binding: { ...state.binding, ...state.filter?.binding, ...toPageBinding(state) },
     countSql: state.page === null
       ? null
-      : buildCountSql(sql),
+      : buildCountSql(filtered),
   };
 }
 
@@ -338,9 +416,13 @@ function toCacheKey({ sql, binding, countSql }) {
   return objectHash({ sql: marked, values, isPaginated: countSql !== null });
 }
 
-// The values of a text filter are an unbounded space: a read with one in effect is not cached.
+function hasUnboundedValues({ filter, keyset }) {
+  return filter?.hasText === true || (keyset?.condition ?? null) !== null;
+}
+
+// The values of a text filter and of a cursor are an unbounded space: a read with one in effect is not cached.
 function runSelect(db, state, statement, options) {
-  if (state.cache === null || state.filter?.hasText) {
+  if (state.cache === null || hasUnboundedValues(state)) {
     return runRead(db, statement, options);
   }
 
@@ -356,9 +438,28 @@ async function runWrite(db, state, statement, options) {
   return toResult(main, count);
 }
 
+function cutCursorPage({ page, keyset }, result) {
+  if (result.rows.length <= page.limit) {
+    return { ...result, nextCursor: null };
+  }
+
+  const rows = result.rows.slice(0, page.limit);
+
+  return {
+    ...result,
+    rows,
+    affectedRows: rows.length,
+    nextCursor: encodeCursor(keyset.order, rows.at(-1)),
+  };
+}
+
 async function runQuery(state) {
   if (state.isExecuted) {
     throw new TypeError(`${SIGNATURE}.execute() runs once: build another query to run the statement again`);
+  }
+
+  if (state.isCursor && state.sort === null) {
+    throw new TypeError(`${SIGNATURE}.${CURSOR_STEP} requires .sort(): a cursor marks a place in the order of the rows`);
   }
 
   state.isExecuted = true;
@@ -369,10 +470,13 @@ async function runQuery(state) {
     isTimeLimited: state.isTimeLimited || (state.isSelect && state.cache !== null),
     signal: state.signal,
   });
-
-  state.result = state.isSelect
+  const result = state.isSelect
     ? await runSelect(db, state, statement, options)
     : await runWrite(db, state, statement, options);
+
+  state.result = state.isCursor
+    ? cutCursorPage(state, result)
+    : result;
 
   return true;
 }
@@ -428,10 +532,14 @@ function readSort(state) {
 }
 
 function readPagination(state) {
-  const { total } = readResult(state, 'getPagination()');
+  const { total, nextCursor } = readResult(state, 'getPagination()');
 
-  return state.page === null
-    ? null
+  if (state.page === null) {
+    return null;
+  }
+
+  return state.isCursor
+    ? buildCursorPagination({ limit: state.page.limit, total, nextCursor })
     : buildPagination({ ...state.page, total });
 }
 
@@ -479,8 +587,8 @@ export function createQuery(sql, binding = {}, { isTimeLimited = false, signal }
 
       return query;
     },
-    paginate(payload) {
-      addPage(state, payload);
+    paginate(payload, { isCursor = false } = {}) {
+      addPage(state, payload, { isCursor });
 
       return query;
     },
