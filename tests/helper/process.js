@@ -2,9 +2,11 @@ import { readSystemEnv } from '#config/env.js';
 import { absPath } from '#config/path.js';
 import { spawn } from 'node:child_process';
 import {
+  cp,
   mkdtemp,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import net from 'node:net';
@@ -15,6 +17,10 @@ import { execPath } from 'node:process';
 const PROCESS_TIMEOUT_MS = 15000;
 const REMOVE_RETRIES = 10;
 const REMOVE_RETRY_DELAY_MS = 100;
+
+const PROJECT_ENTRIES = Object.freeze(['package.json', 'eslint.config.js', 'jsconfig.json', 'migrations', 'public', 'scripts', 'src', 'tests']);
+const NODE_MODULES = 'node_modules';
+const JUNCTION = 'junction';
 
 const STOP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);
 
@@ -54,6 +60,18 @@ export async function createWorkDir(t, envFile) {
   return directory;
 }
 
+// What the code and its tests read, in a working directory of its own; node_modules is linked, as a junction: Windows
+// makes one without the rights a symbolic link needs. The code of a copy runs in a child process alone: imported here,
+// it would load a second set of every module of the project.
+export async function createProjectCopy(t, envFile) {
+  const directory = await createWorkDir(t, envFile);
+
+  await Promise.all(PROJECT_ENTRIES.map((entry) => cp(nodePath.join(absPath.root, entry), nodePath.join(directory, entry), { recursive: true })));
+  await symlink(nodePath.join(absPath.root, NODE_MODULES), nodePath.join(directory, NODE_MODULES), JUNCTION);
+
+  return directory;
+}
+
 export function getFreePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -79,8 +97,8 @@ function collectOutput(child) {
 // Only system variables are inherited: an APP_* of the developer's shell must not leak into the child.
 // Two variables of the test runner are left out as well: with NODE_TEST_CONTEXT a child that uses node:test writes
 // the wire format of the runner instead of its report, with FORCE_COLOR (set when the runner prints to a terminal) it colours it.
-export function startNode(script, { args = [], cwd, env = {} } = {}) {
-  const child = spawn(execPath, [nodePath.join(absPath.root, script), ...args], {
+function spawnNode(nodeArgs, { cwd, env = {} } = {}) {
+  const child = spawn(execPath, nodeArgs, {
     cwd,
     env: {
       ...readSystemEnv(),
@@ -116,24 +134,46 @@ export function startNode(script, { args = [], cwd, env = {} } = {}) {
   return node;
 }
 
+// The root is where the script is found: a copy of the project runs the scripts of its own.
+export function startNode(script, { args = [], root = absPath.root, ...options } = {}) {
+  return spawnNode([nodePath.join(root, script), ...args], options);
+}
+
 // For a process that must exit by itself: one that keeps running fails the test instead of hanging it.
-export async function runNode(script, options) {
-  const node = startNode(script, options);
+async function waitForExit(node, name, timeoutMs, end = () => node.child.kill('SIGKILL')) {
   let isTimedOut = false;
 
   const timer = setTimeout(() => {
     isTimedOut = true;
-    node.child.kill('SIGKILL');
-  }, PROCESS_TIMEOUT_MS);
+    end();
+  }, timeoutMs);
   const result = await node.exit;
 
   clearTimeout(timer);
 
   if (isTimedOut) {
-    throw new Error(`${script} did not exit within ${PROCESS_TIMEOUT_MS} ms:\n${result.stdout}${result.stderr}`);
+    throw new Error(`${name} did not exit within ${timeoutMs} ms:\n${result.stdout}${result.stderr}`);
   }
 
   return result;
+}
+
+export function runNode(script, options) {
+  return waitForExit(startNode(script, options), script, PROCESS_TIMEOUT_MS);
+}
+
+// Test files run by a runner of their own, in the working directory of another project, such as a copy of this one: each
+// test has testTimeoutMs, the run timeoutMs, and concurrency files run at once. At the deadline the runner gets SIGTERM,
+// which cancels its files: on Linux and macOS a SIGKILL would leave them running, only Windows ends them with it.
+export function runNodeTests(files, {
+  timeoutMs,
+  testTimeoutMs,
+  concurrency,
+  ...options
+}) {
+  const node = spawnNode(['--test', `--test-timeout=${testTimeoutMs}`, `--test-concurrency=${concurrency}`, ...files], options);
+
+  return waitForExit(node, 'node --test', timeoutMs, () => node.stop());
 }
 
 export function waitForOutput({ child, output }, pattern) {

@@ -151,3 +151,40 @@ describe('readArgs: jobs', () => {
     );
   });
 });
+
+describe('readArgs: modules', () => {
+  const NAMES = ['module', 'singular', 'dry-run'];
+  const SHAPE = 'must be lower-case Latin letters and digits, a letter first and words joined by hyphens, such as invoice-items or invoice-item';
+
+  test('reads the module as the argument without a name, before or after the options', () => {
+    assert.deepEqual(readArgs(NAMES, ['invoices']), { module: 'invoices' });
+    assert.deepEqual(readArgs(NAMES, ['--dry-run', 'invoice-items', '--singular', 'invoice-item']), {
+      'dry-run': true,
+      module: 'invoice-items',
+      singular: 'invoice-item',
+    });
+    assert.deepEqual(readArgs(NAMES, ['--singular=person', '--', 'people']), { singular: 'person', module: 'people' });
+    assert.deepEqual(readArgs(NAMES, []), {});
+  });
+
+  test('refuses a second argument without a name', () => {
+    assert.throws(
+      () => readArgs(NAMES, ['invoices', 'items']),
+      { message: 'Argument "items" is not expected: the script takes <module> and options with "--"' },
+    );
+  });
+
+  test('refuses a name that is not lower-case words joined by hyphens', () => {
+    ['', 'Invoices', 'invoice_items', 'invoice--items', 'invoices-', '-invoices', '2fa-codes', 'invoice items', 'інвойси'].forEach((name) => {
+      assert.throws(() => readArgs(NAMES, ['--', name]), { message: `<module> ${SHAPE}` }, name);
+      assert.throws(() => readArgs(NAMES, [`--singular=${name}`]), { message: `--singular ${SHAPE}` }, name);
+    });
+    assert.deepEqual(readArgs(NAMES, ['codes-2fa']), { module: 'codes-2fa' });
+  });
+
+  test('refuses an option that npm has taken for itself, and never an argument without a name', () => {
+    assert.throws(() => readArgs(NAMES, ['invoices'], { npm_config_singular: 'invoice' }), /--singular was given to npm, not to the script/);
+    assert.throws(() => readArgs(NAMES, ['invoices'], { npm_config_dry_run: 'true' }), /--dry-run was given to npm, not to the script/);
+    assert.deepEqual(readArgs(NAMES, ['invoices'], { npm_config_module: 'invoices' }), { module: 'invoices' });
+  });
+});

@@ -81,6 +81,8 @@ const ADDRESS_IN_TEXT_REGEXP = /(?<=[A-Za-z][A-Za-z\d+.-]{0,31}):\/\/\S+|(?<=(["
 const FRAME_POSITION_REGEXP = /:\d+:\d+$/;
 const CLOSING_MARKS = Object.freeze([')', ']', '}', "'", '"', '`', '>', ',', '.', ';', ':']);
 
+const PLACEHOLDER_REGEXP = /\{\{([^{}]*)\}\}/g;
+
 const TRUNCATE_SUFFIX = '…';
 const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const CODE_POINT_MAX_LENGTH = 2;
@@ -321,12 +323,35 @@ export function cutAddressTails(value) {
   return toString(value).replace(ADDRESS_IN_TEXT_REGEXP, cutFoundAddress);
 }
 
+// The first code point, not the first unit: a letter outside the basic plane is two units of a string.
+export function capitalize(value) {
+  const text = toString(value);
+  const [first = ''] = text;
+
+  return `${first.toUpperCase()}${text.slice(first.length)}`;
+}
+
 export function toTrimmedText(value) {
   const text = isString(value)
     ? value.trim()
     : '';
 
   return text || null;
+}
+
+// Every "{{…}}" of a template is a placeholder: one without a value is a mistake of the template, never a text to keep.
+export function fillTemplate(template, values) {
+  if (!isString(template) || !isObject(values)) {
+    throw new TypeError('fillTemplate(template, values) requires a string template and an object of values');
+  }
+
+  return template.replace(PLACEHOLDER_REGEXP, (placeholder, key) => {
+    if (!Object.hasOwn(values, key) || !isString(values[key])) {
+      throw new TypeError(`fillTemplate(template, values) has no string value for ${placeholder}`);
+    }
+
+    return values[key];
+  });
 }
 
 export function truncate(value, maxLength, suffix = TRUNCATE_SUFFIX) {

@@ -102,10 +102,11 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 
 ### 4.3 CLI arguments
 
-`readArgs()` (`src/config/arg.js`). Arguments go after `--` (`npm run dev -- --port=5000`), and a flag npm swallowed
+`readArgs()` (`src/config/arg.js`). Options go after `--` (`npm run dev -- --port=5000`), and a flag npm swallowed
 (`npm run migrate:down --dry-run`) is an error. They win over env: `--port` and `--host` (the API listens on
 `127.0.0.1:4173`, the image passes `--host=0.0.0.0`; the worker's health server takes them too); the migrator's
-`--direction`, `--type`, `--names`, `--names-exclude`, `--dry-run` ([§6.7]); the job's `--name` ([§18]).
+`--direction`, `--type`, `--names`, `--names-exclude`, `--dry-run` ([§6.7]); the job's `--name` ([§18]); the module
+generator's `<module>`, an argument without a name that npm passes as it is, `--singular` and `--dry-run` ([§22]).
 
 ### 4.4 Paths
 
@@ -1025,6 +1026,12 @@ The [README](../README.md) lists the scripts.
 - `npm run job` exits `0` when the run is done and `1` when it failed, was refused or was stopped.
 - `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
   terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
+- `make:module <name>` (`scripts/make-module.js`, templates in `scripts/templates/module/`) writes a module of rows each
+  user owns as [RECIPES](RECIPES.md#add-a-module) describes it, and puts its table into the lists kept by hand, each
+  before a fixed anchor. It plans everything first and writes nothing when a list changed its shape or holds the table
+  already, when the table is a word MariaDB reserves (`SQL_RESERVED_WORDS`) or when a file it would write does not parse.
+  Its test generates a module in a copy of the project and runs lint, its tests and those of the lists there: a template
+  that falls behind a convention fails `npm test`.
 
 **Tests**: `node:test` and `fastify.inject()`; no mocks of what runs locally. Each utility and public core function has
 a test; a route, its happy path and main refusal.
@@ -1082,7 +1089,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 28 | `Deprecation` and `Sunset` headers | a recipe: [RECIPES](RECIPES.md#deprecate-a-route) |
 | 29 | Cursor pagination | built: [§6.2] |
 | 31 | Background tasks | a recipe on `enqueueTask()`: [RECIPES](RECIPES.md#add-a-background-task) |
-| 34 | `npm run make:module <name>` | a module scaffolded by the conventions |
+| 34 | `npm run make:module <name>` | built: [§22] |
 | 35 | A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
 | 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
@@ -1317,6 +1324,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§18]: #18-the-scheduler-and-cleanups
 [§19]: #19-time-in-utc
 [§20]: #20-more-on-security
+[§22]: #22-npm-scripts-and-tests
 [§25]: #25-optional-modules
 [§26]: #26-running-in-production
 [§27]: #27-dependencies

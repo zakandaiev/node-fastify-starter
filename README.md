@@ -13,7 +13,7 @@ migrations, Swagger, Docker, CI.
 - A browser frontend on the origin of the API (`/api/v1`).
 - Sign-in through Google, Telegram or another OIDC provider, or from a Mini App of your Telegram bot.
 - Data in MariaDB 12.3 or newer. Redis only speeds things up: the app keeps working without it.
-- Code to read end to end: SQL by hand, JSON Schema in `.js` files, no generated code.
+- Code to read end to end: SQL by hand, JSON Schema in `.js` files, nothing generated at build or run time.
 
 Left out on purpose:
 
@@ -117,7 +117,7 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 
 ## npm scripts
 
-`npm run <name>`; arguments go after `--`: `npm run dev -- --port=5000`.
+`npm run <name>`; options go after `--`: `npm run dev -- --port=5000`.
 
 | Script | What it does |
 |---|---|
@@ -140,6 +140,7 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 | `job` | Runs a scheduled job once: `--name=session.cleanup` |
 | `keygen` | Prints a random key for a JWT secret |
 | `api:index` | Regenerates `docs/CORE-API.md` |
+| `make:module` | Writes a module of rows each user owns, with its tests: `npm run make:module invoices`; `--dry-run`, `--singular=invoice` |
 | `alert:test` | **Sends for real.** A test message to every configured alert channel |
 | `telegram:webhook` | **Changes the bot for real.** Gives Telegram the address and the secret of this app's webhook |
 
@@ -159,11 +160,12 @@ src/
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)
 migrations/             # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds
 public/                 # served at / in dev mode only
-scripts/                # migrate, job, keygen, api-index, alert-test, telegram-webhook
+scripts/                # migrate, job, keygen, api-index, make-module, alert-test, telegram-webhook; templates/
 tests/                  # unit/ without services, integration/ on MariaDB and Redis
 ```
 
-A new module copies from existing ones: [RECIPES.md](docs/RECIPES.md#add-a-module) says which.
+A new module: `npm run make:module <name>` writes one; [RECIPES.md](docs/RECIPES.md#add-a-module) says what it writes and
+how to grow it.
 
 ## Docs
 

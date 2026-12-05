@@ -6,14 +6,21 @@ of `src/core` or `src/utils` is added, changed or removed.
 
 ## Add a module
 
-Copy `notifications` for the reads of rows a user owns, `users` for rows managed for others and `PATCH /me`, `groups`
-for an insert: `src/modules/`, `src/routes/v1/` and their tests.
+`npm run make:module invoices` writes a module of rows each user owns, named by its plural in lower case, words joined
+by hyphens: the migration of its table with a `title`, the entity schema, the repository, the service, the routes of
+`/api/v1/invoices` (list, read, create, change, delete, each `{ auth: true }`) with their tests, and the table in each
+list of step 7. Run it with `--dry-run` first: its first line names the table and the entity, and
+`--singular=invoice` gives a singular the rules of English miss; a real run is undone by deleting the files it created
+and restoring those it changed. Then `npm run migrate:up` and `npm run lint && npm test`. The steps say what it wrote
+and how the module grows, here by `number` and `status`; rows managed for others copy `users` (and its `PATCH /me`), an
+insert by a manager `groups`.
 
 ### 1. The table
 
-`npm run migrate:make -- --names=invoices` makes empty `migrations/<version>_invoices.up.sql` and `.down.sql`:
-write `DROP TABLE invoices;` into the down file, and into the up file the table below, after the
-[rules of a table](GUIDE.md#68-conventions-of-the-schema); the code gives the `id` (`uuidv7()`):
+The generator writes `migrations/<version>_invoices.up.sql` and its `.down.sql` (`DROP TABLE invoices;`); for a table
+by hand `npm run migrate:make -- --names=invoices` makes the pair empty. The up file holds the table below, after the
+[rules of a table](GUIDE.md#68-conventions-of-the-schema), but `number` and `status`, which go in before it is applied;
+the code gives the `id` (`uuidv7()`):
 
 ```sql
 CREATE TABLE invoices (
@@ -31,9 +38,10 @@ CREATE TABLE invoices (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Invoices of users';
 ```
 
-Add the table to `TABLE` of `src/enums/table.js` and to `TABLE_DEPENDENTS` under each table whose delete reaches it by
-`CASCADE` or `SET NULL` (`users` here), each unique index to `UNIQUE_INDEX` of `src/enums/unique-index.js`. Run
-`npm run migrate:up`, then `npm run migrate:verify`: it also reports a constraint the server had to name.
+The table goes into `TABLE` of `src/enums/table.js` and into `TABLE_DEPENDENTS` under each table whose delete reaches
+it by `CASCADE` or `SET NULL` (`users` here), as the generator puts it; each unique index into `UNIQUE_INDEX` of
+`src/enums/unique-index.js`. Run `npm run migrate:up`, then `npm run migrate:verify`: it also reports a constraint the
+server had to name.
 
 ### 2. The entity schema
 
@@ -75,10 +83,12 @@ never from the request.
 
 `invoices.service.js` holds the rules, without HTTP.
 
-- A public function is `async` and checks its arguments first: `assertUuid(id, 'readInvoice({ userId, id })', 'an
+- A public function is `async` and checks its arguments first: `assertUuid(id, 'readInvoice({ userId, id })', 'the
   invoice')` of `#utils/id.js` rejects with a `TypeError`. A refusal is an `AppError(ERROR_CODE.…)`.
-- `PATCH`: `buildPatch(input, { allowed })` (a missing key is kept, `null` clears, nothing is `409 NO_CHANGES`). In
-  `withTransaction()`, lock the row (`SELECT … WHERE id = :id AND user_id = :userId FOR UPDATE`), compare it with
+- A write locks its user first, `lockAccount()` in `withTransaction(fn, SESSION_TRANSACTION)`: a deleted user is `401`
+  and a blocked one `403`, where an insert would fail on the foreign key.
+- `PATCH`: `buildPatch(input, { allowed })` (a missing key is kept, `null` clears, nothing is `409 NO_CHANGES`). Under
+  the lock of the user, lock the row (`SELECT … WHERE id = :id AND user_id = :userId FOR UPDATE`), compare it with
   `diff()` of `#utils/object.js`, and write only what changed, or return the row as it is.
 - A change of users, their groups or sessions runs in `withTransaction(fn, SESSION_TRANSACTION)`: users locked first
   (`lockUsers()`, `lockAccount()`, `lockActorAndUser()`), rights judged under that lock by `assertActorHolds()`, not
@@ -118,10 +128,11 @@ export const postInvoiceSchema = createSchema(invoiceSchema)
 
 ### 7. The tests
 
-Copy the `notifications` or `users` tests of `tests/unit/routes/`, `tests/integration/routes/` (a database per file from
-`createTestDb()`; races with `Promise.all` and `testDb.openKeeper`) and `tests/integration/modules/`, with the helpers
-of `tests/helper/`. `tests/integration/schemas/entity.test.js` gets a case that compares the schema with the table, the
-columns the API hides (`user_id`) listed apart, as `SESSION_UNTOLD_COLUMNS` is. A new name joins the lists kept by hand:
+The generator writes the tests of `tests/unit/routes/`, `tests/integration/routes/` (a database per file from
+`createTestDb()`; a race goes through `Promise.all` and `testDb.openKeeper`) and `tests/integration/modules/`, on the
+helpers of `tests/helper/`, and a case of `tests/integration/schemas/entity.test.js` that compares the schema with the
+table, the columns the API hides (`user_id`) listed apart, as `SESSION_UNTOLD_COLUMNS` is. A name added by hand joins
+the lists kept by hand, as the generator puts the table in them:
 
 - `REPOSITORY_MIGRATIONS` and `REPOSITORY_TABLES` of `tests/helper/migration.js`, in file order; each text column in
   `TEXT_COLLATIONS` (`HUMAN` or `MACHINE`) of `tests/integration/migrations.test.js`;

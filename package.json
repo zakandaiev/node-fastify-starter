@@ -59,6 +59,7 @@
     "job": "node scripts/job.js",
     "keygen": "node scripts/keygen.js",
     "api:index": "node scripts/api-index.js",
+    "make:module": "node scripts/make-module.js",
     "alert:test": "node scripts/alert-test.js",
     "telegram:webhook": "node scripts/telegram-webhook.js",
     "check": "npm run lint && npm test"

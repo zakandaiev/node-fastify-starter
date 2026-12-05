@@ -10,6 +10,8 @@
 !src/
 
 # But not
+scripts/make-module.js
+scripts/templates/
 **/node_modules/
 **/.DS_Store
 **/.env

@@ -2,9 +2,12 @@ import { parseEnv, readEnv } from '#config/env.js';
 import { createConfig } from '#config/index.js';
 import { createUploadConfig } from '#config/upload.js';
 import { uuidv7 } from '#utils/id.js';
-import { freezeDeep } from '#utils/object.js';
+import { freezeDeep, pick } from '#utils/object.js';
 import { tmpdir } from 'node:os';
 import nodePath from 'node:path';
+import { parseEnv as parseEnvText } from 'node:util';
+
+const ENV_QUOTES = Object.freeze(['', '"', '\'']);
 
 // Addresses of the local wdt modules; a real environment (.env, CI) overrides them.
 const SERVICE_ENV = Object.freeze({
@@ -64,6 +67,26 @@ export function createTestEnv(overrides = {}) {
     ...readServiceEnv(),
     ...overrides,
   });
+}
+
+function formatEnvLine(key, value) {
+  const text = String(value);
+  const line = ENV_QUOTES.map((quote) => `${key}=${quote}${text}${quote}`).find((spelling) => parseEnvText(spelling)[key] === text);
+
+  if (line === undefined) {
+    throw new Error(`formatServiceTestEnvFile() has no spelling of ${key} that a .env reads back as it is`);
+  }
+
+  return `${line}\n`;
+}
+
+// The .env of a child process that runs tests of its own, with the services the tests reach wherever .env or the
+// environment moved them: a child gets no APP_* of this process. A bare value of .env ends at "#" and loses its blanks,
+// so each goes in the first spelling that reads back as it is.
+export function formatServiceTestEnvFile() {
+  return Object.entries(pick(createTestEnv(), Object.keys(SERVICE_ENV)))
+    .map(([key, value]) => formatEnvLine(key, value))
+    .join('');
 }
 
 // A section is merged key by key over the defaults of the tests: an override of the log level

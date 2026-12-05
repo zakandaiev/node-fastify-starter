@@ -1214,6 +1214,7 @@
 
 - `PHONE_E164_MAX_LENGTH`
 - `PHONE_RAW_MAX_LENGTH`
+- `capitalize(value)`
 - `convertStringToBytes(value)`
 - `cutAddressTail(value, mark = '')`
 - `cutAddressTails(value)`
@@ -1221,6 +1222,7 @@
 - `escapeHtml(value)`
 - `escapeLikePattern(value)`
 - `escapeRegExp(value)`
+- `fillTemplate(template, values)`
 - `formatBytes(bytes, decimals = BYTES_DECIMALS)`
 - `mask(value, options = {})`
 - `maskEmail(value)`

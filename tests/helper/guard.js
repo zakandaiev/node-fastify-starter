@@ -248,10 +248,11 @@ export function readSpec(fastify) {
   return fastify.inject(`${fastify.config.app.docsPrefix}${SPEC_PATH}`);
 }
 
-// Each operation of the spec under the prefix, by "METHOD /path" as the docs spell it.
+// Each operation of the spec under the prefix, by "METHOD /path" as the docs spell it: /api/v1/devices is not under
+// /api/v1/dev.
 export function listOperations(paths, prefix) {
   return Object.entries(paths)
-    .filter(([path]) => path.startsWith(prefix))
+    .filter(([path]) => path === prefix || path.startsWith(`${prefix}/`))
     .flatMap(([path, operations]) => Object.entries(operations).map(([method, operation]) => [`${method.toUpperCase()} ${path}`, operation]));
 }
 

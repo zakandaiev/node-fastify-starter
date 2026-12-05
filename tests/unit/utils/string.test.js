@@ -1,6 +1,7 @@
 import {
   PHONE_E164_MAX_LENGTH,
   PHONE_RAW_MAX_LENGTH,
+  capitalize,
   convertStringToBytes,
   cutAddressTail,
   cutAddressTails,
@@ -8,6 +9,7 @@ import {
   escapeHtml,
   escapeLikePattern,
   escapeRegExp,
+  fillTemplate,
   formatBytes,
   mask,
   maskEmail,
@@ -635,6 +637,31 @@ describe('cutAddressTails', () => {
   });
 });
 
+describe('capitalize', () => {
+  test('makes the first letter upper case and leaves the rest as it is', () => {
+    assert.equal(capitalize('invoice items'), 'Invoice items');
+    assert.equal(capitalize('iPhone apps'), 'IPhone apps');
+    assert.equal(capitalize('Already'), 'Already');
+    assert.equal(capitalize('їжак'), 'Їжак');
+    assert.equal(capitalize('1st place'), '1st place');
+  });
+
+  test('takes the first code point whole: a letter outside the basic plane is not cut in two', () => {
+    const lower = String.fromCodePoint(0x10428);
+    const upper = String.fromCodePoint(0x10400);
+
+    assert.equal(capitalize(`${lower}x`), `${upper}x`);
+    assert.equal(capitalize(`${GRIN}a`), `${GRIN}a`);
+  });
+
+  test('turns null and undefined into an empty string and converts other values', () => {
+    assert.equal(capitalize(''), '');
+    assert.equal(capitalize(null), '');
+    assert.equal(capitalize(undefined), '');
+    assert.equal(capitalize(true), 'True');
+  });
+});
+
 describe('toTrimmedText', () => {
   test('gives a text without the blanks around it, those inside it kept', () => {
     assert.equal(toTrimmedText('Nightly import'), 'Nightly import');
@@ -644,6 +671,54 @@ describe('toTrimmedText', () => {
 
   test('gives null for a text of blanks alone, an empty one and what is no text', () => {
     ['', '   ', '\n\t', null, undefined, 42, {}, ['Google'], true].forEach((value) => assert.equal(toTrimmedText(value), null, inspect(value)));
+  });
+});
+
+describe('fillTemplate', () => {
+  test('puts the value of each placeholder in its place, as often as it occurs', () => {
+    assert.equal(
+      fillTemplate('export function list{{Plural}}() {\n  return find{{Plural}}(\'{{table}}\');\n}', { Plural: 'Invoices', table: 'invoices' }),
+      'export function listInvoices() {\n  return findInvoices(\'invoices\');\n}',
+    );
+    assert.equal(fillTemplate('{{a}}{{b}}', { a: '1', b: '' }), '1');
+  });
+
+  test('takes a value as it is: the replacement syntax of String.replace means nothing in it', () => {
+    assert.equal(fillTemplate('[{{value}}]', { value: '$& $\' $` $$ $1' }), '[$& $\' $` $$ $1]');
+    assert.equal(fillTemplate('{{outer}}', { outer: '{{inner}}', inner: 'x' }), '{{inner}}');
+  });
+
+  test('leaves a text without placeholders and single braces as they are, a value never used too', () => {
+    const code = ['const { id } = { id: `$', '{key}` };'].join('');
+
+    assert.equal(fillTemplate(code, { unused: 'x' }), code);
+    assert.equal(fillTemplate('', {}), '');
+  });
+
+  test('refuses a placeholder without a string value: a spelling of the template that matches no value is its mistake', () => {
+    [
+      ['{{missing}}', {}],
+      ['{{ table }}', { table: 'invoices' }],
+      ['{{}}', {}],
+      ['{{count}}', { count: 1 }],
+      ['{{toString}}', {}],
+    ].forEach(([template, values]) => {
+      assert.throws(() => fillTemplate(template, values), { name: 'TypeError', message: `fillTemplate(template, values) has no string value for ${template}` }, template);
+    });
+  });
+
+  test('requires a string template and an object of values', () => {
+    [[null, {}], [['{{a}}'], {}], ['{{a}}', null], ['{{a}}', ['x']]].forEach(([template, values]) => {
+      assert.throws(() => fillTemplate(template, values), { name: 'TypeError', message: 'fillTemplate(template, values) requires a string template and an object of values' });
+    });
+  });
+
+  test('reads a hostile template in linear time', () => {
+    const template = '{{'.repeat(HOSTILE_REPEATS);
+    const { result, elapsedMs } = measure(() => fillTemplate(template, {}));
+
+    assert.equal(result, template);
+    assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
   });
 });
 
