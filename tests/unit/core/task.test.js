@@ -1,5 +1,6 @@
 import { createOauthConfig } from '#config/oauth.js';
 import { runPictureTask } from '#core/auth/picture.js';
+import { runRevocationTask } from '#core/auth/revocation.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { OUTBOX_DEDUP_KEY_MAX_LENGTH } from '#core/outbox/index.js';
@@ -15,6 +16,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const TYPE = TASK_TYPE.USER_PROVIDER_PICTURE;
+const REVOKE_TYPE = TASK_TYPE.PROVIDER_TOKEN_REVOKE;
 const TYPE_LIST = Object.values(TASK_TYPE).join(', ');
 // A handler for each type of TASK_TYPE, a type of a module too: a refused map differs from it in one way only.
 const EVERY_TYPE = Object.freeze(Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, runPictureTask])));
@@ -26,6 +28,12 @@ const HANDLERS_SIGNATURE = 'assertWorkerConfig(config, { taskHandlers })';
 const REASON = 'avatar-changed';
 const NOT_COPIED_MESSAGE = 'The picture of a provider is not copied to the avatar';
 const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
+const REVOKE_KEY_PREFIX = 'revoke:';
+const REVOCATION_PAYLOAD = Object.freeze({
+  providerId: 'apple',
+  clientId: 'com.example.web',
+  secret: 'revocation-test-token',
+});
 
 const [GOOGLE, TELEGRAM] = createOauthConfig({}).providers;
 
@@ -60,10 +68,11 @@ function runPlain(fn, sections) {
 }
 
 describe('TASK_HANDLERS', () => {
-  test('holds a handler for each type of TASK_TYPE and for no other, frozen, and the drain of the tasks is { drain }', () => {
+  test('holds a handler for each type of TASK_TYPE and for no other, frozen, the copy of a picture and the revocation of a grant, and the drain of the tasks is { drain }', () => {
     assert.ok(Object.isFrozen(TASK_HANDLERS));
     assert.deepEqual(Object.keys(TASK_HANDLERS), Object.values(TASK_TYPE));
     assert.equal(TASK_HANDLERS[TYPE], runPictureTask);
+    assert.equal(TASK_HANDLERS[REVOKE_TYPE], runRevocationTask);
     assert.equal(assertTaskHandlers(TASK_HANDLERS, HANDLERS_SIGNATURE), true);
     assert.deepEqual(Object.keys(createTaskDrain()), ['drain']);
   });
@@ -112,7 +121,7 @@ describe('enqueueTask: arguments', () => {
     await assert.rejects(enqueueTask(), { name: 'TypeError', message: TYPE_MESSAGE });
   });
 
-  test('refuses a task that does not fit the outbox with a TypeError, and a task outside withTransaction() with an Error, before any statement', async () => {
+  test('refuses a task that does not fit the outbox with a TypeError, and a task outside withTransaction() with an Error, the revocation of a grant that belongs to nobody included, before any statement', async () => {
     const refused = [
       { type: TYPE, userId: 'user-1' },
       { type: TYPE, payload: [] },
@@ -128,6 +137,7 @@ describe('enqueueTask: arguments', () => {
         payload: { pictureUrl: PICTURE_URL },
         dedupKey: 'k'.repeat(OUTBOX_DEDUP_KEY_MAX_LENGTH),
       },
+      { type: REVOKE_TYPE, payload: REVOCATION_PAYLOAD, dedupKey: `${REVOKE_KEY_PREFIX}${uuidv7()}` },
     ];
 
     await Promise.all(refused.map((task) => assert.rejects(runPlain(() => enqueueTask(task)), { name: 'TypeError', message: new RegExp(`^${RegExp.escape(INSERT_SIGNATURE)} requires`) })));

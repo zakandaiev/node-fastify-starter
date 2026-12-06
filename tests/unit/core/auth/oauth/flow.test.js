@@ -3,8 +3,11 @@ import {
   isNativeTarget,
   readFlowCookies,
   setFlowCookies,
+  setPostedNameCookie,
   takeFlowCookies,
+  toCallbackLocation,
   toFailureLocation,
+  toFormFailureLocation,
   toNativeLocation,
   toSuccessLocation,
 } from '#core/auth/oauth/flow.js';
@@ -28,6 +31,7 @@ const HTTPS_ENV = Object.freeze({ APP_PROTOCOL: 'https' });
 // What createAuthorization() gives: 32 bytes each, in base64url.
 const STATE = encodeBase64Url(Buffer.alloc(32, 0x5a));
 const VERIFIER = encodeBase64Url(Buffer.alloc(32, 0xa5));
+const OTHER_STATE = encodeBase64Url(Buffer.alloc(32, 0x69));
 const SID = uuidv7();
 
 const LOGIN_STATE = `${STATE}.${VERIFIER}.login`;
@@ -43,7 +47,13 @@ const NATIVE_LINKS = Object.freeze(['com.example.app:/oauth', 'https://link.exam
 const NATIVE_ENV = Object.freeze({ ...HTTP_ENV, APP_NATIVE_REDIRECT_URIS: NATIVE_LINKS.join(',') });
 const NATIVE_CONFIG = createTestConfig({ env: NATIVE_ENV });
 
+// What readFormName() gives: a part the provider did not post is null.
+const POSTED_NAME = Object.freeze({ firstName: 'Anna', lastName: 'Kovalenko' });
+const FIRST_NAME_ONLY = Object.freeze({ firstName: 'Anna', lastName: null });
+
 const SET_REFUSAL = /^setFlowCookies\(reply, \{ path, state, verifier, sid, codeChallenge, target \}\) requires the path of the callback/;
+const NAME_REFUSAL = /^setPostedNameCookie\(reply, \{ path, state, name \}\) requires the path of the callback/;
+const CALLBACK_REFUSAL = /^toCallbackLocation\(config, path, params\) requires the path of the callback/;
 const NATIVE_TARGET_REFUSAL = 'setFlowCookies(reply, { path, state, verifier, sid, codeChallenge, target }) requires a native sign-in to target a deep link of config.oauth.native.redirectUris';
 const NATIVE_LOCATION_REFUSAL = 'toNativeLocation(config, { target, code }) requires a deep link of config.oauth.native.redirectUris and the code of the sign-in';
 
@@ -115,6 +125,11 @@ function toSetCookie(name, value) {
   };
 }
 
+// The value of the name cookie as setPostedNameCookie() writes it, or as a browser may forge it.
+function toNameCookie(state, name) {
+  return `${state}.${encodeBase64Url(JSON.stringify(name))}`;
+}
+
 function toCookieHeader(cookies) {
   return Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join('; ');
 }
@@ -124,13 +139,15 @@ function toRequest(config, { cookies = {}, query = {} } = {}) {
   return { server: { config }, headers: { cookie: toCookieHeader(cookies) }, query };
 }
 
-// Routes for the functions, outside the API prefix: a start and a callback that fail as the real ones may.
+// Routes for the functions, outside the API prefix: a start and a callback that fail as the real ones may, the callback
+// both as the GET and as the POST a provider of form_post answers with.
 async function buildApp(t, { env = HTTP_ENV, ...sections } = {}) {
   const fastify = await buildTestApp({ ...sections, env: { ...REDIS_DOWN_ENV, ...(await createDownEnv()), ...env } });
 
   t.after(() => fastify.close());
 
   fastify.post('/set', async (request, reply) => ({ result: setFlowCookies(reply, { path: CALLBACK_PATH, ...request.body }) }));
+  fastify.post('/name', async (request, reply) => ({ result: setPostedNameCookie(reply, { path: CALLBACK_PATH, ...request.body }) }));
   fastify.get('/read', async (request) => ({ flow: readFlowCookies(request) }));
   fastify.get('/take', async (request, reply) => ({ flow: takeFlowCookies(request, reply, { path: CALLBACK_PATH }) }));
   fastify.get('/start', { config: { failureLocation: toFailureLocation }, schema: { querystring: START_QUERY } }, async () => {
@@ -141,12 +158,23 @@ async function buildApp(t, { env = HTTP_ENV, ...sections } = {}) {
 
     throw new AppError(ERROR_CODE.IDENTITY_TAKEN);
   });
+  fastify.post('/callback', { config: { failureLocation: toFormFailureLocation } }, async () => {
+    throw new AppError(ERROR_CODE.VALIDATION_ERROR);
+  });
 
   return fastify;
 }
 
 function setFlow(fastify, body) {
   return fastify.inject({ method: 'POST', url: '/set', payload: { state: STATE, verifier: VERIFIER, ...body } });
+}
+
+function setName(fastify, body) {
+  return fastify.inject({ method: 'POST', url: '/name', payload: { state: STATE, ...body } });
+}
+
+function takeFlow(fastify, cookies) {
+  return fastify.inject({ url: '/take', cookies });
 }
 
 async function readFlow(fastify, cookies) {
@@ -381,10 +409,72 @@ describe('readFlowCookies', () => {
   });
 });
 
+describe('setPostedNameCookie', () => {
+  test('keeps the name for the GET of the callback as state.<JSON of the name in base64url>, without its null parts, out of reach of scripts, on the path of the callback alone, for stateTtl', async (t) => {
+    const fastify = await buildApp(t);
+    const names = [POSTED_NAME, FIRST_NAME_ONLY, { firstName: null, lastName: 'Kovalenko' }];
+    const responses = await Promise.all(names.map((name) => setName(fastify, { name })));
+
+    assert.deepEqual(responses.map((response) => response.json()), names.map(() => ({ result: true })));
+    assert.deepEqual(responses.map((response) => readCookies(response)), [
+      [toSetCookie('oauthUser', toNameCookie(STATE, POSTED_NAME))],
+      [toSetCookie('oauthUser', toNameCookie(STATE, { firstName: 'Anna' }))],
+      [toSetCookie('oauthUser', toNameCookie(STATE, { lastName: 'Kovalenko' }))],
+    ]);
+  });
+
+  test('adds Secure over https, and lives as long as config.oauth.stateTtl', async (t) => {
+    const fastify = await buildApp(t, { env: HTTPS_ENV, oauth: { stateTtl: '90s' } });
+    const [cookie] = readCookies(await setName(fastify, { name: POSTED_NAME }));
+
+    assert.deepEqual({ secure: cookie.secure, maxAge: cookie.maxAge }, { secure: true, maxAge: 90 });
+  });
+
+  test('sets nothing and gives false for a POST without a name or with a name of no part, and for one with a state that is not base64url, which no flow has', async (t) => {
+    const fastify = await buildApp(t);
+    const bodies = [
+      { name: null },
+      { name: { firstName: null, lastName: null } },
+      { name: {} },
+      ...[undefined, null, '', `${STATE}=`, `${STATE}.${VERIFIER}`, 'a b', 42].map((state) => ({ state, name: POSTED_NAME })),
+    ];
+    const responses = await Promise.all(bodies.map((body) => setName(fastify, body)));
+
+    responses.forEach((response, index) => {
+      assert.deepEqual(response.json(), { result: false }, JSON.stringify(bodies[index]));
+      assert.deepEqual(readCookies(response), [], JSON.stringify(bodies[index]));
+    });
+  });
+
+  test('requires the path of the callback, and as the name the object readFormName() gave or null', () => {
+    const refused = [
+      { path: '' },
+      { path: undefined },
+      { path: 42 },
+      { path: '', name: null },
+      { name: undefined },
+      { name: 'Anna Kovalenko' },
+      { name: ['Anna', 'Kovalenko'] },
+      { name: new Map(Object.entries(POSTED_NAME)) },
+      { name: 42 },
+    ];
+
+    refused.forEach((options) => {
+      assert.throws(() => setPostedNameCookie({}, {
+        path: CALLBACK_PATH,
+        state: STATE,
+        name: POSTED_NAME,
+        ...options,
+      }), { name: 'TypeError', message: NAME_REFUSAL }, JSON.stringify(options));
+    });
+    assert.throws(() => setPostedNameCookie({}), { name: 'TypeError', message: NAME_REFUSAL });
+  });
+});
+
 describe('takeFlowCookies', () => {
   test('gives the flow and clears both cookies on the path of the callback, so that it is read once', async (t) => {
     const fastify = await buildApp(t);
-    const response = await fastify.inject({ url: '/take', cookies: { oauthState: LINK_STATE, oauthRedirect: encodeBase64Url(TARGET) } });
+    const response = await takeFlow(fastify, { oauthState: LINK_STATE, oauthRedirect: encodeBase64Url(TARGET) });
 
     assert.deepEqual(response.json().flow, {
       state: STATE,
@@ -392,6 +482,7 @@ describe('takeFlowCookies', () => {
       sid: SID,
       codeChallenge: null,
       target: TARGET,
+      postedName: null,
     });
     assert.deepEqual(readCookies(response), [{ name: 'oauthState', ...CLEARED }, { name: 'oauthRedirect', ...CLEARED }]);
   });
@@ -399,13 +490,111 @@ describe('takeFlowCookies', () => {
   test('clears both also for a flow that does not parse and for a request without one', async (t) => {
     const fastify = await buildApp(t);
     const responses = await Promise.all([
-      fastify.inject({ url: '/take', cookies: { oauthState: 'forged', oauthRedirect: encodeBase64Url(TARGET) } }),
-      fastify.inject({ url: '/take' }),
+      takeFlow(fastify, { oauthState: 'forged', oauthRedirect: encodeBase64Url(TARGET) }),
+      takeFlow(fastify),
     ]);
 
     responses.forEach((response) => {
       assert.equal(response.json().flow, null);
       assert.deepEqual(readCookies(response), [{ name: 'oauthState', ...CLEARED }, { name: 'oauthRedirect', ...CLEARED }]);
+    });
+  });
+
+  test('gives beside the flow the name posted for its own state, as setPostedNameCookie() wrote it, its first and last name alone with null for a part it lacks, and clears the name cookie with the flow cookies', async (t) => {
+    const fastify = await buildApp(t);
+    const [{ value }] = readCookies(await setName(fastify, { name: FIRST_NAME_ONLY }));
+    const responses = await Promise.all([
+      takeFlow(fastify, { oauthState: LOGIN_STATE, oauthUser: value }),
+      takeFlow(fastify, {
+        oauthState: LINK_STATE,
+        oauthRedirect: encodeBase64Url(TARGET),
+        oauthUser: toNameCookie(STATE, { ...POSTED_NAME, email: 'anna@example.com' }),
+      }),
+    ]);
+
+    assert.deepEqual(responses.map((response) => response.json().flow), [
+      {
+        state: STATE,
+        verifier: VERIFIER,
+        sid: null,
+        codeChallenge: null,
+        target: null,
+        postedName: FIRST_NAME_ONLY,
+      },
+      {
+        state: STATE,
+        verifier: VERIFIER,
+        sid: SID,
+        codeChallenge: null,
+        target: TARGET,
+        postedName: POSTED_NAME,
+      },
+    ]);
+    responses.forEach((response) => {
+      assert.deepEqual(readCookies(response), [{ name: 'oauthState', ...CLEARED }, { name: 'oauthRedirect', ...CLEARED }, { name: 'oauthUser', ...CLEARED }]);
+    });
+  });
+
+  test('gives a null name for a name cookie bound to the state of another flow, and for one that does not parse: no dot or two, an empty state, a name that is empty, not base64url, not JSON or no JSON object; clears it all the same', async (t) => {
+    const fastify = await buildApp(t);
+    const encodedName = encodeBase64Url(JSON.stringify(POSTED_NAME));
+    const values = [
+      toNameCookie(OTHER_STATE, POSTED_NAME),
+      STATE,
+      encodedName,
+      `${toNameCookie(STATE, POSTED_NAME)}.${STATE}`,
+      `.${encodedName}`,
+      `${STATE}.`,
+      `${STATE}.not base64url!`,
+      `${toNameCookie(STATE, POSTED_NAME)}=`,
+      `${STATE}.${encodeBase64Url('not json')}`,
+      `${STATE}.${encodeBase64Url(Buffer.from([0xff, 0xfe, 0x7b]))}`,
+      `${STATE}.${encodeBase64Url(JSON.stringify(['Anna', 'Kovalenko']))}`,
+      `${STATE}.${encodeBase64Url(JSON.stringify('Anna'))}`,
+      `${STATE}.${encodeBase64Url(JSON.stringify(null))}`,
+      '',
+    ];
+    const responses = await Promise.all(values.map((oauthUser) => takeFlow(fastify, { oauthState: LOGIN_STATE, oauthUser })));
+
+    responses.forEach((response, index) => {
+      assert.deepEqual(response.json().flow, {
+        state: STATE,
+        verifier: VERIFIER,
+        sid: null,
+        codeChallenge: null,
+        target: null,
+        postedName: null,
+      }, JSON.stringify(values[index]));
+      assert.deepEqual(readCookies(response).map((cookie) => cookie.name), ['oauthState', 'oauthRedirect', 'oauthUser'], JSON.stringify(values[index]));
+    });
+  });
+
+  test('clears the name cookie only when the request carries one: a provider that does not post its answer never sets it', async (t) => {
+    const fastify = await buildApp(t);
+    const [without, withName] = await Promise.all([
+      takeFlow(fastify, { oauthState: LOGIN_STATE }),
+      takeFlow(fastify, { oauthState: LOGIN_STATE, oauthUser: toNameCookie(STATE, POSTED_NAME) }),
+    ]);
+
+    assert.deepEqual([without, withName].map((response) => readCookies(response).map((cookie) => cookie.name)), [
+      ['oauthState', 'oauthRedirect'],
+      ['oauthState', 'oauthRedirect', 'oauthUser'],
+    ]);
+    assert.equal(without.json().flow.postedName, null);
+  });
+
+  test('gives no flow for a request without flow cookies that parse, whatever name cookie it carries, and clears that cookie', async (t) => {
+    const fastify = await buildApp(t);
+    const oauthUser = toNameCookie(STATE, POSTED_NAME);
+    const responses = await Promise.all([
+      takeFlow(fastify, { oauthUser }),
+      takeFlow(fastify, { oauthState: STATE, oauthUser }),
+      takeFlow(fastify, { oauthState: 'forged', oauthRedirect: encodeBase64Url(TARGET), oauthUser }),
+    ]);
+
+    responses.forEach((response) => {
+      assert.equal(response.json().flow, null);
+      assert.deepEqual(readCookies(response), [{ name: 'oauthState', ...CLEARED }, { name: 'oauthRedirect', ...CLEARED }, { name: 'oauthUser', ...CLEARED }]);
     });
   });
 
@@ -578,5 +767,80 @@ describe('toFailureLocation', () => {
       [302, 'http://app.test/settings?authError=AUTHENTICATION_ERROR'],
       [302, 'http://app.test/auth/login?authError=AUTHENTICATION_ERROR'],
     ]);
+  });
+});
+
+describe('toCallbackLocation', () => {
+  const config = createTestConfig();
+  const httpConfig = createTestConfig({ env: HTTP_ENV });
+
+  test('sends the browser to the path on the host of the app, over its protocol, with the parameters given', () => {
+    assert.equal(toCallbackLocation(config, CALLBACK_PATH, { code: 'abc', state: STATE }), `https://app.test${CALLBACK_PATH}?code=abc&state=${STATE}`);
+    assert.equal(toCallbackLocation(httpConfig, CALLBACK_PATH, { state: STATE, error: 'access_denied' }), `http://app.test${CALLBACK_PATH}?state=${STATE}&error=access_denied`);
+  });
+
+  test('leaves out a parameter that is undefined or null, as a field the form left out, and the query once none is left', () => {
+    assert.equal(toCallbackLocation(config, CALLBACK_PATH, { code: 'abc', state: undefined, error: null }), `https://app.test${CALLBACK_PATH}?code=abc`);
+    [{ code: undefined, state: null }, {}].forEach((params) => {
+      assert.equal(toCallbackLocation(config, CALLBACK_PATH, params), `https://app.test${CALLBACK_PATH}`, JSON.stringify(params));
+    });
+  });
+
+  test('encodes each value for the query: none adds a parameter of its own or ends the query', () => {
+    const params = { error: 'a b&state=forged', state: 'é#top' };
+    const location = toCallbackLocation(config, CALLBACK_PATH, params);
+
+    assert.equal(location, `https://app.test${CALLBACK_PATH}?error=a+b%26state%3Dforged&state=%C3%A9%23top`);
+    assert.deepEqual(Object.fromEntries(new URL(location).searchParams), params);
+  });
+
+  test('requires the path of the callback and an object of its parameters', () => {
+    const refused = [
+      { path: '', params: {} },
+      { path: undefined, params: {} },
+      { path: 42, params: {} },
+      { path: CALLBACK_PATH, params: null },
+      { path: CALLBACK_PATH, params: undefined },
+      { path: CALLBACK_PATH, params: ['code'] },
+      { path: CALLBACK_PATH, params: 'code=abc' },
+      { path: CALLBACK_PATH, params: new URLSearchParams({ code: 'abc' }) },
+    ];
+
+    refused.forEach(({ path, params }) => {
+      assert.throws(() => toCallbackLocation(config, path, params), { name: 'TypeError', message: CALLBACK_REFUSAL }, JSON.stringify({ path, params }));
+    });
+  });
+
+  test('refuses a path that does not start with one slash: joined to the address of the app, it names another host, or another host to a browser', () => {
+    ['@evil.example.com', '.evil.example.com', 'callback', `//evil.example.com${CALLBACK_PATH}`].forEach((path) => {
+      assert.throws(() => toCallbackLocation(config, path, {}), { name: 'TypeError', message: CALLBACK_REFUSAL }, path);
+    });
+  });
+});
+
+describe('toFormFailureLocation', () => {
+  const config = createTestConfig();
+
+  test('sends a failed POST of a callback on to the GET of its route with error=<code> alone, whatever its form, its query and its flow cookies', () => {
+    const request = {
+      ...toRequest(config, {
+        cookies: { oauthState: LINK_STATE, oauthRedirect: encodeBase64Url(TARGET) },
+        query: { code: 'abc', state: STATE },
+      }),
+      routeOptions: { url: CALLBACK_PATH },
+      body: { code: 'abc', state: STATE, user: JSON.stringify({ name: POSTED_NAME }) },
+    };
+
+    assert.equal(toFormFailureLocation('ORIGIN_ERROR', request), `https://app.test${CALLBACK_PATH}?error=ORIGIN_ERROR`);
+  });
+
+  test('is the failureLocation the error handler answers the POST of a callback with: a 302 to the GET of its route, the flow cookies left for that GET', async (t) => {
+    const fastify = await buildApp(t);
+    const response = await fastify.inject({ method: 'POST', url: '/callback', cookies: { oauthState: LINK_STATE, oauthRedirect: encodeBase64Url(TARGET) } });
+
+    assert.equal(response.statusCode, 302);
+    assert.equal(response.headers.location, 'http://app.test/callback?error=VALIDATION_ERROR');
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.deepEqual(readCookies(response), []);
   });
 });

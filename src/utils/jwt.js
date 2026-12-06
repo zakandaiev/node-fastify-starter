@@ -1,4 +1,4 @@
-import { encodeBase64Url } from '#utils/encoding.js';
+import { decodeBase64Url, encodeBase64Url } from '#utils/encoding.js';
 import { compact } from '#utils/object.js';
 import { isNonEmptyString, isObject } from '#utils/type.js';
 import { createPrivateKey, sign } from 'node:crypto';
@@ -7,6 +7,7 @@ import { isKeyObject } from 'node:util/types';
 const TOKEN_TYPE = 'JWT';
 const PART_SEPARATOR = '.';
 const PRIVATE_KEY_TYPE = 'private';
+const UTF8 = 'utf8';
 
 export const JWT_ALGORITHM = Object.freeze({
   RS256: 'RS256',
@@ -67,6 +68,19 @@ export function isSigningKey(key, algorithm) {
   } catch {
     return false;
   }
+}
+
+// A PEM key of env, as base64url of its text: one line, which a compose file takes as it is, where the line breaks of the
+// PEM would not survive. Null for a value that is no private key of the algorithm.
+export function decodeSigningKey(value, algorithm) {
+  const bytes = decodeBase64Url(value);
+  const pem = bytes === null
+    ? null
+    : bytes.toString(UTF8);
+
+  return isNonEmptyString(pem) && isSigningKey(pem, algorithm)
+    ? pem
+    : null;
 }
 
 // The claims go as they are given: the times of iat and exp are the caller's.

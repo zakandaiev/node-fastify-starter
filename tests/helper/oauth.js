@@ -3,19 +3,33 @@ import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
 import { convertStringToSeconds, nowUtc, toUnixSeconds } from '#utils/date.js';
-import { decodeFormValue, encodeBase64Url } from '#utils/encoding.js';
+import { decodeBase64Url, decodeFormValue, encodeBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
 import { toMimeEssence } from '#utils/mime.js';
 import { freezeDeep } from '#utils/object.js';
 import { randomToken } from '#utils/random.js';
-import { isArray, isNonEmptyString, isString } from '#utils/type.js';
+import {
+  isArray,
+  isNonEmptyString,
+  isString,
+  parseJsonObject,
+} from '#utils/type.js';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  verify,
+} from 'node:crypto';
 import { once } from 'node:events';
 import http from 'node:http';
 
 const LOOPBACK = '127.0.0.1';
+const ORIGIN_HEADER = 'origin';
 const AUTHORIZE_PATH = '/authorize';
 const TOKEN_PATH = '/token';
+const REVOKE_PATH = '/revoke';
 
 // Where the auth routes are under the API prefix: a provider starts at /<id>.
 const AUTH_ROUTES_PATH = '/v1/auth';
@@ -26,6 +40,7 @@ const SUBJECT_BYTES = 16;
 const TOKEN_TYPE = 'Bearer';
 const ID_TOKEN_HEADER = Object.freeze({ alg: 'RS256', typ: 'JWT', kid: 'mock' });
 const JWT_SEPARATOR = '.';
+const JWT_PART_COUNT = 3;
 
 // Never checked: the app trusts an id_token for coming from the token endpoint.
 const SIGNATURE = encodeBase64Url('mock-signature');
@@ -47,6 +62,12 @@ const OPENID_SCOPE = 'openid';
 const SCOPE_SEPARATOR = ' ';
 const LINK_VALUE = 'true';
 
+// The client secret of a record that signs it: an ES256 JWT, r and s side by side.
+const SECRET_ALGORITHM = 'ES256';
+const SECRET_DIGEST = 'sha256';
+const SECRET_SIGNATURE_ENCODING = 'ieee-p1363';
+const PEM_KEY = Object.freeze({ format: 'pem', type: 'pkcs8' });
+
 const OAUTH_ERROR = Object.freeze({
   INVALID_REQUEST: 'invalid_request',
   INVALID_CLIENT: 'invalid_client',
@@ -56,6 +77,18 @@ const OAUTH_ERROR = Object.freeze({
 
 // The text every refusal of the mock carries beside its error: a test looks for it where it must never be.
 export const REFUSAL_DESCRIPTION = 'The mock provider refused this request of the test';
+
+// The key of a record that signs its client secret, made for this process: the mock checks each secret against it.
+const SIGNING_KEY_PAIR = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+
+export const APPLE_SIGNING = freezeDeep({
+  teamId: 'TEAM000001',
+  keyId: 'KEY0000001',
+  privateKey: encodeBase64Url(SIGNING_KEY_PAIR.privateKey.export(PEM_KEY)),
+});
+
+// The client id of the site of an Apple record of the tests: its Services ID.
+export const APPLE_SERVICES_ID = 'com.example.web';
 
 // A provider of the tests, never one on the network: what a test does not name.
 const MOCK_FIELDS = freezeDeep({
@@ -74,6 +107,26 @@ const MOCK_FIELDS = freezeDeep({
   clientId: 'mock-client',
   clientSecret: 'mock-secret',
 });
+
+// The record of Apple, its addresses on the mock: no PKCE, the answer posted, the name in the form, a signed client
+// secret and a revocation endpoint.
+function toAppleFields(url) {
+  return {
+    id: 'apple',
+    name: 'Apple',
+    scope: 'name email',
+    isOpenidOmitted: true,
+    responseMode: RESPONSE_MODE.FORM_POST,
+    isPkceSupported: false,
+    clientSecretJwt: { audience: url, ttl: '1h' },
+    claims: { subject: 'sub', email: 'email', isEmailVerified: 'email_verified' },
+    formName: { field: 'user', firstName: 'name.firstName', lastName: 'name.lastName' },
+    revocationUrl: `${url}${REVOKE_PATH}`,
+    clientId: APPLE_SERVICES_ID,
+    clientSecret: null,
+    ...APPLE_SIGNING,
+  };
+}
 
 function refuse(status, error) {
   return { status, body: { error, error_description: REFUSAL_DESCRIPTION } };
@@ -123,8 +176,57 @@ function readBasicCredentials(authorization) {
     : { clientId: decodeFormValue(pair.slice(0, separatorAt)), clientSecret: decodeFormValue(pair.slice(separatorAt + 1)) };
 }
 
-// One way of client authentication per request, the one of the record (RFC 6749 §2.3).
+function isSignedSecret(record) {
+  return record.clientSecretJwt !== undefined;
+}
+
+function readJwtPart(part) {
+  const bytes = decodeBase64Url(part);
+
+  return bytes === null
+    ? null
+    : parseJsonObject(bytes.toString(UTF8));
+}
+
+// The JWT of a record that signs its secret, as Apple checks it: ES256 by the key of the record, named by its id, from
+// its team, for the client the form names, alive now.
+function isClientSecretValid(record, clientId, secret) {
+  const parts = isString(secret)
+    ? secret.split(JWT_SEPARATOR)
+    : [];
+
+  if (parts.length !== JWT_PART_COUNT) {
+    return false;
+  }
+
+  const [header, claims] = parts.slice(0, 2).map((part) => readJwtPart(part));
+  const signature = decodeBase64Url(parts[2]);
+  const publicKey = createPublicKey(createPrivateKey(decodeBase64Url(record.privateKey).toString(UTF8)));
+  const input = Buffer.from(parts.slice(0, 2).join(JWT_SEPARATOR));
+  const now = toUnixSeconds(nowUtc());
+
+  return header !== null
+    && claims !== null
+    && signature !== null
+    && verify(SECRET_DIGEST, input, { key: publicKey, dsaEncoding: SECRET_SIGNATURE_ENCODING }, signature)
+    && header.alg === SECRET_ALGORITHM
+    && header.kid === record.keyId
+    && claims.iss === record.teamId
+    && claims.sub === clientId
+    && claims.aud === record.clientSecretJwt.audience
+    && claims.iat <= now
+    && claims.exp > now;
+}
+
+// One way of client authentication per request, the one of the record (RFC 6749 §2.3). A record that signs its secret
+// authenticates any client of its key: the site, or an app.
 function isClientAuthenticated(record, { headers, form }) {
+  if (isSignedSecret(record)) {
+    return headers[HEADER.AUTHORIZATION] === undefined
+      && isNonEmptyString(form.client_id)
+      && isClientSecretValid(record, form.client_id, form.client_secret);
+  }
+
   if (record.clientAuthentication === CLIENT_AUTHENTICATION.BASIC) {
     const credentials = readBasicCredentials(headers[HEADER.AUTHORIZATION]);
 
@@ -138,56 +240,87 @@ function isClientAuthenticated(record, { headers, form }) {
     && form.client_secret === record.clientSecret;
 }
 
-// The code was issued for this redirect_uri and this challenge, and only once: PKCE S256 of the verifier is the challenge.
-function isGrantValid(grant, { form }, record) {
+// PKCE S256 of the verifier is the challenge; a code issued without one takes no verifier.
+function isBindingValid(grant, form) {
+  if (grant.challenge === null) {
+    return form.code_verifier === undefined;
+  }
+
+  return VERIFIER_REGEXP.test(form.code_verifier ?? '') && sha256(form.code_verifier, CHALLENGE_ENCODING) === grant.challenge;
+}
+
+// The code was issued for this client and this redirect_uri, or none for the code of an app, and only once.
+function isGrantValid(grant, { form }) {
+  const isRedirectValid = grant?.redirectUri === null
+    ? form.redirect_uri === undefined
+    : form.redirect_uri === grant?.redirectUri;
+
   return grant !== undefined
     && !grant.isUsed
-    && form.redirect_uri === grant.redirectUri
-    && (form.client_id === undefined || form.client_id === record.clientId)
-    && VERIFIER_REGEXP.test(form.code_verifier ?? '')
-    && sha256(form.code_verifier, CHALLENGE_ENCODING) === grant.challenge;
+    && isRedirectValid
+    && (form.client_id === undefined || form.client_id === grant.clientId)
+    && isBindingValid(grant, form);
+}
+
+function isForm(received) {
+  return toMimeEssence(received.headers[HEADER.CONTENT_TYPE] ?? '') === MEDIA_TYPE.FORM_URLENCODED;
+}
+
+// Apple answers 400 for a client it does not know, as for any other refusal.
+function refuseClient(record) {
+  return refuse(isSignedSecret(record) ? HTTP_STATUS.BAD_REQUEST : HTTP_STATUS.UNAUTHORIZED, OAUTH_ERROR.INVALID_CLIENT);
 }
 
 function findRefusal(mock, received) {
-  if (toMimeEssence(received.headers[HEADER.CONTENT_TYPE] ?? '') !== MEDIA_TYPE.FORM_URLENCODED) {
+  if (!isForm(received)) {
     return refuse(HTTP_STATUS.BAD_REQUEST, OAUTH_ERROR.INVALID_REQUEST);
   }
 
   if (!isClientAuthenticated(mock.record, received)) {
-    return refuse(HTTP_STATUS.UNAUTHORIZED, OAUTH_ERROR.INVALID_CLIENT);
+    return refuseClient(mock.record);
   }
 
   if (received.form.grant_type !== GRANT_TYPE) {
     return refuse(HTTP_STATUS.BAD_REQUEST, OAUTH_ERROR.UNSUPPORTED_GRANT_TYPE);
   }
 
-  return isGrantValid(mock.grants.get(received.form.code), received, mock.record)
+  return isGrantValid(mock.grants.get(received.form.code), received)
     ? null
     : refuse(HTTP_STATUS.BAD_REQUEST, OAUTH_ERROR.INVALID_GRANT);
 }
 
-// An id_token as a provider writes it, unsigned: the claims of the test go over the defaults, and one set to undefined
-// is left out.
-function createIdToken(mock, claims = {}) {
+// An id_token as a provider writes it, unsigned, for the client of its code: the claims of the test go over the defaults,
+// and one set to undefined is left out. The nonce of the authorization comes back in it.
+function createIdToken(mock, claims = {}, { clientId = mock.record.clientId, nonce = null } = {}) {
   const issuedAt = toUnixSeconds(nowUtc());
   const payload = {
     iss: mock.url,
-    aud: mock.record.clientId,
+    aud: clientId,
     sub: randomToken(SUBJECT_BYTES),
     iat: issuedAt,
     exp: issuedAt + convertStringToSeconds(ID_TOKEN_TTL),
+    ...(nonce === null ? {} : { nonce }),
     ...claims,
   };
 
   return [...[ID_TOKEN_HEADER, payload].map((part) => encodeBase64Url(JSON.stringify(part))), SIGNATURE].join(JWT_SEPARATOR);
 }
 
-// The override of a code is its answer once the request has passed every check.
-function answerToken(mock, received) {
-  if (received.method !== HTTP_METHOD.POST || received.path !== TOKEN_PATH) {
-    return { status: HTTP_STATUS.NOT_FOUND, body: { error: OAUTH_ERROR.INVALID_REQUEST } };
+// A record with a revocation endpoint issues a refresh token with each code, for the client of that code.
+function issueRefreshToken(mock, grant) {
+  if (mock.record.revocationUrl === undefined) {
+    return {};
   }
 
+  const token = randomToken();
+
+  mock.refreshTokens.set(token, grant.clientId);
+
+  return { refresh_token: token };
+}
+
+// The override of a code is its answer once the request has passed every check.
+function answerToken(mock, received) {
   const refusal = findRefusal(mock, received);
 
   if (refusal !== null) {
@@ -201,12 +334,47 @@ function answerToken(mock, received) {
   return grant.answer ?? {
     status: HTTP_STATUS.OK,
     body: {
-      id_token: createIdToken(mock, grant.claims),
+      id_token: createIdToken(mock, grant.claims, grant),
       token_type: TOKEN_TYPE,
       access_token: randomToken(),
       expires_in: convertStringToSeconds(ACCESS_TOKEN_TTL),
+      ...issueRefreshToken(mock, grant),
     },
   };
+}
+
+// RFC 7009 as Apple answers it: 200 with no body for a token revoked and for one that was not valid any more,
+// invalid_grant for a token of another client. An answer the test sets replaces any after the checks.
+function answerRevoke(mock, received) {
+  if (!isForm(received) || !isNonEmptyString(received.form.token)) {
+    return refuse(HTTP_STATUS.BAD_REQUEST, OAUTH_ERROR.INVALID_REQUEST);
+  }
+
+  if (!isClientAuthenticated(mock.record, received)) {
+    return refuseClient(mock.record);
+  }
+
+  const { token, client_id: clientId } = received.form;
+  const issuedTo = mock.refreshTokens.get(token);
+
+  if (issuedTo !== undefined && issuedTo !== clientId) {
+    return refuse(HTTP_STATUS.BAD_REQUEST, OAUTH_ERROR.INVALID_GRANT);
+  }
+
+  mock.refreshTokens.delete(token);
+  mock.revoked.push({ token, clientId });
+
+  return mock.revokeAnswer ?? { status: HTTP_STATUS.OK, body: '' };
+}
+
+function answerRequest(mock, received) {
+  if (received.method === HTTP_METHOD.POST && received.path === TOKEN_PATH) {
+    return answerToken(mock, received);
+  }
+
+  return received.method === HTTP_METHOD.POST && received.path === REVOKE_PATH
+    ? answerRevoke(mock, received)
+    : { status: HTTP_STATUS.NOT_FOUND, body: { error: OAUTH_ERROR.INVALID_REQUEST } };
 }
 
 function handleRequests(mock) {
@@ -225,7 +393,7 @@ function handleRequests(mock) {
       };
 
       mock.requests.push(received);
-      writeAnswer(response, answerToken(mock, received));
+      writeAnswer(response, answerRequest(mock, received));
     });
   }
 
@@ -255,7 +423,9 @@ async function listen(t, handleRequest) {
 function issueCode(mock, {
   claims = {},
   challenge = null,
+  nonce = null,
   redirectUri = null,
+  clientId = mock.record.clientId,
   answer = null,
 } = {}) {
   const code = randomToken();
@@ -263,7 +433,9 @@ function issueCode(mock, {
   mock.grants.set(code, {
     claims,
     challenge,
+    nonce,
     redirectUri,
+    clientId,
     answer,
     isUsed: false,
   });
@@ -279,21 +451,37 @@ function isAuthorizationUrl(mock, location) {
   return isString(location) && URL.canParse(location) && toEndpoint(new URL(location)) === mock.record.authorizationUrl;
 }
 
+// The binding of the code a record asks for: PKCE S256, or the nonce of a record without PKCE.
+function listBindingRequirements(record, params) {
+  if (record.isPkceSupported === false) {
+    return [
+      [isNonEmptyString(params.nonce), 'a nonce'],
+      [params.code_challenge === undefined, 'no code_challenge'],
+    ];
+  }
+
+  return [
+    [isNonEmptyString(params.code_challenge), 'a code_challenge'],
+    [params.code_challenge_method === CHALLENGE_METHOD, 'code_challenge_method=S256'],
+  ];
+}
+
 // What a provider refuses with a page of its own: the test fails here with the list of what is missing.
 function readAuthorizationRequest(mock, location) {
   const { record } = mock;
   const params = isAuthorizationUrl(mock, location)
     ? Object.fromEntries(new URL(location).searchParams)
     : {};
+  const scopes = (params.scope ?? '').split(SCOPE_SEPARATOR);
   const requirements = [
     [isAuthorizationUrl(mock, location), 'the address of the authorization endpoint'],
     [params.response_type === RESPONSE_TYPE, 'response_type=code'],
     [params.client_id === record.clientId, 'the client_id of the record'],
     [URL.canParse(params.redirect_uri ?? ''), 'a redirect_uri'],
-    [(params.scope ?? '').split(SCOPE_SEPARATOR).includes(OPENID_SCOPE), 'a scope with openid'],
+    [scopes.includes(OPENID_SCOPE) !== (record.isOpenidOmitted === true), 'a scope with openid, or without it for a record that omits it'],
     [isNonEmptyString(params.state), 'a state'],
-    [isNonEmptyString(params.code_challenge), 'a code_challenge'],
-    [params.code_challenge_method === CHALLENGE_METHOD, 'code_challenge_method=S256'],
+    [params.response_mode === record.responseMode, `response_mode=${record.responseMode ?? 'none'}`],
+    ...listBindingRequirements(record, params),
     ...Object.entries(record.authorizationParams).map(([name, value]) => [params[name] === value, `${name}=${value}`]),
   ];
   const missing = requirements.filter(([isMet]) => !isMet).map(([, what]) => what);
@@ -305,33 +493,70 @@ function readAuthorizationRequest(mock, location) {
   return params;
 }
 
-// The consent of the user: the code it issues is bound to the challenge and the redirect_uri of the request, and the
-// browser is sent back to the callback with it, or with the error of a sign-in the user did not finish.
-function authorize(mock, location, { claims = {}, answer = null, error = null } = {}) {
+// What the provider sends back to the callback: a code and the state, or the error of a sign-in the user did not finish,
+// and the user of the first consent of a record that posts its answer, as JSON.
+function readAnswered(mock, {
+  code, state, error, user,
+}) {
+  if (code === null) {
+    return { error, state };
+  }
+
+  return user === null
+    ? { code, state }
+    : { code, state, [mock.record.formName.field]: JSON.stringify(user) };
+}
+
+// The consent of the user: the code it issues is bound to the challenge or the nonce, and to the redirect_uri of the
+// request. The browser goes back to the callback with it: in the query, or by a form the page of a record that posts its
+// answer submits ("form", for the walker to post).
+function authorize(mock, location, {
+  claims = {},
+  answer = null,
+  error = null,
+  user = null,
+} = {}) {
   const params = readAuthorizationRequest(mock, location);
   const code = error === null
     ? issueCode(mock, {
       claims,
-      challenge: params.code_challenge,
+      challenge: params.code_challenge ?? null,
+      nonce: params.nonce ?? null,
       redirectUri: params.redirect_uri,
       answer,
     })
     : null;
+  const answered = readAnswered(mock, {
+    code,
+    state: params.state,
+    error,
+    user,
+  });
+
+  if (mock.record.responseMode === RESPONSE_MODE.FORM_POST) {
+    return {
+      code,
+      state: params.state,
+      location: params.redirect_uri,
+      form: answered,
+    };
+  }
+
   const callback = new URL(params.redirect_uri);
-  const answered = code === null
-    ? { error, state: params.state }
-    : { code, state: params.state };
 
   Object.entries(answered).forEach(([name, value]) => callback.searchParams.set(name, value));
 
   return { code, state: params.state, location: callback.href };
 }
 
-// A provider on 127.0.0.1:0 for the token endpoint, and its record with credentials: createTestConfig({ oauth:
-// { providers: [...createTestConfig().oauth.providers, mock.record] } }) makes it the third provider of the config. The
-// options name fields of the record.
-export async function createMockProvider(t, fields = {}) {
-  const mock = { requests: [], grants: new Map() };
+async function startMock(t, readFields) {
+  const mock = {
+    requests: [],
+    grants: new Map(),
+    refreshTokens: new Map(),
+    revoked: [],
+    revokeAnswer: null,
+  };
 
   mock.url = await listen(t, handleRequests(mock));
   mock.record = freezeDeep({
@@ -339,18 +564,46 @@ export async function createMockProvider(t, fields = {}) {
     issuers: [mock.url],
     authorizationUrl: `${mock.url}${AUTHORIZE_PATH}`,
     tokenUrl: `${mock.url}${TOKEN_PATH}`,
-    ...fields,
+    ...readFields(mock.url),
   });
 
   return {
     url: mock.url,
     record: mock.record,
     requests: mock.requests,
+    revoked: mock.revoked,
     issueCode: (grant) => issueCode(mock, grant),
+    issueAppCode: ({ clientId, claims, answer } = {}) => issueCode(mock, { clientId, claims, answer }),
+    issueRefreshToken: (clientId = mock.record.clientId) => issueRefreshToken(mock, { clientId }).refresh_token,
+    setRevokeAnswer: (answer) => {
+      mock.revokeAnswer = answer;
+    },
     authorize: (location, consent) => authorize(mock, location, consent),
-    createIdToken: (claims) => createIdToken(mock, claims),
+    createIdToken: (claims, grant) => createIdToken(mock, claims, grant),
     isAuthorizationUrl: (location) => isAuthorizationUrl(mock, location),
   };
+}
+
+// A provider on 127.0.0.1:0 for the token endpoint, and its record with credentials: createTestConfig({ oauth:
+// { providers: [...createTestConfig().oauth.providers, mock.record] } }) makes it one more provider of the config. The
+// options name fields of the record.
+export function createMockProvider(t, fields = {}) {
+  return startMock(t, () => fields);
+}
+
+// The record of Apple on the mock, with the key of the tests: withProvider() puts it in place of the record of the config.
+// The answer comes by a form, the name of the first consent in it; "user" of the consent names it.
+export function createAppleMockProvider(t, fields = {}) {
+  return startMock(t, (url) => ({ ...toAppleFields(url), ...fields }));
+}
+
+// The providers of the config with a record of the tests in place of the one of its id, or after them.
+export function withProvider(providers, record) {
+  const isReplaced = providers.some((provider) => provider.id === record.id);
+
+  return isReplaced
+    ? providers.map((provider) => (provider.id === record.id ? record : provider))
+    : [...providers, record];
 }
 
 // The host of the pictures of a provider, on 127.0.0.1:0: "answer" writes each response, and every request is recorded
@@ -418,18 +671,85 @@ function readSetCookies(response) {
     .map(({ name, value, path }) => ({ name, value, path }));
 }
 
+function toPathAndSearch(location) {
+  const url = new URL(location);
+
+  return `${url.pathname}${url.search}`;
+}
+
+// The page of the provider submits its form cross-site: the browser sends its Origin and none of the Lax cookies of the
+// app. Null or undefined in "callbackForm" takes a field away.
+function postForm(fastify, mock, authorization, { callbackForm, postHeaders }) {
+  const form = Object.fromEntries(Object.entries({ ...authorization.form, ...callbackForm })
+    .filter(([, value]) => value !== null && value !== undefined));
+
+  return fastify.inject({
+    method: HTTP_METHOD.POST,
+    url: new URL(authorization.location).pathname,
+    headers: {
+      [HEADER.CONTENT_TYPE]: MEDIA_TYPE.FORM_URLENCODED,
+      [ORIGIN_HEADER]: new URL(mock.record.authorizationUrl).origin,
+      ...postHeaders,
+    },
+    payload: new URLSearchParams(form).toString(),
+  });
+}
+
+// The POST goes on to the GET of its callback, with the cookies of the start and those the POST set.
+async function walkFormCallback(fastify, mock, authorization, options) {
+  const post = await postForm(fastify, mock, authorization, options);
+  const bounce = post.headers[HEADER.LOCATION] ?? null;
+  const isBounce = bounce !== null && new URL(bounce).pathname === new URL(authorization.location).pathname;
+  const callback = isBounce
+    ? await fastify.inject({
+      method: HTTP_METHOD.GET,
+      url: toPathAndSearch(bounce),
+      headers: options.headers,
+      cookies: toCookieList(options.callbackCookies, ...readSetCookies(options.start), ...readSetCookies(post)),
+    })
+    : null;
+
+  return { post, callback };
+}
+
+async function walkQueryCallback(fastify, authorization, options) {
+  const callbackUrl = withQuery(new URL(authorization.location), options.callbackQuery);
+  const callback = await fastify.inject({
+    method: HTTP_METHOD.GET,
+    url: `${callbackUrl.pathname}${callbackUrl.search}`,
+    headers: options.headers,
+    cookies: toCookieList(options.callbackCookies, ...readSetCookies(options.start)),
+  });
+
+  return { post: null, callback };
+}
+
+// The consent at the provider and the way back to the callback, by its query or by the form its page posts.
+async function walkConsent(fastify, mock, startLocation, { consent, ...options }) {
+  const authorization = mock.authorize(startLocation, consent);
+  const { post, callback } = authorization.form === undefined
+    ? await walkQueryCallback(fastify, authorization, options)
+    : await walkFormCallback(fastify, mock, authorization, options);
+
+  return { authorization, post, callback };
+}
+
 // Start, consent and callback as a browser goes through them: the start sets the flow cookies and sends the browser to
-// the provider, which sends it to the callback with a code. A start that does not lead to the provider ends the walk.
+// the provider, which sends it to the callback with a code, or posts the code to it for the GET it sends the browser on
+// to. A start that does not lead to the provider ends the walk.
 export async function signInThroughProvider(fastify, mock, {
   claims,
   answer,
   error,
+  user,
   redirect,
   link = false,
   cookies = {},
   callbackCookies = cookies,
   startQuery = {},
   callbackQuery = {},
+  callbackForm = {},
+  postHeaders = {},
   headers = {},
 } = {}) {
   const start = await fastify.inject({
@@ -444,24 +764,26 @@ export async function signInThroughProvider(fastify, mock, {
     return {
       start,
       authorization: null,
+      post: null,
       callback: null,
       location: startLocation,
     };
   }
 
-  const authorization = mock.authorize(startLocation, { claims, answer, error });
-  const callbackUrl = withQuery(new URL(authorization.location), callbackQuery);
-  const callback = await fastify.inject({
-    method: HTTP_METHOD.GET,
-    url: `${callbackUrl.pathname}${callbackUrl.search}`,
+  const walked = await walkConsent(fastify, mock, startLocation, {
+    consent: {
+      claims,
+      answer,
+      error,
+      user,
+    },
+    start,
     headers,
-    cookies: toCookieList(callbackCookies, ...readSetCookies(start)),
+    callbackCookies,
+    callbackQuery,
+    callbackForm,
+    postHeaders,
   });
 
-  return {
-    start,
-    authorization,
-    callback,
-    location: callback.headers[HEADER.LOCATION] ?? null,
-  };
+  return { start, ...walked, location: (walked.callback ?? walked.post).headers[HEADER.LOCATION] ?? null };
 }

@@ -268,6 +268,11 @@ export function isWebUrl(value) {
   return WEB_PROTOCOLS.includes(url.protocol) && !url.username && !url.password;
 }
 
+// An origin as a browser writes it in Origin: the scheme, the host and a port other than the default, nothing else.
+export function isSerializedOrigin(value) {
+  return isWebUrl(value) && new URL(value).origin === value;
+}
+
 // A secret or an answer trusted for where it comes from travels only over TLS: plain http is for a server on this machine.
 export function isSecureWebUrl(value) {
   if (!isWebUrl(value)) {

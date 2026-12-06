@@ -29,7 +29,7 @@ const NO_TRANSACTION_MESSAGE = 'issueSignInCode({ userId, codeChallenge }) runs 
 const EXCHANGE_REFUSAL = 'exchangeSignInCode({ code, verifier, client, isAbandoned }) requires the code of the deep link, the client of the request, readClient(request), and isAbandoned(), which tells whether it has gone';
 const VERIFIER_REFUSAL = /^toCodeChallenge\(verifier\) requires a verifier of RFC 7636/;
 const CLEANUP_REFUSAL = 'deleteExpiredSignInCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer';
-const NATIVE_SIGN_IN_REFUSAL = 'signInForNativeApp({ providerId, profile, codeChallenge, request }) requires the code challenge of the app: the SHA-256 of its verifier in base64url';
+const NATIVE_SIGN_IN_REFUSAL = 'signInForNativeApp({ providerId, profile, grant, codeChallenge, request }) requires the code challenge of the app: the SHA-256 of its verifier in base64url';
 
 function originMessage(origin) {
   return `config.oauth.native names a deep link of ${origin}, an origin of config.cors.allowedOrigins: the pages of the site would read the code of a sign-in there`;

@@ -1,10 +1,18 @@
 import { createRateLimitConfig } from '#config/rate-limit.js';
-import { CODE_VERIFIER_MAX_LENGTH, CODE_VERIFIER_MIN_LENGTH, RESERVED_ROUTE_NAMES } from '#core/auth/oauth/provider.js';
+import { SCHEMA_LIMITS } from '#config/schema.js';
+import { toFormFailureLocation } from '#core/auth/oauth/flow.js';
+import {
+  CODE_VERIFIER_MAX_LENGTH,
+  CODE_VERIFIER_MIN_LENGTH,
+  findProvider,
+  RESERVED_ROUTE_NAMES,
+} from '#core/auth/oauth/provider.js';
 import { issueTokens } from '#core/auth/token.js';
 import { readBodyRefreshLimitKey, readRefreshLimitKey } from '#core/rate-limit/index.js';
 import { assertRouteContract } from '#core/schema/route.js';
 import { COOKIE } from '#enums/cookie.js';
 import { HEADER } from '#enums/header.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
 import { TOKEN_TYPE } from '#enums/token-type.js';
 import {
   getMeSchema,
@@ -16,6 +24,8 @@ import {
   postRefreshSchema,
   postTokenRefreshSchema,
   postTokenSchema,
+  readAppleNativeSchema,
+  readFormCallbackSchema,
 } from '#root/src/routes/v1/auth/controller.js';
 import useAuthRoutes from '#root/src/routes/v1/auth/index.js';
 import { deleteSessionSchema, deleteSessionsSchema, getSessionsSchema } from '#root/src/routes/v1/sessions/controller.js';
@@ -28,7 +38,9 @@ import {
   successBody,
 } from '#root/tests/helper/app.js';
 import { waitFor } from '#root/tests/helper/async.js';
+import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
+import { APPLE_SIGNING, createAppleMockProvider, withProvider } from '#root/tests/helper/oauth.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import {
   buildDownApp,
@@ -43,6 +55,7 @@ import { mapSeries } from '#utils/async.js';
 import { nowUtc } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
 import { omit } from '#utils/object.js';
+import { PERSON_NAME_RAW_MAX_LENGTH } from '#utils/person.js';
 import { randomToken } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -50,6 +63,7 @@ import { describe, test } from 'node:test';
 const REFRESH_URL = '/api/v1/auth/refresh';
 const TOKEN_URL = '/api/v1/auth/token';
 const TOKEN_REFRESH_URL = '/api/v1/auth/token/refresh';
+const APPLE_NATIVE_URL = '/api/v1/auth/apple/native';
 const PUBLIC = Object.freeze({ auth: false });
 const GUARDED = Object.freeze({ auth: true });
 
@@ -76,6 +90,23 @@ const GOOGLE_DEV_ENV = Object.freeze({
 const NATIVE_ENV = Object.freeze({ APP_NATIVE_REDIRECT_URIS: 'com.example.app:/oauth' });
 const NATIVE_ORIGIN_MESSAGE = 'config.oauth.native names a deep link of https://www.app.test, an origin of config.cors.allowedOrigins: the pages of the site would read the code of a sign-in there';
 const TOKEN_KEYS = Object.freeze(['id', 'scopes', 'accessToken', 'refreshToken', 'accessExpiresIn', 'refreshExpiresIn']);
+
+// The apps of Apple, signed in by the key that signs their client secret.
+const BUNDLE_ID = 'com.example.app';
+const OTHER_BUNDLE_ID = 'com.example.other';
+const APPLE_KEY_ENV = Object.freeze({
+  APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
+  APP_OAUTH_APPLE_KEY_ID: APPLE_SIGNING.keyId,
+  APP_OAUTH_APPLE_PRIVATE_KEY: APPLE_SIGNING.privateKey,
+});
+const APPLE_APPS_ENV = Object.freeze({ ...APPLE_KEY_ENV, APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID });
+const APPLE_KEYLESS_MESSAGE = 'config.oauth.appleNative lists bundle ids without the key that signs the client secret of an app: set APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY';
+const APPLE_NATIVE_KEYS = Object.freeze(['bundleId', 'authorizationCode', 'firstName', 'lastName']);
+
+// The record of Apple as the repository writes it: what the schemas of its routes are made of.
+const APPLE_RECORD = findProvider(createTestConfig().oauth, 'apple');
+const CALLBACK_FORM_KEYS = Object.freeze(['code', 'state', 'error']);
+const CALLBACK_RESPONSE_CODES = Object.freeze(['302', '303']);
 
 const TTL_SECONDS = 600;
 const EXPIRED_TTL_SECONDS = -60;
@@ -243,6 +274,15 @@ function isLimited(response) {
   return response.statusCode === 429 && response.json().code === 'RATE_LIMIT_ERROR';
 }
 
+// The providers of the config of env, with the record of Apple on the mock in place of the one of the repository.
+function withAppleMock(mock, env = {}) {
+  return { providers: withProvider(createTestConfig({ env }).oauth.providers, mock.record) };
+}
+
+function readFormBody(schema) {
+  return schema.body.content[MEDIA_TYPE.FORM_URLENCODED].schema;
+}
+
 describe('POST /api/v1/auth/refresh with the database down', () => {
   test('answers 401 AUTHENTICATION_ERROR that names no scheme and sets no cookie for a token nobody can use, which it never asks the database about, and 503 for a genuine one', async (t) => {
     const receiver = await createAlertReceiver(t, accept);
@@ -304,6 +344,12 @@ async function listDeclaredRoutes(fastify) {
   return routes;
 }
 
+async function listDeclaredRoutesUnder(fastify, paths) {
+  const routes = await listDeclaredRoutes(fastify);
+
+  return routes.filter(({ url }) => paths.some((path) => url.startsWith(path)));
+}
+
 describe('routes of auth and sessions: who may call them', () => {
   test('each has the method, the path and the security of its contract: only the refresh and the list of providers are public, and a provider without credentials has no routes', async (t) => {
     const fastify = await buildDownApp(t);
@@ -346,6 +392,27 @@ describe('routes of auth and sessions: who may call them', () => {
     });
   });
 
+  test('a provider that posts its answer gets a public POST of its callback beside its start and its GET, counted as a sign-in, open to the origin of its authorization page, failing to the GET with its error and taking a form alone; one that answers in the query gets none', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildDownApp(t, { env: GOOGLE_DEV_ENV, oauth: withAppleMock(mock, GOOGLE_DEV_ENV) });
+    const { signIn } = readSignInSecurity(fastify);
+    const providerRoutes = await listDeclaredRoutesUnder(fastify, ['/api/v2/auth/google', '/api/v2/auth/apple']);
+    const post = providerRoutes.find(({ method }) => method === 'POST');
+
+    assert.deepEqual(providerRoutes.map(({ method, url, security }) => [method, url, security]), [
+      ['GET', '/api/v2/auth/google', signIn],
+      ['GET', '/api/v2/auth/google/callback', signIn],
+      ['GET', '/api/v2/auth/apple', signIn],
+      ['GET', '/api/v2/auth/apple/callback', signIn],
+      ['POST', '/api/v2/auth/apple/callback', { ...signIn, crossSiteOrigins: [new URL(mock.record.authorizationUrl).origin] }],
+    ]);
+    assert.equal(post.config.failureLocation, toFormFailureLocation);
+    assert.deepEqual(Object.keys(post.schema.body.content), [MEDIA_TYPE.FORM_URLENCODED]);
+    providerRoutes.forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+
   test('a deep link in config.oauth.native gets the routes of a native app, both public: the exchange counted as a sign-in, the refresh by the person of the token in its body', async (t) => {
     const fastify = await buildDownApp(t, { env: NATIVE_ENV });
     const { signIn, bodyRefresh } = readSignInSecurity(fastify);
@@ -361,6 +428,21 @@ describe('routes of auth and sessions: who may call them', () => {
     });
   });
 
+  test('the apps of Apple listed beside the key that signs their client secret get their sign-in under the provider and the refresh of the body, both public, and no exchange of the code of a deep link; the key without an app gets neither', async (t) => {
+    const [withApps, keyAlone] = await Promise.all([APPLE_APPS_ENV, APPLE_KEY_ENV].map((env) => buildDownApp(t, { env })));
+    const { signIn, bodyRefresh } = readSignInSecurity(withApps);
+    const [appRoutes, keyRoutes] = await Promise.all([withApps, keyAlone].map((fastify) => listDeclaredRoutesUnder(fastify, ['/api/v2/auth/apple', '/api/v2/auth/token'])));
+
+    assert.deepEqual(appRoutes.map(({ method, url, security }) => [method, url, security]), [
+      ['POST', '/api/v2/auth/apple/native', signIn],
+      ['POST', '/api/v2/auth/token/refresh', bodyRefresh],
+    ]);
+    assert.deepEqual(keyRoutes, []);
+    appRoutes.forEach((route) => {
+      assert.doesNotThrow(() => assertRouteContract(route));
+    });
+  });
+
   test('an app whose app link of a native app is on an origin of the site does not start: the pages there would read the code; one on another host and one of a reverse-domain scheme do', async () => {
     const env = { ...REDIS_DOWN_ENV, ...(await createDownEnv()), APP_CORS_ORIGINS: 'https://www.app.test' };
     const started = await buildTestApp({ env: { ...env, APP_NATIVE_REDIRECT_URIS: 'https://link.app.test/native, app.test.mobile:/oauth' } });
@@ -372,12 +454,20 @@ describe('routes of auth and sessions: who may call them', () => {
     );
   });
 
-  test('every route of the folder but those of a provider is named in RESERVED_ROUTE_NAMES: a provider of such an id would take its place', async (t) => {
-    const routes = await listDeclaredRoutes(await buildDownApp(t, { env: { ...GOOGLE_DEV_ENV, ...NATIVE_ENV } }));
+  test('an app that lists the apps of Apple without the key that signs their client secret does not start: Apple would refuse each of their sign-ins', async () => {
+    const env = { ...REDIS_DOWN_ENV, ...(await createDownEnv()), APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID };
+
+    await assert.rejects(buildTestApp({ env }), { name: 'TypeError', message: APPLE_KEYLESS_MESSAGE });
+  });
+
+  test('every route of the folder but those under a provider, the POST of its callback and the sign-in of the apps of Apple among them, is named in RESERVED_ROUTE_NAMES: a provider of such an id would take its place', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const env = { ...GOOGLE_DEV_ENV, ...NATIVE_ENV, APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID };
+    const routes = await listDeclaredRoutes(await buildDownApp(t, { env, oauth: withAppleMock(mock, env) }));
     const segments = routes
       .filter(({ url }) => url.startsWith('/api/v2/auth/'))
       .map(({ url }) => url.slice('/api/v2/auth/'.length).split('/')[0])
-      .filter((segment) => segment !== 'google');
+      .filter((segment) => !['google', 'apple'].includes(segment));
 
     assert.deepEqual(unique(segments).toSorted(), [...RESERVED_ROUTE_NAMES].toSorted());
   });
@@ -500,6 +590,56 @@ describe('routes of auth and sessions: what they say', () => {
       responses.map((response) => unique(response.json().validation.map((entry) => entry.column))),
       bodies.map(([field]) => [field]),
     );
+  });
+
+  test('the POST of a callback takes the form of its provider under the media type of a form alone: code, state, error and the field of the posted name, each optional, and answers the 303 to the GET or the 302 of a failure; a provider that posts no name has no field of it', () => {
+    const [named, unnamed] = [APPLE_RECORD, omit(APPLE_RECORD, ['formName'])].map((record) => readFormCallbackSchema(record));
+
+    assert.deepEqual([named, unnamed].map(({ body }) => Object.keys(body.content)), [[MEDIA_TYPE.FORM_URLENCODED], [MEDIA_TYPE.FORM_URLENCODED]]);
+    assert.deepEqual([named, unnamed].map((schema) => [readKeys(readFormBody(schema)), readFormBody(schema).required]), [
+      [[...CALLBACK_FORM_KEYS, APPLE_RECORD.formName.field], undefined],
+      [CALLBACK_FORM_KEYS, undefined],
+    ]);
+    assert.equal(readFormBody(named).properties[APPLE_RECORD.formName.field].maxLength, SCHEMA_LIMITS.formNameMaxLength);
+    assert.deepEqual([named, unnamed].map(({ response }) => Object.keys(response)), [CALLBACK_RESPONSE_CODES, CALLBACK_RESPONSE_CODES]);
+  });
+
+  test('the sign-in of an app of Apple takes the bundle id of an app the config lists, the code of its sheet and the name it gave, and answers the pair of a native app', () => {
+    const bundleIds = [BUNDLE_ID, OTHER_BUNDLE_ID];
+    const { body, response } = readAppleNativeSchema({ provider: APPLE_RECORD, bundleIds });
+
+    assert.deepEqual([readKeys(body), body.required, body.properties.bundleId.enum], [APPLE_NATIVE_KEYS, ['bundleId', 'authorizationCode'], bundleIds]);
+    assert.deepEqual(readKeys(response[200].properties.data), TOKEN_KEYS);
+  });
+
+  test('the sign-in of an app of Apple answers a body its schema refuses with 422 before any call to Apple: a bundle id the config does not list, the listed one in upper case, none, no code, an empty one, one that is no text, a name longer than its field; a body it takes goes on to Apple', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const env = { APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID };
+    const fastify = await buildDownApp(t, { env, oauth: withAppleMock(mock, env) });
+    const code = randomToken();
+    const bodies = [
+      ['bundleId', 'a bundle id the config does not list', { bundleId: OTHER_BUNDLE_ID, authorizationCode: code }],
+      ['bundleId', 'the listed one in upper case', { bundleId: BUNDLE_ID.toUpperCase(), authorizationCode: code }],
+      ['bundleId', 'no bundle id', { authorizationCode: code }],
+      ['authorizationCode', 'no code', { bundleId: BUNDLE_ID }],
+      ['authorizationCode', 'an empty code', { bundleId: BUNDLE_ID, authorizationCode: '' }],
+      ['authorizationCode', 'a code as a number', { bundleId: BUNDLE_ID, authorizationCode: code.length }],
+      ['firstName', 'a given name longer than its field', { bundleId: BUNDLE_ID, authorizationCode: code, firstName: 'x'.repeat(PERSON_NAME_RAW_MAX_LENGTH + 1) }],
+    ];
+    const responses = await Promise.all(bodies.map(([, , payload]) => fastify.inject({ method: 'POST', url: APPLE_NATIVE_URL, payload })));
+    const taken = await fastify.inject({ method: 'POST', url: APPLE_NATIVE_URL, payload: { bundleId: BUNDLE_ID, authorizationCode: code } });
+
+    assert.deepEqual(
+      responses.map((response, index) => [bodies[index][1], response.statusCode, response.json().code, response.headers[HEADER.SET_COOKIE]]),
+      bodies.map(([, name]) => [name, 422, 'VALIDATION_ERROR', undefined]),
+    );
+    assert.deepEqual(
+      responses.map((response) => unique(response.json().validation.map((entry) => entry.column))),
+      bodies.map(([field]) => [field]),
+    );
+    // The mock knows no such code: Apple has been asked, as that app.
+    assert.deepEqual([taken.statusCode, taken.json()], [401, errorBody(taken, 'AUTHENTICATION_ERROR', 'Authentication error')]);
+    assert.deepEqual(mock.requests.map(({ form }) => form.client_id), [BUNDLE_ID]);
   });
 
   test('the pair of a native app goes out with its fields alone: the session, the hash or the end a handler would hand out by mistake never reach the body', async (t) => {

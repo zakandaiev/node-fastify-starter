@@ -17,6 +17,7 @@ import {
   isS3Region,
   isSafeRedirectPath,
   isSecureWebUrl,
+  isSerializedOrigin,
   isWebUrl,
   toHostAddress,
   toIpAddress,
@@ -592,6 +593,61 @@ describe('isSecureWebUrl', () => {
     ].forEach((value) => {
       assert.equal(isSecureWebUrl(value), false, String(value));
     });
+  });
+});
+
+describe('isSerializedOrigin', () => {
+  test('takes an origin as a browser writes it in Origin: the scheme and the host in lower case, the host in punycode, and a port only other than the default, over https or http', () => {
+    assertAll(isSerializedOrigin, [
+      'https://appleid.apple.com',
+      'https://id.example.com:8443',
+      'https://xn--e1afmkfd.xn--p1ai',
+      'http://example.com',
+      'http://localhost:5173',
+      'http://127.0.0.1:4000',
+      'http://[::1]:8080',
+    ], true);
+  });
+
+  test('refuses a path, a closing slash, a query and a fragment, empty ones too, which no Origin carries', () => {
+    assertAll(isSerializedOrigin, [
+      'https://appleid.apple.com/auth/authorize',
+      'https://appleid.apple.com/',
+      'https://appleid.apple.com?',
+      'https://appleid.apple.com?client_id=x',
+      'https://appleid.apple.com#',
+      'https://appleid.apple.com#x',
+    ], false);
+  });
+
+  test('refuses what a browser would write otherwise: the default port written out, a scheme or a host in capitals, a host in Unicode, a short IPv4 form, and whitespace or a backslash URL drops or reads as a slash', () => {
+    assertAll(isSerializedOrigin, [
+      'https://appleid.apple.com:443',
+      'http://localhost:80',
+      'HTTPS://appleid.apple.com',
+      'https://AppleID.apple.com',
+      'https://пример.рф',
+      'http://127.1:4000',
+      ' https://appleid.apple.com',
+      `https://appleid.apple.com${LINE_FEED}`,
+      `https://apple${TAB}id.apple.com`,
+      `https:${BACKSLASH}${BACKSLASH}appleid.apple.com`,
+    ], false);
+  });
+
+  test('refuses credentials, another scheme, the "null" of an opaque origin, what is not an address and what is not a string, though its text would be an origin', () => {
+    assertAll(isSerializedOrigin, [
+      'https://user@appleid.apple.com',
+      'https://user:pass@appleid.apple.com',
+      'ftp://appleid.apple.com',
+      'blob:https://appleid.apple.com/1f0e3dad',
+      'file:///etc/passwd',
+      'null',
+      'appleid.apple.com',
+      'not a url',
+      '',
+    ], false);
+    assertAll(isSerializedOrigin, [...NOT_STRINGS, ['https://appleid.apple.com'], { toString: () => 'https://appleid.apple.com' }, new URL('https://appleid.apple.com')], false);
   });
 });
 

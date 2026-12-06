@@ -8,11 +8,19 @@ import {
   encodeBase64Url,
   isBase64Url,
 } from '#utils/encoding.js';
+import { timingSafeEqual } from '#utils/hash.js';
 import { readCookie } from '#utils/header.js';
 import { isUuid } from '#utils/id.js';
+import { compact } from '#utils/object.js';
 import { isToken, TOKEN_LENGTH } from '#utils/random.js';
 import { cutAddressTail } from '#utils/string.js';
-import { isNonEmptyString, isString } from '#utils/type.js';
+import {
+  isNonEmptyObject,
+  isNonEmptyString,
+  isObject,
+  isString,
+  parseJsonObject,
+} from '#utils/type.js';
 import { isSafeRedirectPath } from '#utils/validate.js';
 
 const MODE = Object.freeze({
@@ -26,6 +34,10 @@ const MODE = Object.freeze({
 const STATE_SEPARATOR = '.';
 const LOGIN_PART_COUNT = 3;
 const BOUND_PART_COUNT = 4;
+
+// The cookie of a posted name: the state of the form it came with, and the name as JSON in base64url.
+const NAME_PART_COUNT = 2;
+const NAME_KEYS = Object.freeze(['firstName', 'lastName']);
 
 const PATH_SEPARATOR = '/';
 const UTF8 = 'utf8';
@@ -218,19 +230,73 @@ export function readFlowCookies(request) {
     : { ...flow, target };
 }
 
-// The flow is read once: both cookies are cleared whatever comes next, a failure included, which the cookies on the reply
-// go out with.
+// For the POST a provider answers with: the GET it is sent on to takes the name, the browser being the one the POST came
+// through. The state of that POST binds it: a name another page posted never reaches the flow of this browser.
+export function setPostedNameCookie(reply, { path, state, name } = {}) {
+  if (!isNonEmptyString(path) || !(name === null || isObject(name))) {
+    throw new TypeError('setPostedNameCookie(reply, { path, state, name }) requires the path of the callback and the name readFormName() gave');
+  }
+
+  const fields = name === null
+    ? {}
+    : compact(name);
+
+  if (!isNonEmptyObject(fields) || !isBase64Url(state)) {
+    return false;
+  }
+
+  const { config } = reply.server;
+  const value = [state, encodeBase64Url(JSON.stringify(fields))].join(STATE_SEPARATOR);
+
+  reply.setCookie(COOKIE.OAUTH_USER, value, {
+    ...readCookieAttributes(config, path),
+    maxAge: convertStringToWholeSeconds(config.oauth.stateTtl),
+  });
+
+  return true;
+}
+
+function readPostedName(value, state) {
+  const parts = isString(value)
+    ? value.split(STATE_SEPARATOR)
+    : [];
+  const [nameState, encoded] = parts;
+
+  if (parts.length !== NAME_PART_COUNT || !timingSafeEqual(nameState, state)) {
+    return null;
+  }
+
+  const bytes = decodeBase64Url(encoded);
+  const name = bytes === null
+    ? null
+    : parseJsonObject(bytes.toString(UTF8));
+
+  return name === null
+    ? null
+    : Object.fromEntries(NAME_KEYS.map((key) => [key, name[key] ?? null]));
+}
+
+// The flow is read once: its cookies are cleared whatever comes next, a failure included, which the cookies on the reply
+// go out with. A name the provider posted for this flow comes with it, null for none.
 export function takeFlowCookies(request, reply, { path } = {}) {
   if (!isNonEmptyString(path)) {
     throw new TypeError('takeFlowCookies(request, reply, { path }) requires the path of the callback the cookies were set on');
   }
 
   const flow = readFlowCookies(request);
+  const nameValue = readCookie(request.headers[HEADER.COOKIE], COOKIE.OAUTH_USER);
   const attributes = readCookieAttributes(reply.server.config, path);
 
   [COOKIE.OAUTH_STATE, COOKIE.OAUTH_REDIRECT].forEach((name) => reply.clearCookie(name, attributes));
 
-  return flow;
+  // Only a provider that posts its answer sets it.
+  if (nameValue !== null) {
+    reply.clearCookie(COOKIE.OAUTH_USER, attributes);
+  }
+
+  return flow === null
+    ? null
+    : { ...flow, postedName: readPostedName(nameValue, flow.state) };
 }
 
 // The URL writes what a Location header takes.
@@ -245,6 +311,22 @@ function toLocation(address, params) {
 // Joined, then parsed: a path stays on the host of the app.
 function toSiteLocation(config, path, params) {
   return toLocation(`${config.app.url}${path}`, params);
+}
+
+// The GET of the callback a POST of its provider is sent on to, with the fields of the form it reads: a field the form
+// left out is no parameter.
+export function toCallbackLocation(config, path, params) {
+  if (!isSafeRedirectPath(path) || !isObject(params)) {
+    throw new TypeError('toCallbackLocation(config, path, params) requires the path of the callback, which isSafeRedirectPath() takes, and its parameters');
+  }
+
+  return toSiteLocation(config, path, compact(params));
+}
+
+// The failureLocation of the POST of a callback: its failure goes on to the GET as its error, where the flow cookies
+// ride and tell where the sign-in ends, at the deep link of a native one too.
+export function toFormFailureLocation(code, request) {
+  return toCallbackLocation(request.server.config, request.routeOptions.url, { error: code });
 }
 
 export function toSuccessLocation(config, { target = null, linkedProviderId = null } = {}) {

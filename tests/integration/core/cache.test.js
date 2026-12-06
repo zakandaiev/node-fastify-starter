@@ -72,9 +72,17 @@ const USERS_REACH = Object.freeze({
   [TABLE.API_KEYS]: 1,
   [TABLE.API_KEY_SCOPES]: 1,
   [TABLE.PUSH_SUBSCRIPTIONS]: 1,
+  [TABLE.PROVIDER_TOKENS]: 1,
 });
 const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const EVERY_REACH = Object.freeze({ ...USERS_REACH, ...GROUPS_REACH });
+
+// The tables a bump of users reaches that the foreign keys of other tables reference in turn, each with what a bump of it moves.
+const MIDDLE_REACHES = Object.freeze({
+  [TABLE.USER_IDENTITIES]: Object.freeze({ [TABLE.USER_IDENTITIES]: 1, [TABLE.PROVIDER_TOKENS]: 1 }),
+  [TABLE.SESSIONS]: Object.freeze({ [TABLE.SESSIONS]: 1, [TABLE.PUSH_SUBSCRIPTIONS]: 1 }),
+  [TABLE.API_KEYS]: Object.freeze({ [TABLE.API_KEYS]: 1, [TABLE.API_KEY_SCOPES]: 1 }),
+});
 
 const INSERT_USER_SQL = 'INSERT INTO users (id) VALUES (:id)';
 const INSERT_GROUP_SQL = 'INSERT INTO groups (id, slug, name) VALUES (:id, :slug, :name)';
@@ -467,7 +475,7 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     return opened;
   }
 
-  test('a bump of users moves the versions of user_identities, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, and push_subscriptions, also through sessions, with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
+  test('a bump of users moves the versions of user_identities and through it provider_tokens, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, and push_subscriptions, also through sessions, with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
     const { run } = await openStarted();
     const results = [];
     const users = await listBumped(async () => {
@@ -489,9 +497,17 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     assert.deepEqual([both, beside], [EVERY_REACH, EVERY_REACH]);
   });
 
+  test('a bump of user_identities, sessions or api_keys moves with its own the version of the table whose foreign key references it, provider_tokens, push_subscriptions or api_key_scopes, and not that of users', async () => {
+    const { run } = await openStarted();
+    const tables = Object.keys(MIDDLE_REACHES);
+    const bumps = await mapSeries(tables, (table) => listBumped(() => run(() => invalidateCacheTables([table]))));
+
+    assert.deepEqual(bumps, Object.values(MIDDLE_REACHES));
+  });
+
   test('a bump of a table no foreign key reaches out of, or of a name TABLE does not know, moves that version alone', async () => {
     const { run } = await openStarted();
-    const tables = [TABLE.USER_IDENTITIES, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.PUSH_SUBSCRIPTIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, UNKNOWN_TABLE];
+    const tables = [TABLE.PROVIDER_TOKENS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.PUSH_SUBSCRIPTIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, UNKNOWN_TABLE];
     const bumps = await mapSeries(tables, (table) => listBumped(() => run(() => invalidateCacheTables([table]))));
 
     assert.deepEqual(bumps, tables.map((table) => ({ [table]: 1 })));

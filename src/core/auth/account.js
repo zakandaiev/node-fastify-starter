@@ -10,7 +10,7 @@ import {
 } from '#core/auth/user.js';
 import { grantMembership } from '#core/authz/membership.js';
 import { getContext } from '#core/context/index.js';
-import { insertReturning, updateReturning } from '#core/db/index.js';
+import { insertReturning, updateReturning, upsert } from '#core/db/index.js';
 import { createQuery } from '#core/db/query.js';
 import { retryOnce, withTransaction } from '#core/db/transaction.js';
 import { findUniqueViolation } from '#core/error/classify.js';
@@ -60,6 +60,7 @@ const LISTED_IDENTITY_SQL = `
   LIMIT 1
 `;
 const IDENTITY_SQL = 'SELECT id, user_id FROM user_identities WHERE provider = :provider AND provider_user_id = :subject';
+const GRANT_UPDATE = Object.freeze(['refreshToken']);
 
 const ADMIN_GROUP_SQL = `
   SELECT g.id, ug.user_id AS member_id
@@ -115,6 +116,19 @@ function readProfile(profile, signature) {
     pictureUrl: toValidPictureUrl(profile.pictureUrl),
     claimsJson: JSON.stringify(toJsonTree(profile.claims)),
   };
+}
+
+// The grant a provider issued at this sign-in, which is revoked once the user is deleted: { clientId, refreshToken },
+// or null for none.
+function readGrant(grant, signature) {
+  const isGrant = grant === null
+    || (isObject(grant) && isNonEmptyString(grant.clientId) && isNonEmptyString(grant.refreshToken));
+
+  if (!isGrant) {
+    throw new TypeError(`${signature} requires grant to be { clientId, refreshToken }, as exchangeCode() gives it, or null`);
+  }
+
+  return grant;
 }
 
 function isRaceOfSignIns(error) {
@@ -194,19 +208,36 @@ function toIdentityFields(profile, now) {
   };
 }
 
-function insertIdentity(userId, { providerId, profile, now }) {
-  return insertReturning(TABLE.USER_IDENTITIES, {
+// The last token of each client stays: the site and an app each hold a grant of their own, revoked by its own client.
+// A sign-in without a grant leaves the tokens as they are.
+async function keepGrant(identity, { grant }) {
+  if (grant !== null) {
+    await upsert(TABLE.PROVIDER_TOKENS, {
+      id: uuidv7(),
+      identityId: identity.id,
+      clientId: grant.clientId,
+      refreshToken: grant.refreshToken,
+    }, { update: GRANT_UPDATE });
+  }
+
+  return identity;
+}
+
+async function insertIdentity(userId, flow) {
+  const identity = await insertReturning(TABLE.USER_IDENTITIES, {
     id: uuidv7(),
     userId,
-    provider: providerId,
-    providerUserId: profile.subject,
-    ...toIdentityFields(profile, now),
+    provider: flow.providerId,
+    providerUserId: flow.profile.subject,
+    ...toIdentityFields(flow.profile, flow.now),
   }, { returning: IDENTITY_FIELDS });
+
+  return keepGrant(identity, flow);
 }
 
 // The identity was read before the lock of its user: it may be gone since, with the user or on its own.
-async function touchIdentity(identity, userId, { profile, now }) {
-  const [touched] = await updateReturning(TABLE.USER_IDENTITIES, toIdentityFields(profile, now), {
+async function touchIdentity(identity, userId, flow) {
+  const [touched] = await updateReturning(TABLE.USER_IDENTITIES, toIdentityFields(flow.profile, flow.now), {
     where: { id: identity.id, userId },
     returning: IDENTITY_FIELDS,
   });
@@ -215,7 +246,7 @@ async function touchIdentity(identity, userId, { profile, now }) {
     throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
   }
 
-  return touched;
+  return keepGrant(touched, flow);
 }
 
 // A new identity brings the picture of its profile to an empty avatar alone, as a provider fills an empty name, and a
@@ -435,15 +466,22 @@ async function findAccount(flow) {
 // An email the provider has not verified stays on the identity: it neither finds an account nor reaches one. The last
 // step hands the sign-in over inside the transaction, which may run more than once: what the committed run gave is what
 // comes back.
-function signInByProfile({ providerId, profile, request }, signature, finish) {
+function signInByProfile({
+  providerId,
+  profile,
+  grant,
+  request,
+}, signature, finish) {
   const provider = readProvider(providerId, signature);
   const mapped = readProfile(profile, signature);
+  const kept = readGrant(grant, signature);
 
   return runInAccount(async () => {
     const found = await findAccount({
       providerId,
       provider,
       profile: mapped,
+      grant: kept,
       now: nowUtc(),
       request,
     });
@@ -457,14 +495,20 @@ function signInByProfile({ providerId, profile, request }, signature, finish) {
 export async function signInWithProvider({
   providerId,
   profile,
+  grant = null,
   client,
   request,
 } = {}) {
-  const signature = 'signInWithProvider({ providerId, profile, client, request })';
+  const signature = 'signInWithProvider({ providerId, profile, grant, client, request })';
 
   assertClient(client, signature);
 
-  return signInByProfile({ providerId, profile, request }, signature, (user) => createSession({ userId: user.id, client }));
+  return signInByProfile({
+    providerId,
+    profile,
+    grant,
+    request,
+  }, signature, (user) => createSession({ userId: user.id, client }));
 }
 
 // The sign-in of a native app ends in a code its deep link carries, which the app exchanges for its session: the session
@@ -472,16 +516,22 @@ export async function signInWithProvider({
 export async function signInForNativeApp({
   providerId,
   profile,
+  grant = null,
   codeChallenge,
   request,
 } = {}) {
-  const signature = 'signInForNativeApp({ providerId, profile, codeChallenge, request })';
+  const signature = 'signInForNativeApp({ providerId, profile, grant, codeChallenge, request })';
 
   if (!isToken(codeChallenge)) {
     throw new TypeError(`${signature} requires the code challenge of the app: the SHA-256 of its verifier in base64url`);
   }
 
-  return signInByProfile({ providerId, profile, request }, signature, (user) => issueSignInCode({ userId: user.id, codeChallenge }));
+  return signInByProfile({
+    providerId,
+    profile,
+    grant,
+    request,
+  }, signature, (user) => issueSignInCode({ userId: user.id, codeChallenge }));
 }
 
 // Several identities of one provider may belong to one user: each is an account of its own there.
@@ -509,20 +559,23 @@ export async function linkProvider({
   userId,
   providerId,
   profile,
+  grant = null,
   request,
 } = {}) {
-  const signature = 'linkProvider({ userId, providerId, profile, request })';
+  const signature = 'linkProvider({ userId, providerId, profile, grant, request })';
 
   assertUuid(userId, signature, 'a user');
 
   const provider = readProvider(providerId, signature);
   const mapped = readProfile(profile, signature);
+  const kept = readGrant(grant, signature);
 
   return runInAccount(async () => {
     const flow = {
       providerId,
       provider,
       profile: mapped,
+      grant: kept,
       now: nowUtc(),
       request,
     };

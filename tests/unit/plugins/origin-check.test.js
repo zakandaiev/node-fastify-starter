@@ -13,10 +13,12 @@ const PING_URL = '/api/v1/system/ping';
 const LOG_URL = '/api/v1/log/error';
 const ENCODED_LOG_URL = '/%61pi/v1/log/error';
 const UNKNOWN_URL = '/origin-probe/unknown';
+const CROSS_SITE_URL = '/origin-probe/cross-site';
 
 const APP_ORIGIN = `https://${TEST_ENV.APP_HOST}`;
 const FRONTEND_ORIGIN = 'http://localhost:5173';
 const FOREIGN_ORIGIN = 'https://evil.test';
+const PROVIDER_ORIGIN = 'https://appleid.apple.com';
 
 const MUTATING_METHODS = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
 const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json' });
@@ -59,6 +61,27 @@ async function buildProbeApp(t) {
   return { fastify, calls };
 }
 
+function answerCrossSite() {
+  return { isDone: true };
+}
+
+// The probe route beside one that takes the posts of the page of a provider, declared in a scope of its own as the auth
+// routes declare the callback of a provider that answers by a form.
+async function buildCrossSiteApp(t, crossSiteOrigins = [PROVIDER_ORIGIN]) {
+  const probe = await buildProbeApp(t);
+
+  await probe.fastify.register(async (scope) => {
+    scope.route({
+      method: [...MUTATING_METHODS],
+      url: CROSS_SITE_URL,
+      security: { auth: false, crossSiteOrigins },
+      handler: answerCrossSite,
+    });
+  });
+
+  return probe;
+}
+
 function send(fastify, method, headers, { url = PROBE_URL, payload = PROBE_BODY } = {}) {
   return fastify.inject({
     method,
@@ -68,8 +91,8 @@ function send(fastify, method, headers, { url = PROBE_URL, payload = PROBE_BODY 
   });
 }
 
-function sendAll(fastify, headerSets) {
-  return Promise.all(MUTATING_METHODS.flatMap((method) => headerSets.map((headers) => send(fastify, method, headers))));
+function sendAll(fastify, headerSets, options) {
+  return Promise.all(MUTATING_METHODS.flatMap((method) => headerSets.map((headers) => send(fastify, method, headers, options))));
 }
 
 function readStatuses(responses) {
@@ -213,6 +236,57 @@ describe('origin check plugin: a mutating request', () => {
       [401, 'AUTHENTICATION_ERROR'],
       [404, 'NOT_FOUND_ERROR'],
     ]);
+  });
+});
+
+describe('origin check plugin: a route with security.crossSiteOrigins', () => {
+  test('lets an origin of its list in for every method it takes, as the browser writes it or in capitals or with the default port, and by the Referer of that page without Origin, beside the origins the app takes and a request without Origin', async (t) => {
+    const { fastify } = await buildCrossSiteApp(t);
+    const headerSets = [
+      { origin: PROVIDER_ORIGIN },
+      { origin: PROVIDER_ORIGIN.toUpperCase() },
+      { origin: `${PROVIDER_ORIGIN}:443` },
+      { referer: `${PROVIDER_ORIGIN}/auth/authorize?response_mode=form_post` },
+      { origin: APP_ORIGIN },
+      { origin: FRONTEND_ORIGIN },
+      {},
+    ];
+    const responses = await sendAll(fastify, headerSets, { url: CROSS_SITE_URL });
+
+    assert.deepEqual(readStatuses(responses), responses.map(() => 200));
+  });
+
+  test('refuses there with 403 ORIGIN_ERROR every other origin: a foreign one, another host of the provider, its host over plain http or on another port, and the Origin "null" of a sandboxed page', async (t) => {
+    const { fastify } = await buildCrossSiteApp(t);
+    const origins = [FOREIGN_ORIGIN, 'https://idmsa.apple.com', 'http://appleid.apple.com', `${PROVIDER_ORIGIN}:8443`, SANDBOXED_ORIGIN];
+    const responses = await sendAll(fastify, origins.map((origin) => ({ origin })), { url: CROSS_SITE_URL });
+
+    assert.equal(responses.length, MUTATING_METHODS.length * origins.length);
+    assertRefused(responses);
+  });
+
+  test('lets an origin of its list into that route alone: the probe route, a route of the API and a path no route takes refuse it with 403 ORIGIN_ERROR, before the hook and the handler of the probe run', async (t) => {
+    const { fastify, calls } = await buildCrossSiteApp(t);
+    const responses = await Promise.all([
+      ...MUTATING_METHODS.map((method) => send(fastify, method, { origin: PROVIDER_ORIGIN })),
+      send(fastify, 'POST', { origin: PROVIDER_ORIGIN }, { url: LOG_URL }),
+      send(fastify, 'DELETE', { origin: PROVIDER_ORIGIN }, { url: UNKNOWN_URL }),
+    ]);
+
+    assertRefused(responses);
+    assert.deepEqual(calls, { hooks: 0, handlers: 0 });
+  });
+
+  test('judges by the list the route was declared with: an origin added to that list later is still refused', async (t) => {
+    const crossSiteOrigins = [PROVIDER_ORIGIN];
+    const { fastify } = await buildCrossSiteApp(t, crossSiteOrigins);
+
+    crossSiteOrigins.push(FOREIGN_ORIGIN);
+
+    const [listed, added] = await Promise.all([PROVIDER_ORIGIN, FOREIGN_ORIGIN].map((origin) => send(fastify, 'POST', { origin }, { url: CROSS_SITE_URL })));
+
+    assert.equal(listed.statusCode, 200);
+    assertRefused([added]);
   });
 });
 

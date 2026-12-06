@@ -1,6 +1,7 @@
 import { writeAudit } from '#core/audit/index.js';
 import { ACCOUNT_CHANNELS, isAdminCandidate, isListedEmailUnconfirmed } from '#core/auth/account.js';
 import { revokeUserApiKeys } from '#core/auth/api-key.js';
+import { enqueueGrantRevocations } from '#core/auth/revocation.js';
 import { revokeAllSessions, SESSION_TRANSACTION } from '#core/auth/session.js';
 import { assertOtherUser, lockAccount, lockActorAndUser } from '#core/auth/user.js';
 import { assertActorHolds, readUserScopes } from '#core/authz/scope.js';
@@ -350,11 +351,12 @@ export async function unblockUser({ id, actorId, request } = {}) {
 
 // The foreign keys erase the memberships without records of their own: the record of the deletion names the groups,
 // as that of a deleted group names its members. The sessions are revoked before their rows go, so that every process
-// is told.
+// is told, and so are the grants of the providers, whose identities go with the row.
 async function removeLocked(user, { actorId, request }) {
   const groupIds = await readGroupIds(user.id);
 
   await revokeAllSessions(user.id);
+  await enqueueGrantRevocations(user.id);
   await deleteUser(user.id);
   await writeAudit({
     action: AUDIT_ACTION.USER_DELETE,

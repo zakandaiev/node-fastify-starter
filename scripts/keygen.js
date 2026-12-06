@@ -1,16 +1,23 @@
 import { readArgs } from '#config/arg.js';
 import { parseFcmServiceAccount, parseWebPushPrivateKey } from '#config/env.js';
 import { encodeBase64Url } from '#utils/encoding.js';
+import { decodeSigningKey, JWT_ALGORITHM } from '#utils/jwt.js';
 import { randomToken } from '#utils/random.js';
 import { parseJsonObject } from '#utils/type.js';
 import { createWebPushPrivateKey } from '#utils/web-push.js';
 import { readFile } from 'node:fs/promises';
+import nodePath from 'node:path';
 
 const KEY_BYTES = 48;
-const ARG_NAMES = Object.freeze(['fcm', 'vapid']);
+const ARG_NAMES = Object.freeze(['fcm', 'vapid', 'apple']);
 const LABEL = 'Keygen';
 const FCM_VARIABLE = 'APP_PUSH_FCM_SERVICE_ACCOUNT';
 const WEB_PUSH_VARIABLE = 'APP_PUSH_WEBPUSH_PRIVATE_KEY';
+const APPLE_KEY_VARIABLE = 'APP_OAUTH_APPLE_PRIVATE_KEY';
+const APPLE_KEY_ID_VARIABLE = 'APP_OAUTH_APPLE_KEY_ID';
+
+// Apple names the file of a key it gives AuthKey_<id of the key>.p8.
+const APPLE_KEY_FILE_REGEXP = /^AuthKey_([A-Z0-9]{10})\.p8$/;
 const UTF8 = 'utf8';
 
 const EXIT_OK = 0;
@@ -38,10 +45,26 @@ function createWebPushLines() {
   return [`${WEB_PUSH_VARIABLE}=${privateKey}`, publicKey];
 }
 
-async function readLines({ fcm, vapid = false }) {
+// The .p8 key of Sign in with Apple goes in as base64url of its text, one line.
+async function encodeAppleKey(path) {
+  const value = encodeBase64Url(await readFile(path, UTF8));
+
+  if (decodeSigningKey(value, JWT_ALGORITHM.ES256) === null) {
+    throw new Error(`${path} is not the .p8 key of Sign in with Apple: a private key of P-256 in PEM`);
+  }
+
+  const [, keyId] = APPLE_KEY_FILE_REGEXP.exec(nodePath.basename(path)) ?? [];
+
+  return keyId === undefined
+    ? [`${APPLE_KEY_VARIABLE}=${value}`]
+    : [`${APPLE_KEY_VARIABLE}=${value}`, `${APPLE_KEY_ID_VARIABLE}=${keyId}`];
+}
+
+async function readLines({ fcm, vapid = false, apple }) {
   const lines = [
     ...(fcm === undefined ? [] : [await encodeServiceAccount(fcm)]),
     ...(vapid ? createWebPushLines() : []),
+    ...(apple === undefined ? [] : await encodeAppleKey(apple)),
   ];
 
   return lines.length
@@ -49,9 +72,8 @@ async function readLines({ fcm, vapid = false }) {
     : [randomToken(KEY_BYTES)];
 }
 
-// A random secret, such as one for an APP_JWT_* variable; with --fcm=<key file>, the line of env that carries the key of
-// the service account of Firebase Cloud Messaging; with --vapid, the line of env of a new private key of Web Push, and
-// its public key on a line of its own.
+// A random secret, such as one for an APP_JWT_* variable, or the lines of env of each key option: --fcm=<key file> of a
+// service account of FCM, --vapid of a new key of Web Push with its public key, --apple=<.p8 file> of Sign in with Apple.
 export async function runKeygen({ args, print = console.log } = {}) {
   try {
     const lines = await readLines(readArgs(ARG_NAMES, args));

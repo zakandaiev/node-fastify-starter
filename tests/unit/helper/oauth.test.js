@@ -1,31 +1,54 @@
 import {
   setFlowCookies,
+  setPostedNameCookie,
   takeFlowCookies,
+  toCallbackLocation,
   toFailureLocation,
+  toFormFailureLocation,
   toSuccessLocation,
 } from '#core/auth/oauth/flow.js';
 import {
   assertOauthConfig,
   createAuthorization,
   exchangeCode,
+  readFormName,
   readProviderProfile,
 } from '#core/auth/oauth/provider.js';
 import { AppError } from '#core/error/index.js';
+import { useFormParser } from '#core/schema/form.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
+import { readFormCallbackSchema } from '#root/src/routes/v1/auth/controller.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
-import { createMockProvider, REFUSAL_DESCRIPTION, signInThroughProvider } from '#root/tests/helper/oauth.js';
+import {
+  APPLE_SERVICES_ID,
+  APPLE_SIGNING,
+  createAppleMockProvider,
+  createMockProvider,
+  REFUSAL_DESCRIPTION,
+  signInThroughProvider,
+  withProvider,
+} from '#root/tests/helper/oauth.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { readClaims } from '#root/tests/helper/session.js';
+import {
+  addToDate,
+  convertStringToSeconds,
+  nowUtc,
+  toUnixSeconds,
+} from '#utils/date.js';
 import { encodeFormValue } from '#utils/encoding.js';
 import { sha256, timingSafeEqual } from '#utils/hash.js';
-import { compact, pick } from '#utils/object.js';
-import { randomToken } from '#utils/random.js';
+import { decodeSigningKey, JWT_ALGORITHM, signJwt } from '#utils/jwt.js';
+import { compact, freezeDeep, pick } from '#utils/object.js';
+import { randomToken, TOKEN_REGEXP } from '#utils/random.js';
 import { isNonEmptyString } from '#utils/type.js';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, test } from 'node:test';
 
 const REDIRECT_URI = 'https://app.test/api/v1/auth/mock/callback';
@@ -34,8 +57,12 @@ const CHALLENGE = sha256(VERIFIER, 'base64url');
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 const SHORT_TIMEOUT_MS = 200;
 
-const START_PATH = '/api/v1/auth/mock';
-const CALLBACK_PATH = `${START_PATH}/callback`;
+// A provider starts at /<id> under this path and comes back to /<id>/callback.
+const AUTH_PATH = '/api/v1/auth';
+const CALLBACK_SEGMENT = '/callback';
+const CALLBACK_PATH = `${AUTH_PATH}/mock${CALLBACK_SEGMENT}`;
+const APPLE_CALLBACK_PATH = `${AUTH_PATH}/apple${CALLBACK_SEGMENT}`;
+const APPLE_CALLBACK_URL = `https://app.test${APPLE_CALLBACK_PATH}`;
 const FAILURE_LOCATION = 'https://app.test/auth/login?authError=AUTHENTICATION_ERROR';
 // The contract of a route under the API prefix: a redirect is the one answer of a start and of a callback.
 const REDIRECT_SCHEMA = Object.freeze({ response: { [HTTP_STATUS.FOUND]: { type: 'null', description: 'Found' } } });
@@ -43,12 +70,36 @@ const REDIRECT_SCHEMA = Object.freeze({ response: { [HTTP_STATUS.FOUND]: { type:
 // Never anywhere but at the mock: a pair of the kind form encoding exists for.
 const BASIC_CLIENT = Object.freeze({ clientId: 'corp:client id+1', clientSecret: 'secret/=%&~' });
 
+const REPOSITORY_PROVIDERS = createTestConfig().oauth.providers;
+
+// The apps of the sheet of Sign in with Apple: more clients of the key of the record.
+const BUNDLE_ID = 'com.example.app';
+const OTHER_BUNDLE_ID = 'com.example.other';
+
+const SIGNING_KEY = decodeSigningKey(APPLE_SIGNING.privateKey, JWT_ALGORITHM.ES256);
+const OTHER_KEY_ID = 'KEY0000002';
+
+// Longer ago than a client secret of the record lives.
+const EXPIRED_SIGNING = '-2h';
+
+const REVOKED_ANSWER = Object.freeze({ status: 200, body: '' });
+const FOREIGN_ORIGIN = 'https://evil.example.com';
+
 function refusalOf(status, error) {
   return { status, body: { error, error_description: REFUSAL_DESCRIPTION } };
 }
 
 function issue(mock, grant = {}) {
   return mock.issueCode({ challenge: CHALLENGE, redirectUri: REDIRECT_URI, ...grant });
+}
+
+// Apple takes no PKCE: the code of its site is bound to no challenge.
+function issueSiteCode(mock, grant = {}) {
+  return issue(mock, { challenge: null, ...grant });
+}
+
+function issueAppCode(mock, claims = {}) {
+  return mock.issueAppCode({ clientId: BUNDLE_ID, claims });
 }
 
 // The form of a token request as a client of the record sends it; an override of undefined leaves a field out.
@@ -68,6 +119,49 @@ function toBasic({ clientId, clientSecret }) {
   return `Basic ${Buffer.from(`${encodeFormValue(clientId)}:${encodeFormValue(clientSecret)}`).toString('base64')}`;
 }
 
+// The client secret of the record of Apple as the app signs it, for the client it authenticates.
+function signSecret(mock, {
+  clientId = mock.record.clientId,
+  issuedAt = nowUtc(),
+  keyId = APPLE_SIGNING.keyId,
+  key = SIGNING_KEY,
+} = {}) {
+  const { audience, ttl } = mock.record.clientSecretJwt;
+  const iat = toUnixSeconds(issuedAt);
+
+  return signJwt({
+    iss: APPLE_SIGNING.teamId,
+    iat,
+    exp: iat + convertStringToSeconds(ttl),
+    aud: audience,
+    sub: clientId,
+  }, { algorithm: JWT_ALGORITHM.ES256, key, keyId });
+}
+
+function toAppleForm(mock, code, { clientId = mock.record.clientId, ...overrides } = {}) {
+  return toForm(mock, code, {
+    code_verifier: undefined,
+    client_id: clientId,
+    client_secret: signSecret(mock, { clientId }),
+    ...overrides,
+  });
+}
+
+// The code of an app was issued for no redirect_uri.
+function toAppForm(mock, code, clientId = BUNDLE_ID) {
+  return toAppleForm(mock, code, { clientId, redirect_uri: undefined });
+}
+
+function toRevokeForm(mock, token, { clientId = mock.record.clientId, ...overrides } = {}) {
+  return compact({
+    token,
+    token_type_hint: 'refresh_token',
+    client_id: clientId,
+    client_secret: signSecret(mock, { clientId }),
+    ...overrides,
+  });
+}
+
 async function readAnswer(response) {
   const text = await response.text();
 
@@ -78,8 +172,8 @@ async function readAnswer(response) {
   }
 }
 
-async function postToken(mock, form, { headers = {}, signal } = {}) {
-  const response = await fetch(`${mock.url}/token`, {
+async function postForm(url, form, { headers = {}, signal } = {}) {
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': FORM_CONTENT_TYPE, ...headers },
     body: new URLSearchParams(form).toString(),
@@ -89,16 +183,105 @@ async function postToken(mock, form, { headers = {}, signal } = {}) {
   return readAnswer(response);
 }
 
-// A start and a callback made of the functions of the core, as small as a walk needs; a start asked for a link refuses.
+function postToken(mock, form, options) {
+  return postForm(mock.record.tokenUrl, form, options);
+}
+
+function postRevoke(mock, form, options) {
+  return postForm(mock.record.revocationUrl, form, options);
+}
+
+async function startSignIn(request, reply, {
+  mock,
+  seen,
+  callbackPath,
+  redirectUri,
+}) {
+  seen.cookies.push(request.headers.cookie ?? null);
+  seen.agents.push(request.headers['user-agent']);
+  seen.queries.push({ ...request.query });
+
+  if (request.query.link !== undefined) {
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
+  }
+
+  const { url, state, verifier } = createAuthorization(mock.record, { redirectUri });
+
+  setFlowCookies(reply, {
+    path: callbackPath,
+    state,
+    verifier,
+    target: request.query.redirect ?? null,
+  });
+
+  return reply.redirect(url, HTTP_STATUS.FOUND);
+}
+
+async function finishSignIn(request, reply, {
+  mock,
+  seen,
+  callbackPath,
+  redirectUri,
+}) {
+  const { code, state, error } = request.query;
+  const flow = takeFlowCookies(request, reply, { path: callbackPath });
+
+  seen.cookies.push(request.headers.cookie ?? null);
+  seen.agents.push(request.headers['user-agent']);
+
+  if (flow === null || error !== undefined || !isNonEmptyString(code) || !timingSafeEqual(flow.state, state)) {
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
+  }
+
+  const { claims, grant } = await exchangeCode(mock.record, { code, verifier: flow.verifier, redirectUri });
+
+  seen.profiles.push(readProviderProfile(mock.record, claims, flow.postedName ?? {}));
+  seen.grants.push(grant);
+
+  return reply.redirect(toSuccessLocation(request.server.config, { target: flow.target }), HTTP_STATUS.FOUND);
+}
+
+async function takeFormAnswer(request, reply, { mock, seen, callbackPath }) {
+  const { code, state, error } = request.body;
+
+  seen.posts.push({ origin: request.headers.origin ?? null, cookie: request.headers.cookie ?? null, form: { ...request.body } });
+  setPostedNameCookie(reply, { path: callbackPath, state, name: readFormName(mock.record, request.body) });
+
+  return reply.redirect(toCallbackLocation(request.server.config, callbackPath, { code, state, error }), HTTP_STATUS.SEE_OTHER);
+}
+
+// As the auth routes take the POST of a page of the provider: in a scope of its own with the form parser, from the origin
+// of that page, and a failure goes on to the GET as its error.
+async function useFormCallback(fastify, walk) {
+  const { record } = walk.mock;
+
+  useFormParser(fastify);
+  fastify.post(walk.callbackPath, {
+    schema: readFormCallbackSchema(record),
+    security: { auth: false, crossSiteOrigins: [new URL(record.authorizationUrl).origin] },
+    config: { failureLocation: toFormFailureLocation },
+  }, (request, reply) => takeFormAnswer(request, reply, walk));
+}
+
+// A start and a callback made of the functions of the core, as small as a walk needs, on the paths of the record; a start
+// asked for a link refuses. A record that posts its answer gets the POST of its callback too.
 async function buildSignInApp(t, mock) {
   const fastify = await buildTestApp({ env: { ...REDIS_DOWN_ENV, ...(await createDownEnv()) } });
-  const seen = {
-    cookies: [],
-    agents: [],
-    queries: [],
-    profiles: [],
+  const startPath = `${AUTH_PATH}/${mock.record.id}`;
+  const callbackPath = `${startPath}${CALLBACK_SEGMENT}`;
+  const walk = {
+    mock,
+    callbackPath,
+    redirectUri: `${fastify.config.app.url}${callbackPath}`,
+    seen: {
+      cookies: [],
+      agents: [],
+      queries: [],
+      posts: [],
+      profiles: [],
+      grants: [],
+    },
   };
-  const redirectUri = `${fastify.config.app.url}${CALLBACK_PATH}`;
   const routeOptions = {
     schema: REDIRECT_SCHEMA,
     security: { auth: false },
@@ -108,46 +291,14 @@ async function buildSignInApp(t, mock) {
 
   t.after(() => fastify.close());
 
-  fastify.get(START_PATH, routeOptions, async (request, reply) => {
-    seen.cookies.push(request.headers.cookie ?? null);
-    seen.agents.push(request.headers['user-agent']);
-    seen.queries.push({ ...request.query });
+  fastify.get(startPath, routeOptions, (request, reply) => startSignIn(request, reply, walk));
+  fastify.get(callbackPath, routeOptions, (request, reply) => finishSignIn(request, reply, walk));
 
-    if (request.query.link !== undefined) {
-      throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
-    }
+  if (mock.record.responseMode === RESPONSE_MODE.FORM_POST) {
+    fastify.register(useFormCallback, walk);
+  }
 
-    const { url, state, verifier } = createAuthorization(mock.record, { redirectUri });
-
-    setFlowCookies(reply, {
-      path: CALLBACK_PATH,
-      state,
-      verifier,
-      target: request.query.redirect ?? null,
-    });
-
-    return reply.redirect(url, HTTP_STATUS.FOUND);
-  });
-
-  fastify.get(CALLBACK_PATH, routeOptions, async (request, reply) => {
-    const { code, state, error } = request.query;
-    const flow = takeFlowCookies(request, reply, { path: CALLBACK_PATH });
-
-    seen.cookies.push(request.headers.cookie ?? null);
-    seen.agents.push(request.headers['user-agent']);
-
-    if (flow === null || error !== undefined || !isNonEmptyString(code) || !timingSafeEqual(flow.state, state)) {
-      throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
-    }
-
-    const claims = await exchangeCode(mock.record, { code, verifier: flow.verifier, redirectUri });
-
-    seen.profiles.push(readProviderProfile(mock.record, claims));
-
-    return reply.redirect(toSuccessLocation(request.server.config, { target: flow.target }), HTTP_STATUS.FOUND);
-  });
-
-  return { fastify, seen };
+  return { fastify, seen: walk.seen };
 }
 
 describe('createMockProvider: the token endpoint', () => {
@@ -325,6 +476,7 @@ describe('createMockProvider: the record and the consent', () => {
       [(params) => params.delete('redirect_uri'), /a redirect_uri/],
       [(params) => params.set('scope', 'email profile'), /a scope with openid/],
       [(params) => params.delete('state'), /a state/],
+      [(params) => params.set('response_mode', RESPONSE_MODE.FORM_POST), /response_mode=none/],
       [(params) => params.delete('code_challenge'), /a code_challenge/],
       [(params) => params.set('code_challenge_method', 'plain'), /code_challenge_method=S256/],
     ];
@@ -337,6 +489,207 @@ describe('createMockProvider: the record and the consent', () => {
     });
     assert.throws(() => mock.authorize(url.replace(mock.url, 'https://evil.example.com')), /the address of the authorization endpoint/);
     assert.throws(() => corp.authorize(url.replace(mock.url, corp.url)), /prompt=login/);
+  });
+});
+
+describe('createAppleMockProvider: the token endpoint', () => {
+  test('takes as client secret an ES256 JWT of the key of APPLE_SIGNING for the client of the form, and refuses one for another client, an expired one, one of another kid and one of another key with 400 invalid_client', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { privateKey: otherKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const refusedSecrets = [
+      signSecret(mock, { clientId: BUNDLE_ID }),
+      signSecret(mock, { issuedAt: addToDate(nowUtc(), EXPIRED_SIGNING) }),
+      signSecret(mock, { keyId: OTHER_KEY_ID }),
+      signSecret(mock, { key: otherKey }),
+    ];
+    const [taken, ...refused] = await Promise.all([
+      postToken(mock, toAppleForm(mock, issueSiteCode(mock))),
+      ...refusedSecrets.map((secret) => postToken(mock, toAppleForm(mock, issueSiteCode(mock), { client_secret: secret }))),
+    ]);
+
+    assert.equal(taken.status, 200);
+    assert.deepEqual(refused, refused.map(() => refusalOf(400, 'invalid_client')));
+  });
+
+  test('gives back in the id_token the nonce a code is bound to, and no nonce for a code bound to none', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const nonce = randomToken();
+    const [bound, unbound] = await Promise.all([issueSiteCode(mock, { nonce }), issueSiteCode(mock)].map((code) => postToken(mock, toAppleForm(mock, code))));
+
+    assert.equal(readClaims(bound.body.id_token).nonce, nonce);
+    assert.equal(Object.hasOwn(readClaims(unbound.body.id_token), 'nonce'), false);
+  });
+
+  test('takes the code of an app from the bundle id it was issued to, without redirect_uri, with an id_token for that app; from another client or with a redirect_uri it is invalid_grant', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const [taken, ...refused] = await Promise.all([
+      postToken(mock, toAppForm(mock, issueAppCode(mock, { sub: 'subject-4' }))),
+      postToken(mock, toAppForm(mock, issueAppCode(mock), OTHER_BUNDLE_ID)),
+      postToken(mock, toAppForm(mock, issueAppCode(mock), APPLE_SERVICES_ID)),
+      postToken(mock, toAppleForm(mock, issueAppCode(mock), { clientId: BUNDLE_ID })),
+    ]);
+
+    assert.equal(taken.status, 200);
+    assert.deepEqual(pick(readClaims(taken.body.id_token), ['aud', 'sub']), { aud: BUNDLE_ID, sub: 'subject-4' });
+    assert.deepEqual(refused, refused.map(() => refusalOf(400, 'invalid_grant')));
+  });
+
+  test('answers each code of a record with a revocationUrl with a refresh token of its own, for the client of that code, and a code of a record without one with none', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const unrevocable = await createAppleMockProvider(t, { revocationUrl: undefined });
+    const [site, app, none] = await Promise.all([
+      postToken(mock, toAppleForm(mock, issueSiteCode(mock))),
+      postToken(mock, toAppForm(mock, issueAppCode(mock))),
+      postToken(unrevocable, toAppleForm(unrevocable, issueSiteCode(unrevocable))),
+    ]);
+    const bySite = await postRevoke(mock, toRevokeForm(mock, app.body.refresh_token));
+    const byApp = await postRevoke(mock, toRevokeForm(mock, app.body.refresh_token, { clientId: BUNDLE_ID }));
+
+    assert.deepEqual(Object.keys(site.body).sort(), ['access_token', 'expires_in', 'id_token', 'refresh_token', 'token_type']);
+    assert.match(site.body.refresh_token, TOKEN_REGEXP);
+    assert.match(app.body.refresh_token, TOKEN_REGEXP);
+    assert.notEqual(site.body.refresh_token, app.body.refresh_token);
+    assert.deepEqual([bySite, byApp], [refusalOf(400, 'invalid_grant'), REVOKED_ANSWER]);
+    assert.equal(none.status, 200);
+    assert.equal(Object.hasOwn(none.body, 'refresh_token'), false);
+  });
+});
+
+describe('createAppleMockProvider: the revocation endpoint', () => {
+  test('answers 200 with no body for a token of the client and for one it never issued, keeps each in revoked, and refuses a token of another client with invalid_grant', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const siteToken = mock.issueRefreshToken();
+    const appToken = mock.issueRefreshToken(BUNDLE_ID);
+    const unknownToken = randomToken();
+    const revoked = await postRevoke(mock, toRevokeForm(mock, siteToken));
+    const unknown = await postRevoke(mock, toRevokeForm(mock, unknownToken));
+    const foreign = await postRevoke(mock, toRevokeForm(mock, appToken));
+
+    assert.deepEqual([revoked, unknown, foreign], [REVOKED_ANSWER, REVOKED_ANSWER, refusalOf(400, 'invalid_grant')]);
+    assert.deepEqual(mock.revoked, [{ token: siteToken, clientId: APPLE_SERVICES_ID }, { token: unknownToken, clientId: APPLE_SERVICES_ID }]);
+  });
+
+  test('refuses a revocation without a token or in a body that is not a form with invalid_request, and one whose secret is signed for another client with 400 invalid_client, and revokes nothing', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const token = mock.issueRefreshToken();
+    const answers = await Promise.all([
+      postRevoke(mock, toRevokeForm(mock, undefined)),
+      postRevoke(mock, toRevokeForm(mock, token), { headers: { 'content-type': 'application/json' } }),
+      postRevoke(mock, toRevokeForm(mock, token, { client_secret: signSecret(mock, { clientId: BUNDLE_ID }) })),
+    ]);
+
+    assert.deepEqual(answers, [refusalOf(400, 'invalid_request'), refusalOf(400, 'invalid_request'), refusalOf(400, 'invalid_client')]);
+    assert.deepEqual(mock.revoked, []);
+  });
+
+  test('answers with what setRevokeAnswer() sets once a revocation passes the checks, and as before once it is set back to null', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const failure = { status: 503, body: 'Service Unavailable' };
+
+    mock.setRevokeAnswer(failure);
+
+    const [set, foreign] = await Promise.all([
+      postRevoke(mock, toRevokeForm(mock, mock.issueRefreshToken())),
+      postRevoke(mock, toRevokeForm(mock, mock.issueRefreshToken(BUNDLE_ID))),
+    ]);
+
+    mock.setRevokeAnswer(null);
+
+    const reset = await postRevoke(mock, toRevokeForm(mock, mock.issueRefreshToken()));
+
+    assert.deepEqual([set, foreign, reset], [failure, refusalOf(400, 'invalid_grant'), REVOKED_ANSWER]);
+  });
+});
+
+describe('createAppleMockProvider: the record and the consent', () => {
+  test('gives the record of Apple on the mock with the key of APPLE_SIGNING, which assertOauthConfig() takes in place of the record of the config, apps of appleNative included, and not beside it', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { oauth } = createTestConfig({
+      oauth: {
+        providers: withProvider(REPOSITORY_PROVIDERS, mock.record),
+        appleNative: { providerId: 'apple', bundleIds: [BUNDLE_ID] },
+      },
+    });
+
+    assert.equal(assertOauthConfig(oauth), true);
+    assert.throws(() => assertOauthConfig({ ...oauth, providers: [...REPOSITORY_PROVIDERS, mock.record] }), /two providers of the id "apple"/);
+    assert.ok(Object.isFrozen(mock.record));
+    assert.deepEqual(mock.record, {
+      id: 'apple',
+      name: 'Apple',
+      issuers: [mock.url],
+      authorizationUrl: `${mock.url}/authorize`,
+      tokenUrl: `${mock.url}/token`,
+      scope: 'name email',
+      isOpenidOmitted: true,
+      authorizationParams: {},
+      responseMode: 'form_post',
+      isPkceSupported: false,
+      clientAuthentication: 'client_secret_post',
+      clientSecretJwt: { audience: mock.url, ttl: '1h' },
+      claims: { subject: 'sub', email: 'email', isEmailVerified: 'email_verified' },
+      formName: { field: 'user', firstName: 'name.firstName', lastName: 'name.lastName' },
+      revocationUrl: `${mock.url}/revoke`,
+      clientId: 'com.example.web',
+      clientSecret: null,
+      teamId: 'TEAM000001',
+      keyId: 'KEY0000001',
+      privateKey: APPLE_SIGNING.privateKey,
+    });
+  });
+
+  test('authorize() gives the form the page of the provider posts to the callback: the code bound to the nonce, the state, and the user as JSON when the consent names one, or the error and the state', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { url, state, verifier } = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
+    const user = { name: { firstName: 'Anna', lastName: 'Kovalenko' }, email: 'anna@example.com' };
+    const first = mock.authorize(url, { claims: { sub: 'subject-5' }, user });
+    const later = mock.authorize(url);
+    const cancelled = mock.authorize(url, { error: 'user_cancelled_authorize' });
+    const answer = await postToken(mock, toAppleForm(mock, first.code));
+
+    assert.deepEqual(first, {
+      code: first.code,
+      state,
+      location: REDIRECT_URI,
+      form: { code: first.code, state, user: JSON.stringify(user) },
+    });
+    assert.deepEqual(later.form, { code: later.code, state });
+    assert.deepEqual(cancelled, {
+      code: null,
+      state,
+      location: REDIRECT_URI,
+      form: { error: 'user_cancelled_authorize', state },
+    });
+    assert.deepEqual(pick(readClaims(answer.body.id_token), ['sub', 'nonce']), { sub: 'subject-5', nonce: sha256(verifier, 'base64url') });
+  });
+
+  test('authorize() refuses a request Apple would not take, naming what it lacks', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { url } = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
+    const changes = [
+      [(params) => params.set('scope', 'openid name email'), /a scope with openid, or without it for a record that omits it/],
+      [(params) => params.delete('response_mode'), /response_mode=form_post/],
+      [(params) => params.delete('nonce'), /a nonce/],
+      [(params) => params.set('code_challenge', CHALLENGE), /no code_challenge/],
+    ];
+
+    changes.forEach(([change, message]) => {
+      const changed = new URL(url);
+
+      change(changed.searchParams);
+      assert.throws(() => mock.authorize(changed.href), { message }, String(message));
+    });
+  });
+});
+
+describe('withProvider', () => {
+  test('puts a record in the place of the provider of its id and keeps the others, or appends one of an id the list does not hold, and changes nothing it is given', () => {
+    const providers = freezeDeep([{ id: 'google' }, { id: 'apple', name: 'Apple' }, { id: 'telegram' }]);
+    const apple = { id: 'apple', name: 'Apple of the test' };
+    const corp = { id: 'corp', name: 'Corp' };
+
+    assert.deepEqual(withProvider(providers, apple), [{ id: 'google' }, apple, { id: 'telegram' }]);
+    assert.deepEqual(withProvider(providers, corp), [...providers, corp]);
   });
 });
 
@@ -356,6 +709,7 @@ describe('signInThroughProvider', () => {
     assert.equal(mock.isAuthorizationUrl(result.start.headers.location), true);
     assert.deepEqual(result.start.cookies.map(({ name, path }) => [name, path]), [['oauthState', CALLBACK_PATH], ['oauthRedirect', CALLBACK_PATH]]);
     assert.equal(result.authorization.state, new URL(result.start.headers.location).searchParams.get('state'));
+    assert.equal(result.post, null);
     assert.deepEqual([result.callback.statusCode, result.location], [302, 'https://app.test/profile']);
     assert.deepEqual(result.callback.cookies.map(({ name, maxAge }) => [name, maxAge]), [['oauthState', 0], ['oauthRedirect', 0]]);
     assert.deepEqual(pick(seen.profiles[0], ['subject', 'email', 'isEmailVerified', 'firstName']), {
@@ -414,9 +768,51 @@ describe('signInThroughProvider', () => {
     const { fastify, seen } = await buildSignInApp(t, mock);
     const result = await signInThroughProvider(fastify, mock, { link: true, redirect: '/settings' });
 
-    assert.deepEqual(pick(result, ['authorization', 'callback', 'location']), { authorization: null, callback: null, location: FAILURE_LOCATION });
+    assert.deepEqual(pick(result, ['authorization', 'post', 'callback', 'location']), {
+      authorization: null,
+      post: null,
+      callback: null,
+      location: FAILURE_LOCATION,
+    });
     assert.equal(result.start.statusCode, 302);
     assert.deepEqual(seen.queries, [{ redirect: '/settings', link: 'true' }]);
+    assert.deepEqual(mock.requests, []);
+  });
+});
+
+describe('signInThroughProvider: a record that posts its answer', () => {
+  test('posts the form of the consent from the origin of the page of the provider, without the cookies of the app, and follows the 303 to the GET of the callback with the cookies of the start and of the POST', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { fastify, seen } = await buildSignInApp(t, mock);
+    const user = { name: { firstName: 'Anna Maria', lastName: 'Kovalenko' }, email: 'anna@example.com' };
+    const result = await signInThroughProvider(fastify, mock, { claims: { sub: 'subject-6' }, user, redirect: '/profile' });
+    const { code, state } = result.authorization;
+    const search = `?code=${code}&state=${state}`;
+
+    assert.deepEqual(seen.posts, [{ origin: mock.url, cookie: null, form: { code, state, user: JSON.stringify(user) } }]);
+    assert.deepEqual([result.post.statusCode, result.post.headers.location], [303, `${APPLE_CALLBACK_URL}${search}`]);
+    assert.deepEqual(result.post.cookies.map(({ name, path }) => [name, path]), [['oauthUser', APPLE_CALLBACK_PATH]]);
+    assert.equal(result.callback.raw.req.url, `${APPLE_CALLBACK_PATH}${search}`);
+    assert.match(seen.cookies[1], /^oauthState=[\w-]+\.[\w-]+\.login; oauthRedirect=[\w-]+; oauthUser=[\w-]+\.[\w-]+$/);
+    assert.deepEqual([result.callback.statusCode, result.location], [302, 'https://app.test/profile']);
+    assert.deepEqual(result.callback.cookies.map(({ name, maxAge }) => [name, maxAge]), [['oauthState', 0], ['oauthRedirect', 0], ['oauthUser', 0]]);
+    assert.deepEqual(pick(seen.profiles[0], ['subject', 'firstName', 'lastName']), { subject: 'subject-6', firstName: 'Anna', lastName: 'Kovalenko' });
+    assert.deepEqual(seen.grants.map((grant) => grant.clientId), [APPLE_SERVICES_ID]);
+  });
+
+  test('changes the POST as it is told: callbackForm replaces a field of the form or takes it away with null, and an Origin of postHeaders the callback refuses goes on to the GET as its error; none of them reaches the token endpoint', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { fastify, seen } = await buildSignInApp(t, mock);
+    const forged = await signInThroughProvider(fastify, mock, { callbackForm: { state: 'forged-state' } });
+    const codeless = await signInThroughProvider(fastify, mock, { callbackForm: { code: null } });
+    const foreign = await signInThroughProvider(fastify, mock, { postHeaders: { origin: FOREIGN_ORIGIN } });
+
+    assert.deepEqual(seen.posts.map(({ form }) => form), [
+      { code: forged.authorization.code, state: 'forged-state' },
+      { state: codeless.authorization.state },
+    ]);
+    assert.deepEqual([foreign.post.statusCode, foreign.post.headers.location], [302, `${APPLE_CALLBACK_URL}?error=ORIGIN_ERROR`]);
+    assert.deepEqual([forged, codeless, foreign].map((result) => result.location), [FAILURE_LOCATION, FAILURE_LOCATION, FAILURE_LOCATION]);
     assert.deepEqual(mock.requests, []);
   });
 });

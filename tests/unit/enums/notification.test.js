@@ -85,8 +85,11 @@ describe('OUTBOX_STATUS', () => {
 });
 
 describe('TASK_TYPE', () => {
-  test('names the one-off tasks of the worker, each name being its type in upper case with an underscore for the dot', () => {
-    assert.deepEqual(TASK_TYPE, { USER_PROVIDER_PICTURE: 'user.provider_picture' });
+  test('names the one-off tasks of the worker, the copy of a picture and the revocation of a grant, each name being its type in upper case with an underscore for the dot', () => {
+    assert.deepEqual(TASK_TYPE, {
+      USER_PROVIDER_PICTURE: 'user.provider_picture',
+      PROVIDER_TOKEN_REVOKE: 'provider.token_revoke',
+    });
     assert.ok(Object.isFrozen(TASK_TYPE));
     Object.entries(TASK_TYPE).forEach(([name, type]) => assert.equal(name, toTypeName(type)));
   });

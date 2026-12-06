@@ -11,6 +11,7 @@ import {
 } from '#core/notification/providers/failure.js';
 import { readWebhookUrl } from '#core/notification/providers/webhook.js';
 import { isProviderMessageId } from '#core/outbox/index.js';
+import { RAW_BODY } from '#core/schema/form.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
@@ -157,11 +158,11 @@ function readSignedUrls(config, request) {
 function verifyWebhook(request, { settings, config }) {
   const signature = request.headers[HEADER.X_TWILIO_SIGNATURE];
 
-  if (!isNonEmptyString(signature) || !isString(request.rawBody)) {
+  if (!isNonEmptyString(signature) || !isString(request[RAW_BODY])) {
     return false;
   }
 
-  const params = [...new URLSearchParams(request.rawBody)];
+  const params = [...new URLSearchParams(request[RAW_BODY])];
   const account = params.find(([name]) => name === PARAM.ACCOUNT);
 
   if (account?.[1] !== settings.accountSid) {

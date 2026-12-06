@@ -1,24 +1,23 @@
 # node-fastify-starter
 
 A backend starter for a web app with a frontend of its own: Node.js 26, Fastify 5, MariaDB and Redis, plain JavaScript
-with no build step. People sign in through OIDC providers such as Google and Telegram, or from a Telegram Mini App,
-without passwords. Included: cookie sessions, groups and scopes, users, files and images on the disk or in S3, email,
-SMS, Telegram, push (apps by FCM, browsers by Web Push) and inbox notifications with a user's switches, emails and
-phones confirmed by a one-time code, SMS providers with failover and delivery reports, the inbox pushed live over SSE
-on a Redis bus, a WebSocket kit, reCAPTCHA v3 and `Idempotency-Key` on chosen routes, a worker with scheduled jobs,
-alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
+with no build step. People sign in through OIDC providers such as Google, Telegram and Apple, from a Telegram Mini App
+or by the Sign in with Apple sheet of an iOS app, without passwords. Included: cookie sessions, groups and scopes,
+users, files and images on the disk or in S3, email, SMS, Telegram, push (apps by FCM, browsers by Web Push) and inbox
+notifications with a user's switches, emails and phones confirmed by a one-time code, SMS providers with failover and
+delivery reports, the inbox pushed live over SSE on a Redis bus, a WebSocket kit, reCAPTCHA v3 and `Idempotency-Key` on
+chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks, migrations, Swagger, Docker, CI.
 
 ## Who it is for
 
 - A browser frontend on the origin of the API (`/api/v1`).
-- Sign-in through Google, Telegram or another OIDC provider, or from a Mini App of your Telegram bot.
+- Sign-in through Google, Telegram, Apple or another OIDC provider, or from a Mini App of your Telegram bot.
 - Data in MariaDB 12.3 or newer. Redis only speeds things up: the app keeps working without it.
 - Code to read end to end: SQL by hand, JSON Schema in `.js` files, nothing generated at build or run time.
 
 Left out on purpose:
 
 - passwords, TypeScript, a build step, an ORM or a query builder, GraphQL, MySQL or PostgreSQL;
-- clients without a browser: tokens in JSON, API keys (an optional module);
 - an upload endpoint: a file comes in the body of the route that writes its row;
 - cron expressions: a job runs `{ every: '15m' }` or `{ dailyAt: '03:10' }`, in UTC;
 - quiet hours in alerts.
@@ -93,7 +92,7 @@ Next:
 - `npm run dev:worker` starts the worker: emails, SMS, Telegram messages, pushes, avatars from the providers, scheduled
   jobs. The API runs without it.
 - A frontend: [FRONTEND.md](docs/FRONTEND.md), with its dev proxy and `APP_CORS_ORIGINS`.
-- Real sign-in through Google or Telegram: set its `APP_OAUTH_*` variables; the redirect URI is in
+- Real sign-in through Google, Telegram or Apple: set its `APP_OAUTH_*` variables; the redirect URI is in
   [RECIPES.md](docs/RECIPES.md#add-an-oidc-provider).
 
 `npm test` uses the same services (host, port, user and password of `.env`, none blank), with a database and a Redis
@@ -138,7 +137,7 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 | `seed:up` | Applies pending seeds: the `admin` group |
 | `seed:down` | **Destroys data.** Rolls back the last batch of seeds |
 | `job` | Runs a scheduled job once: `--name=session.cleanup` |
-| `keygen` | Prints a random key for a JWT secret, or a push key: `--fcm=<file>` (a service-account JSON), `--vapid` |
+| `keygen` | Prints a random key for a JWT secret, a push key (`--fcm=<file>`, a service-account JSON; `--vapid`) or the key of Sign in with Apple (`--apple=<.p8 file>`) |
 | `api:index` | Regenerates `docs/CORE-API.md` |
 | `make:module` | Writes a module of rows each user owns, with its tests: `npm run make:module invoices`; `--dry-run`, `--singular=invoice` |
 | `alert:test` | **Sends for real.** A test message to every configured alert channel |

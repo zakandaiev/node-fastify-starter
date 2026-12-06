@@ -71,6 +71,14 @@ describe('worker', () => {
     assert.match(host.stderr, /--host must not be empty/);
   });
 
+  test('does not start with a part of the key that signs the client secret of Apple: it signs the revocation of a grant', async (t) => {
+    const cwd = await createWorkDir(t, { ...TEST_ENV, APP_OAUTH_APPLE_TEAM_ID: 'TEAM000001' });
+    const { code, stderr } = await runNode(WORKER, { args: [ANY_PORT], cwd });
+
+    assert.equal(code, 1);
+    assert.match(stderr, /has part of the key that signs its client secret/);
+  });
+
   test('does not start when the database is unreachable: a fatal line with the error of the database, and its health server is gone with it', async (t) => {
     const cwd = await createWorkDir(t, { ...TEST_ENV, ...(await createDownEnv()), ...REDIS_DOWN_ENV });
     const { code, stdout } = await runNode(WORKER, { args: [ANY_PORT], cwd });

@@ -63,6 +63,7 @@ export const REPOSITORY_MIGRATIONS = Object.freeze([
   '0025_push_subscriptions',
   '0026_users_push_muted',
   '0027_push_subscriptions_web_push',
+  '0028_provider_tokens',
 ]);
 export const REPOSITORY_SEEDS = Object.freeze(['0001_groups']);
 
@@ -83,6 +84,7 @@ export const REPOSITORY_TABLES = Object.freeze([
   'api_keys',
   'api_key_scopes',
   'push_subscriptions',
+  'provider_tokens',
 ]);
 
 // The words of the migrator that more than one test file compares a message with.

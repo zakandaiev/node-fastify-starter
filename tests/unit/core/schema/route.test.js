@@ -79,6 +79,13 @@ const API_KEY_WITHOUT_SCOPES = 'has security.apiKey without auth: true and scope
 const API_KEY_CAPTCHA = 'has security.apiKey and security.captcha: no page sends a key, and none could solve a captcha for it';
 const API_KEY_SOCKET = 'has security.apiKey and websocket: true: the hub keeps a socket by its session, which a key has none of';
 
+const PROVIDER_ORIGIN = 'https://appleid.apple.com';
+const CROSS_SITE = Object.freeze({ auth: false, crossSiteOrigins: Object.freeze([PROVIDER_ORIGIN]) });
+const CROSS_SITE_ORIGINS_FORM = 'has security.crossSiteOrigins other than a list of distinct origins over https, http only on a loopback host, as a browser writes them in Origin';
+const CROSS_SITE_ORIGINS_NOT_PUBLIC = 'has security.crossSiteOrigins without auth: false: another site would act for the user of the browser';
+const CROSS_SITE_ORIGINS_METHOD = 'has security.crossSiteOrigins and a method the origin check never refuses: it takes POST, PUT, PATCH, DELETE';
+const HAND_WRITTEN_ORIGINS = 'names config.crossSiteOrigins: declare the origins of other sites a route takes as security.crossSiteOrigins';
+
 const BODY_KEYED = Object.freeze({ auth: false, rateLimit: Object.freeze({ ...LIMIT, bodyKey: readKey }) });
 const KEY_AND_BODY_KEY_MESSAGE = 'security.rateLimit names key and bodyKey: a route is counted once, before its body is read by key, or after it by bodyKey';
 const BODY_KEY_GUARDS = 'has security.rateLimit.bodyKey, which counts once the body is read: it takes auth: false, no captcha and no "files", whose checks would come before the count';
@@ -306,7 +313,7 @@ function unknownScopeMessage(code) {
 }
 
 function unreadKeyMessage(key) {
-  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha, idempotency, apiKey`;
+  return `names security.${key}, which no guard reads: security takes auth, scopes, rateLimit, captcha, idempotency, apiKey, crossSiteOrigins`;
 }
 
 function unreadLimitKeyMessage(key) {
@@ -1474,6 +1481,141 @@ describe('createRouteHook: security.apiKey', () => {
       () => fastify.get('/api/v1/items', { schema, security: KEYED }, readRow),
       { name: 'Error', message: `Route GET /api/v1/items ${OUT_OF_REACH}` },
     );
+  });
+});
+
+describe('createRouteHook: security.crossSiteOrigins', () => {
+  const WRITES = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+  test('the hook takes a list of distinct origins as a browser writes them in Origin, over https or over plain http on a loopback host, frozen or not, on a public route of every method that writes and of several, with a limit beside it, under a prefix or not', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const securities = [
+      CROSS_SITE,
+      { auth: false, crossSiteOrigins: [PROVIDER_ORIGIN, 'https://id.provider.test:8443'] },
+      { auth: false, crossSiteOrigins: ['http://localhost:5173', 'http://127.0.0.1:4000', 'http://[::1]:8080'] },
+      { ...CROSS_SITE, rateLimit: PRESETS.auth },
+      { ...CROSS_SITE, crossSiteOrigins: undefined },
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      WRITES.forEach((method) => {
+        securities.forEach((security) => {
+          assert.doesNotThrow(() => checkRoute(createRoute({ method, url, security })), `${method} ${url} ${inspect(security)}`);
+        });
+      });
+    });
+    assert.doesNotThrow(() => checkRoute(createRoute({ method: WRITES, security: CROSS_SITE })));
+  });
+
+  test('the hook refuses security.crossSiteOrigins that is no list of distinct origins as a browser writes them, over https or over plain http on a loopback host, under a prefix or not, names the route with every method, and registers none of them', (t) => {
+    const fastify = createAppWithoutPlugins(t);
+    const { schema } = createRoute();
+    const malformed = {
+      'an origin outside a list': PROVIDER_ORIGIN,
+      'an empty list': [],
+      'an origin given twice': [PROVIDER_ORIGIN, PROVIDER_ORIGIN],
+      'an origin with a path': [`${PROVIDER_ORIGIN}/auth/authorize`],
+      'an origin with a closing slash': [`${PROVIDER_ORIGIN}/`],
+      'plain http off a loopback host': ['http://appleid.apple.com'],
+      'plain http on a private address': ['http://10.0.0.5:8080'],
+      'the default port written out': [`${PROVIDER_ORIGIN}:443`],
+      'a host in capitals': ['https://AppleID.apple.com'],
+      'the Origin "null" of an opaque origin': ['null'],
+      'a host without a scheme': ['appleid.apple.com'],
+      'an origin as a URL object': [new URL(PROVIDER_ORIGIN)],
+      'a list with null in it': [PROVIDER_ORIGIN, null],
+      null: null,
+      true: true,
+      'an object of origins': { origins: [PROVIDER_ORIGIN] },
+      'a set of origins': new Set([PROVIDER_ORIGIN]),
+    };
+    const urls = Object.entries(malformed).flatMap(([name, crossSiteOrigins], index) => {
+      const routes = [[`/api/v1/items/${index}`, { schema }], [`/items/${index}`, {}]];
+
+      routes.forEach(([url, options]) => {
+        assert.throws(
+          () => fastify.post(url, { ...options, security: { auth: false, crossSiteOrigins } }, readRow),
+          { name: 'Error', message: `Route POST ${url} ${CROSS_SITE_ORIGINS_FORM}` },
+          `${url} ${name}`,
+        );
+      });
+
+      return routes.map(([url]) => url);
+    });
+
+    assert.throws(
+      () => fastify.route({
+        method: ['PUT', 'PATCH'], url: '/items/:id', security: { auth: false, crossSiteOrigins: [] }, handler: readRow,
+      }),
+      { name: 'Error', message: `Route PUT,PATCH /items/:id ${CROSS_SITE_ORIGINS_FORM}` },
+    );
+    assert.deepEqual([...urls, '/items/:id'].filter((url) => ['POST', 'PUT', 'PATCH'].some((method) => fastify.hasRoute({ method, url }))), []);
+  });
+
+  test('the hook refuses it on a route without auth: false, behind scopes too, and on a method the origin check never refuses, alone or among writes, under a prefix or not, and names the route with every method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+    const refusals = [
+      [{ security: { ...CROSS_SITE, auth: true } }, CROSS_SITE_ORIGINS_NOT_PUBLIC],
+      [{ security: { ...CROSS_SITE, auth: true, scopes: [GROUPS_READ] } }, CROSS_SITE_ORIGINS_NOT_PUBLIC],
+      ...['GET', 'HEAD', 'OPTIONS', ['GET', 'POST'], ['POST', 'HEAD'], ['PUT', 'PATCH', 'OPTIONS']].map((method) => [{ method }, CROSS_SITE_ORIGINS_METHOD]),
+    ];
+
+    PREFIXED_AND_FREE_URLS.forEach((url) => {
+      refusals.forEach(([overrides, reason]) => {
+        const route = createRoute({
+          method: 'POST', url, security: CROSS_SITE, ...overrides,
+        });
+
+        assert.throws(
+          () => checkRoute(route),
+          { name: 'Error', message: `Route ${[route.method].flat().join(',')} ${url} ${reason}` },
+          `${url} ${inspect(overrides)}`,
+        );
+      });
+    });
+  });
+
+  test('the hook checks the form of the list before auth and the method, and auth before the method', () => {
+    const checkRoute = createRouteHook(PREFIXES);
+
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { auth: true, crossSiteOrigins: [] } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${CROSS_SITE_ORIGINS_FORM}` },
+    );
+    assert.throws(
+      () => checkRoute(createRoute({ method: 'GET', security: { ...CROSS_SITE, auth: true } })),
+      { name: 'Error', message: `Route GET /api/v1/items ${CROSS_SITE_ORIGINS_NOT_PUBLIC}` },
+    );
+  });
+
+  test('the hook refuses config.crossSiteOrigins written by hand on every route, whatever its security, a malformed one or none among them, under a prefix or not, before the form of security, names the route with every method, and registers none of them', (t) => {
+    const fastify = createAppWithoutPlugins(t);
+    const { schema } = createRoute();
+    const securities = [PUBLIC, GUARDED, CROSS_SITE, { auth: false, crossSiteOrigins: [] }, { auth: 'true' }, undefined];
+    const configs = [
+      { crossSiteOrigins: [PROVIDER_ORIGIN] },
+      { crossSiteOrigins: [] },
+      { crossSiteOrigins: null },
+      { isPressureExempt: true, crossSiteOrigins: [PROVIDER_ORIGIN] },
+    ];
+    const cases = securities.flatMap((security) => configs.map((config) => ({ security, config })));
+    const urls = cases.flatMap(({ security, config }, index) => [`/api/v1/items/${index}`, `/items/${index}`].map((url) => {
+      assert.throws(
+        () => fastify.post(url, { schema, security, config }, readRow),
+        { name: 'Error', message: `Route POST ${url} ${HAND_WRITTEN_ORIGINS}` },
+        `${url} ${inspect(security)} ${inspect(config)}`,
+      );
+
+      return url;
+    }));
+
+    assert.throws(
+      () => fastify.route({
+        method: ['PUT', 'PATCH'], url: '/items/:id', security: CROSS_SITE, config: { crossSiteOrigins: [PROVIDER_ORIGIN] }, handler: readRow,
+      }),
+      { name: 'Error', message: `Route PUT,PATCH /items/:id ${HAND_WRITTEN_ORIGINS}` },
+    );
+    assert.deepEqual([...urls, '/items/:id'].filter((url) => ['POST', 'PUT', 'PATCH'].some((method) => fastify.hasRoute({ method, url }))), []);
   });
 });
 
@@ -2972,6 +3114,52 @@ describe('route contract in the app: security.rateLimit', () => {
 
       fastify.register(async (instance) => {
         instance.get('/items', { ...options, schema }, readRow);
+      }, { prefix: '/api/v2' });
+
+      await assert.rejects(fastify.ready(), { name: 'Error', message });
+    }));
+  });
+});
+
+describe('route contract in the app: security.crossSiteOrigins', () => {
+  test('a route under /api with security.crossSiteOrigins of a wrong form, without auth: false, on a GET or beside config.crossSiteOrigins written by hand makes fastify.route() throw and is not registered; one with a list starts, though the origin check writes that config from it', async (t) => {
+    const fastify = await createApp(t);
+    const { schema } = createRoute();
+    const refusals = [
+      ['POST', { auth: false, crossSiteOrigins: [`${PROVIDER_ORIGIN}/`] }, {}, CROSS_SITE_ORIGINS_FORM],
+      ['POST', { ...CROSS_SITE, auth: true }, {}, CROSS_SITE_ORIGINS_NOT_PUBLIC],
+      ['GET', CROSS_SITE, {}, CROSS_SITE_ORIGINS_METHOD],
+      ['POST', CROSS_SITE, { crossSiteOrigins: [PROVIDER_ORIGIN] }, HAND_WRITTEN_ORIGINS],
+    ];
+
+    refusals.forEach(([method, security, config, reason]) => {
+      assert.throws(
+        () => fastify.route({
+          method, url: '/api/v1/items', schema, security, config, handler: readRow,
+        }),
+        { name: 'Error', message: `Route ${method} /api/v1/items ${reason}` },
+        reason,
+      );
+    });
+    fastify.post('/api/v1/items/cross-site', { schema, security: CROSS_SITE }, readRow);
+    await fastify.ready();
+
+    assert.deepEqual(['GET', 'POST'].map((method) => fastify.hasRoute({ method, url: '/api/v1/items' })), [false, false]);
+    assert.equal(fastify.hasRoute({ method: 'POST', url: '/api/v1/items/cross-site' }), true);
+  });
+
+  test('a route with security.crossSiteOrigins of a wrong form or beside config.crossSiteOrigins written by hand inside an async plugin under /api makes ready() reject with the route in the message', async (t) => {
+    const { schema } = createRoute();
+    const routes = [
+      [{ security: { auth: false, crossSiteOrigins: ['http://appleid.apple.com'] } }, `Route POST /api/v2/items ${CROSS_SITE_ORIGINS_FORM}`],
+      [{ security: PUBLIC, config: { crossSiteOrigins: [PROVIDER_ORIGIN] } }, `Route POST /api/v2/items ${HAND_WRITTEN_ORIGINS}`],
+    ];
+
+    await Promise.all(routes.map(async ([options, message]) => {
+      const fastify = await createApp(t);
+
+      fastify.register(async (instance) => {
+        instance.post('/items', { ...options, schema }, readRow);
       }, { prefix: '/api/v2' });
 
       await assert.rejects(fastify.ready(), { name: 'Error', message });

@@ -20,16 +20,18 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
   refresh token is stored. A [native app](GUIDE.md#99-native-apps) gets the pair in a JSON body, never in a URL: its
   deep link carries a code of a minute, bound to its PKCE challenge, which only a listed deep link receives.
 - **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH`, `DELETE` or WebSocket upgrade from an
-  `Origin` outside the app's and `APP_CORS_ORIGINS` is `403`; CORS serves that list alone: only origins you serve, never
-  a dev server in production. Keep every `GET` but a sign-in free of writes; a socket's messages may write, as its
-  upgrade is checked.
+  `Origin` outside the app's, `APP_CORS_ORIGINS` and the route's `security.crossSiteOrigins` is `403`; CORS serves the
+  first two alone: only origins you serve, never a dev server in production. Keep every `GET` but a sign-in free of
+  writes; a socket's messages may write, as its upgrade is checked.
 - **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
   as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
 - **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request and closes
   the session's streams and sockets at once; Redis and the database both down give `503`. Block and delete through the
   API: SQL by hand leaves sessions alive up to 10 minutes.
-- **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), no passwords; the flow is bound to its browser, a provider
-  link to its session, the landing page to this site. An email joins an account only when a provider confirmed it, and
+- **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), or the nonce of the flow for Apple, which has no PKCE; no
+  passwords; the flow is bound to its browser, a provider link to its session, the landing page to this site. Apple's
+  cross-site POST to its callback, taken from `appleid.apple.com` alone, reads no cookie and only sends the browser on
+  to the GET, where the checks are. An email joins an account only when a provider confirmed it, and
   `APP_ADMIN_EMAILS` grants admin then alone. A user confirms their own email by a code mailed there; an address of the
   admin list also needs a provider that confirms it. A [Telegram Mini App](GUIDE.md#98-telegram-mini-app) signs in by
   `initData` whose HMAC, keyed through the bot token, is compared in constant time and whose `auth_date` is under an
@@ -56,7 +58,8 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
   HMAC-SHA1 with the auth token over `APP_PROTOCOL://APP_HOST`, the path, the query and every parameter of the form,
   compared in constant time, the account checked); a body other than the form is `415`, a form without that signature
   `401` with a deduped alert. A replayed report
-  changes nothing: the first final one wins. The form parser exists on these routes alone. Telegram's updates need
+  changes nothing: the first final one wins. The form parser exists on these routes and on a provider's form callback
+  alone. Telegram's updates need
   `X-Telegram-Bot-Api-Secret-Token`, an HMAC of the bot token, compared in constant time before the body is read.
 - **[Telegram](GUIDE.md#telegram):** a chat is linked by a deep link of 43 random characters, for 10 minutes and one
   chat, whose SHA-256 alone is stored; a chat another account holds never moves, and the chat a change or an unlink
@@ -113,10 +116,23 @@ signs whoever sends it in as its Telegram user, within the limit of the route. T
 of the page that sends `location.href` on (an error or analytics SDK) leaks it. **Do:** take `tgWebAppData` out of the
 address once read and scrub it in such SDKs; keep `maxAge` short.
 
-### No nonce: PKCE alone binds the code
+### A code is bound by PKCE or by the nonce alone
 
-A provider that skips the `code_verifier` check lets a stolen code sign another browser in as the victim. **Do:** add
-only providers that check PKCE, or add a nonce in `src/core/auth/oauth/`.
+A provider that skips the `code_verifier` check lets a stolen code sign another browser in as the victim, unless its
+record sets `isPkceSupported: false`: then the `id_token` must carry the nonce of the flow, as Apple's does. **Do:** add
+only providers that check PKCE or carry the nonce back.
+
+### The name Apple posts is not signed
+
+Apple sends the name of the first consent in the form, not in the `id_token`, and the sheet of an app hands it over in
+its request: whoever runs the flow chooses it. It only fills an empty name, and it is held to a name of letters.
+
+### The refresh tokens of Apple are kept in clear
+
+`provider_tokens` keeps the refresh token of each sign-in through Apple, to revoke it when the user is deleted. It
+works only with a client secret that `APP_OAUTH_APPLE_PRIVATE_KEY` signs, and Apple lets it do no more than refresh
+and revoke.
+**Do:** keep backups of the database as private as that key.
 
 ### A page script or a leaked access token can make an API key
 
@@ -287,7 +303,9 @@ Only `APP_*` variables, read by `initEnv()` of `src/config/env.js` from the proc
 `*.key` and `*.cert` stay out of git and of the image. A wrong variable stops the start, named without its value.
 
 Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_REDIS_PASSWORD`,
-`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
+`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_OAUTH_APPLE_PRIVATE_KEY` (signs as the site and every
+app of its team: revoke the key in the Apple Developer account after a leak, make a new one and set it with its
+`_KEY_ID`), `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
 SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and
 the env together), `APP_SMS_KYIVSTAR_CLIENT_SECRET`, `APP_TELEGRAM_BOT_TOKEN` (writes as the bot, derives the
 secret of its webhook, so a new token needs `npm run telegram:webhook`, and [signs people in](#the-telegram-bot-token)),

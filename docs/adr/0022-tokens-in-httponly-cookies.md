@@ -17,7 +17,8 @@ A token the page can read, any script on the page can send away; curl, Swagger a
 - A native app (module 36) exchanges a one-time code of its deep link for the pair in a JSON body and refreshes through
   the body of its own route; no token rides in a URL. An API key rides in `Authorization: Bearer` too, on the routes
   that take one.
-- Cookies are `SameSite=Lax`, as a sign-in comes back from its provider by a navigation, and `Secure` with `https`.
+- Cookies are `SameSite=Lax`, as a sign-in comes back from its provider by a navigation, and `Secure` with `https`. A
+  provider that posts its answer cross-site (Apple) has its POST sent on to the GET of the callback, where they ride.
   `plugins/110.origin-check.js` closes CSRF: a write with an `Origin` (or `Referer`) not allowed is `403 ORIGIN_ERROR`.
 - A WebSocket upgrade passes the same Origin check, and a socket signs in as a request does, by the cookie of its
   upgrade (a server by `Authorization`), never by a token in its URL or a subprotocol.

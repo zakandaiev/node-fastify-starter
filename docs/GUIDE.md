@@ -74,6 +74,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_JWT_ACCESS_SECRET`, `APP_JWT_REFRESH_SECRET` | required | base64url, 32 characters at least (`npm run keygen`) |
 | `APP_JWT_*_SECRET_PREVIOUS` | | the old key while rotating |
 | `APP_OAUTH_<ID>_CLIENT_ID`, `_CLIENT_SECRET` | | a sign-in provider ([§9.6]) |
+| `APP_OAUTH_APPLE_CLIENT_ID`, `_TEAM_ID`, `_KEY_ID`, `_PRIVATE_KEY` | | Sign in with Apple ([§9.11]): the Services ID, and the key that signs its client secret (`npm run keygen -- --apple=<.p8 file>`) |
+| `APP_OAUTH_APPLE_BUNDLE_IDS` | | bundle ids of the apps that sign in by the sheet of Sign in with Apple, comma-separated ([§9.11]) |
 | `APP_NATIVE_REDIRECT_URIS` | | deep links of native apps, comma-separated: turns on their sign-in ([§9.9]) |
 | `APP_RECAPTCHA_SECRET` | | the legacy secret of a reCAPTCHA v3 key: turns on `security.captcha` ([§11]) |
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
@@ -90,9 +92,9 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
   error at once. No script uses `--env-file`.
 - Set together: the cache Redis host and port; the SMTP host, port and `APP_SMTP_FROM`, and its user with its password
   (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the alert bot's token and chat id; the
-  channel bot's token and username; a provider's id and secret; an SMS provider's credentials and sender; all five
-  `APP_S3_*`. With `APP_DATABASE_CA`, `APP_DATABASE_HOST`
-  must be a name, not an IP.
+  channel bot's token and username; a provider's id and secret; Apple's team, key id and key, which its client id and
+  bundle ids need; an SMS provider's credentials and sender; all five `APP_S3_*`. With `APP_DATABASE_CA`,
+  `APP_DATABASE_HOST` must be a name, not an IP.
 
 ### 4.2 Config and tests
 
@@ -109,7 +111,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 `127.0.0.1:4173`, the image passes `--host=0.0.0.0`; the worker's health server takes them too); the migrator's
 `--direction`, `--type`, `--names`, `--names-exclude`, `--dry-run` ([§6.7]); the job's `--name` ([§18]); the module
 generator's `<module>`, an argument without a name that npm passes as it is, `--singular` and `--dry-run`, and keygen's
-`--fcm` and `--vapid` ([§22]).
+`--fcm`, `--vapid` and `--apple` ([§22]).
 
 ### 4.4 Paths
 
@@ -319,10 +321,10 @@ would write what the client never sent.
 
 ### 6.9 The tables of the core
 
-`users`, `user_identities` (an account at a provider), `groups`, `group_scopes` (codes of `src/enums/scope.js`),
-`user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`, `job_runs`, `verification_codes`,
-`push_subscriptions` (the device of a session, [§15](#push)). The seed makes the system group `admin`, with full
-access.
+`users`, `user_identities` (an account at a provider), `provider_tokens` (a refresh token to revoke, [§9.11]), `groups`,
+`group_scopes` (codes of `src/enums/scope.js`), `user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`,
+`job_runs`, `verification_codes`, `push_subscriptions` (the device of a session, [§15](#push)). The seed makes the
+system group `admin`, with full access.
 
 ## 7. Schemas: one source of truth
 
@@ -466,15 +468,20 @@ a new one ends the one idle longest. An open stream or socket is no activity: it
 
 ### 9.6 OIDC
 
-Any OIDC provider signs in through Authorization Code with PKCE (S256). A provider is a record of `src/config/oauth.js`
-(issuers, endpoints, `scope`, client authentication, claim names); Google and Telegram ship, and another is one more
-record ([RECIPES](RECIPES.md#add-an-oidc-provider)).
+Any OIDC provider signs in through Authorization Code with PKCE (S256), or with the nonce for a record without it. A
+provider is a record of `src/config/oauth.js`
+(issuers, endpoints, `scope`, client authentication, claim names); Google, Telegram and Apple ship, and another is one
+more record ([RECIPES](RECIPES.md#add-an-oidc-provider)).
 
 - **A provider is on when `APP_OAUTH_<ID>_CLIENT_ID` and `_CLIENT_SECRET` are both set** (the id in upper case, `-`
-  as `_`). It gets `GET /api/v1/auth/<id>` and its `redirect_uri`, `/api/v1/auth/<id>/callback`.
+  as `_`; Apple: the key of [§9.11] in place of the secret). It gets `GET /api/v1/auth/<id>` and its `redirect_uri`, `/api/v1/auth/<id>/callback`.
 - The flow's `state`, PKCE verifier and target ride in httpOnly cookies for 10 minutes, binding it to its browser.
   Both routes only redirect: to the target, or with `authError=<code>`.
 - The `id_token` comes over TLS from the token endpoint, so no JWKS: `iss`, `aud`, `azp` and `exp` are checked.
+- Optional keys of a record: `isPkceSupported: false` sends `nonce` (the S256 of the verifier) in place of PKCE and
+  requires it back in the `id_token`; `responseMode: 'form_post'` adds `POST …/callback`, which sends the browser on to
+  the GET ([§9.11]); `clientSecretJwt` signs the client secret; `revocationUrl` keeps the refresh token of each sign-in
+  and revokes it when the user is deleted.
 - **Linking** (`?link=true`) requires the session that started the flow, so a planted cookie cannot link an attacker's
   account. **Merging** joins an existing account only by an email confirmed both by the provider and here (by a
   provider, a manager or a [code](#confirming-an-email-or-a-phone)), `CONTACT_TAKEN` otherwise; provider data fills only empty
@@ -548,7 +555,7 @@ POST /api/v1/auth/token/refresh  { refreshToken }       -> the same
 - **The refresh** rotates as `POST /api/v1/auth/refresh` does, theft included, from the body to the body, and touches
   no cookie. Both routes answer `Cache-Control: no-store`; the lifetimes are whole seconds from the answer.
 - The routes count in `routes.auth`: the exchange by the address, the refresh by the user of the token and the address
-  ([§12]). Without a deep link they are `404`.
+  ([§12]). Without a deep link the exchange is `404`, and the refresh too unless an Apple app is listed ([§9.11]).
 
 ### 9.10 API keys
 
@@ -574,6 +581,30 @@ curl -H "Authorization: Bearer nfs_7Qm…" https://<host>/api/v1/groups
   lacks `403`; `DELETE /api/v1/api-keys/:id` `204`. A new key writes `api_key.create` and the notice
   `user.api_key_created` to every channel; audit records of a request by a key name it in `api_key_id`.
 - Blocking the owner deletes their keys; deleting the owner deletes them too. Ending sessions leaves keys.
+
+### 9.11 Sign in with Apple
+
+The record `apple` signs in on the web like any provider, and an iOS app signs in either through the system browser
+([§9.9]) or by its own sheet ([FRONTEND](FRONTEND.md#sign-in-with-apple-in-an-app)).
+
+- **Settings**: `APP_OAUTH_APPLE_CLIENT_ID` is the Services ID of the site; `_TEAM_ID`, `_KEY_ID` and `_PRIVATE_KEY`
+  (the `.p8` key, `npm run keygen -- --apple=<file>`) sign a client secret (ES256, 1 hour) for each call. The
+  Services ID and every listed app must belong to the primary App ID of that key, or be grouped with it. Apple takes a
+  return URL over https on a domain name: no `localhost`, no IP, so local work goes through a tunnel.
+- **The web flow** asks for `name email` by `response_mode=form_post`, with a nonce in place of PKCE. Apple's page
+  posts the code to `POST /api/v1/auth/apple/callback` (only the origin of `appleid.apple.com` passes), which answers
+  `303` to the GET with `code`, `state` and `error`: there the `SameSite=Lax` cookies of the flow ride, the link
+  included. The name Apple posts at the first consent alone waits in the cookie `oauthUser`, bound to the state.
+- **The sheet of an app**: `POST /api/v1/auth/apple/native` with `{ bundleId, authorizationCode, firstName,
+  lastName }`, while `APP_OAUTH_APPLE_BUNDLE_IDS` lists the app and the key is set. The code is exchanged as that app;
+  the answer is the pair of [§9.9] for `POST /api/v1/auth/token/refresh`. Apple's user id is one for the site and the
+  apps of a team, so all reach one identity; a bundle id not listed is `422`, a spent or expired code `401`.
+- **Deletion revokes the grant**: each sign-in keeps the refresh token of its client in `provider_tokens`, and deleting
+  the user queues the task `provider.token_revoke` for each, as the App Store asks. A refusal of the client, of the
+  token's client or a missing key alerts at once; the task fails after its attempts, and its token goes with it.
+- **Email**: an address `@privaterelay.appleid.com` or `@private.icloud.com` takes mail only from senders registered in
+  Apple's "Sign in with Apple for Email Communication" (SPF or DKIM). The name never comes again, so a user without one
+  sets it in the profile.
 
 ## 10. Authorization: groups and scopes
 
@@ -614,8 +645,10 @@ fastify.patch('/:id', {
 }, patchUser);
 ```
 
-- **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha`, `idempotency` and `apiKey` only: a missing
-  `security`, an unknown key, or a scope that is a wildcard, unknown or used without `auth: true` fails the start.
+- **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha`, `idempotency`, `apiKey` and
+  `crossSiteOrigins` only: a missing `security`, an unknown key, or a scope that is a wildcard, unknown or used without
+  `auth: true` fails the start. `crossSiteOrigins` lists the origins of other sites whose pages may post to a route of
+  `auth: false` that writes, such as Apple's form callback: https, or http on a loopback host.
 - `rateLimit` is `false` or `{ max, window, ban, key }`; `max` may be a function of the request. `bodyKey` in place of
   `key` reads the key from the body: the limiter then counts in `preValidation`, once the body is parsed and before
   the schema, after the global hooks of that step and the route's own. A body the schema refuses is counted; one that
@@ -647,8 +680,8 @@ fastify.patch('/:id', {
   `fastify.guard.scope(…)` as hooks.
 
 **The Origin check**: a `POST`, `PUT`, `PATCH` or `DELETE`, and a WebSocket upgrade, whose `Origin` (or else
-`Referer`) is not in `config.cors.allowedOrigins` is `403 ORIGIN_ERROR`. A request with neither passes: CSRF needs a
-browser, and browsers send `Origin`. Nothing proves a request comes from your frontend
+`Referer`) is not in `config.cors.allowedOrigins` or the route's `security.crossSiteOrigins` is `403 ORIGIN_ERROR`. A
+request with neither passes: CSRF needs a browser, and browsers send `Origin`. Nothing proves a request comes from your frontend
 ([SECURITY](SECURITY.md#what-is-not-protected)).
 
 ## 12. Rate limit
@@ -678,9 +711,10 @@ stream or a socket, [§15](#live-updates)).
 ## 13. HTTP in and out
 
 **In**: `application/json` (Fastify's `text/plain` too, which a body schema refuses); a route with the `files` option
-also takes `multipart/form-data` ([§14]), others answer a form `415`. A form belongs on a webhook route only: its
-parser, which keeps the raw text for the signature, lives in `src/routes/v1/webhooks/` alone, since a global one would
-let any site `POST` without a preflight.
+also takes `multipart/form-data` ([§14]), others answer a form `415`. A form belongs on a webhook route, which keeps the
+raw text for the signature, and on the callback a provider posts to ([§9.11]): `useFormParser()` of
+`#core/schema/form.js` adds the parser to their scopes alone, since a global one would let any site `POST` without a
+preflight.
 
 **Out**: every call goes through `#core/http`, with a deadline, a body cap, a log line and an alert.
 
@@ -1070,7 +1104,8 @@ The [README](../README.md) lists the scripts.
   updates to this app, so a dev machine needs a bot of its own.
 - `npm run job` exits `0` when the run is done and `1` when it failed, was refused or was stopped.
 - `keygen` prints a random secret; with `-- --fcm=<file>`, the line of `APP_PUSH_FCM_SERVICE_ACCOUNT` for the JSON key
-  of a service account; with `-- --vapid`, that of a new `APP_PUSH_WEBPUSH_PRIVATE_KEY`, then its public key.
+  of a service account; with `-- --vapid`, that of a new `APP_PUSH_WEBPUSH_PRIVATE_KEY`, then its public key; with
+  `-- --apple=<.p8 file>`, that of `APP_OAUTH_APPLE_PRIVATE_KEY`, and of `_KEY_ID` when the file is `AuthKey_<id>.p8`.
 - `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
   terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
 - `make:module <name>` (`scripts/make-module.js`, templates in `scripts/templates/module/`) writes a module of rows each
@@ -1141,7 +1176,7 @@ Outside the core, in any order; the number names a module in a request to build 
 | 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
 | 37 | Telegram Mini App sign-in | built: [§9.8] |
 | 38 | Push: FCM, Web Push | built: [§15](#push) |
-| 39 | Sign in with Apple | the web and native iOS |
+| 39 | Sign in with Apple | built: [§9.11] |
 
 ## 26. Running in production
 
@@ -1308,8 +1343,12 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A cursor page counts the whole filtered list each time. A cursor holds a moment in milliseconds, as the driver reads
   it: a `DATETIME` or `TIMESTAMP` column of more than 3 fractional digits in the order skips rows between pages
   (`DESC`) or repeats them (`ASC`).
-- OIDC has no nonce, so a provider must require PKCE. Basic client credentials are form-encoded (RFC 6749 §2.3.1):
-  test a secret with `+`, `/`, `=` or `:` against the real endpoint.
+- A provider binds its code by PKCE, or by the nonce of a record with `isPkceSupported: false`; one with neither is no
+  record. Basic client credentials are form-encoded (RFC 6749 §2.3.1): test a secret with `+`, `/`, `=` or `:` against
+  the real endpoint.
+- Apple's notifications to the server (`consent-revoked`, `account-deleted`, `email-disabled`) are not taken: a user
+  who stops using Sign in with Apple keeps the account and its sessions. A revocation whose task failed is gone: the
+  user revokes in the Apple account by hand.
 - The message of a code a newer one ended still goes when a worker already holds it, and typing it counts as a wrong
   code; the worker claims rows without priority, so a backlog over 10 minutes cancels codes rather than sending them
   late.
@@ -1369,6 +1408,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§9.8]: #98-telegram-mini-app
 [§9.9]: #99-native-apps
 [§9.10]: #910-api-keys
+[§9.11]: #911-sign-in-with-apple
 [§10]: #10-authorization-groups-and-scopes
 [§11]: #11-guards-in-one-line
 [§12]: #12-rate-limit

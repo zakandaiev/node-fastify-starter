@@ -3,7 +3,7 @@ import { isString, toString } from '#utils/type.js';
 export const PERSON_NAME_MAX_LENGTH = 40;
 
 // NFC takes quadratic time on a long run of combining marks: the ceiling goes before any Unicode work.
-const PERSON_NAME_RAW_MAX_LENGTH = 256;
+export const PERSON_NAME_RAW_MAX_LENGTH = 256;
 const NAME_WORD_MIN_LETTERS = 2;
 
 // The Hangul fillers are letters by category and an empty place for a reader.

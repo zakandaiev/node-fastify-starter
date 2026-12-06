@@ -21,4 +21,7 @@ export const SCHEMA_LIMITS = Object.freeze({
 
   // A refresh token in a body: the JWT the app signs is about 330 characters.
   refreshTokenMaxLength: 1024,
+
+  // The JSON a provider posts beside its code, such as the user of Apple with the name and the email of the first consent.
+  formNameMaxLength: 4 * 1024,
 });

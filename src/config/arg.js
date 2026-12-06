@@ -88,6 +88,7 @@ const ARGS = Object.freeze({
   singular: { type: STRING, parse: toKebabName },
   fcm: { type: STRING, parse: toNonEmpty },
   vapid: { type: BOOLEAN },
+  apple: { type: STRING, parse: toNonEmpty },
 });
 
 function isPositional(name) {

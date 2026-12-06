@@ -5,13 +5,18 @@ import {
   CODE_VERIFIER_MIN_LENGTH,
   CODE_VERIFIER_REGEXP,
   createAuthorization,
+  exchangeAppCode,
   exchangeCode,
   findEnabledProvider,
   findProvider,
+  hasClientSecret,
+  hasSigningKey,
   listEnabledProviders,
   listPictureUrls,
+  readFormName,
   readProviderProfile,
   RESERVED_ROUTE_NAMES,
+  revokeGrant,
   toCodeChallenge,
   toValidPictureUrl,
 } from '#core/auth/oauth/provider.js';
@@ -21,6 +26,7 @@ import { UpstreamError } from '#core/http/index.js';
 import { createLogger, serializeError } from '#core/logger/index.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { ERROR_CATALOG } from '#enums/error-code.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
 import {
   accept,
   createAlertReceiver,
@@ -34,15 +40,23 @@ import { rejectionOf, timeIt, waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
-import { createMockProvider, REFUSAL_DESCRIPTION } from '#root/tests/helper/oauth.js';
+import {
+  APPLE_SERVICES_ID,
+  APPLE_SIGNING,
+  createAppleMockProvider,
+  createMockProvider,
+  REFUSAL_DESCRIPTION,
+} from '#root/tests/helper/oauth.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
-import { toTimestamp, toUnixSeconds } from '#utils/date.js';
-import { encodeBase64Url, isBase64Url } from '#utils/encoding.js';
+import { convertStringToSeconds, toTimestamp, toUnixSeconds } from '#utils/date.js';
+import { decodeBase64Url, encodeBase64Url, isBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
 import { freezeDeep, pick } from '#utils/object.js';
+import { randomToken, TOKEN_REGEXP } from '#utils/random.js';
 import { URL_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, test } from 'node:test';
 
 const REDIRECT_URI = 'https://app.test/api/v1/auth/mock/callback';
@@ -107,6 +121,51 @@ const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const VERIFIER_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
+// What makes a record sign its client secret and take its answer by a form, as the record of Apple does.
+const SIGNING_FIELDS = freezeDeep({
+  scope: 'name email',
+  isOpenidOmitted: true,
+  responseMode: RESPONSE_MODE.FORM_POST,
+  isPkceSupported: false,
+  clientSecretJwt: { audience: 'https://sso.corp.example.com', ttl: '1h' },
+  formName: { field: 'user', firstName: 'name.firstName', lastName: 'name.lastName' },
+  revocationUrl: 'https://sso.corp.example.com/revoke',
+});
+
+const SIGNING_RECORD = freezeDeep({ ...RECORD, ...SIGNING_FIELDS });
+const SIGNING_ENABLED_RECORD = freezeDeep({ ...SIGNING_RECORD, clientId: APPLE_SERVICES_ID, ...APPLE_SIGNING });
+const SIGNING_CREDENTIALS = Object.freeze(['teamId', 'keyId', 'privateKey']);
+
+// The key of the tests for the record of Apple of the config, as env gives it.
+const APPLE_KEY_ENV = Object.freeze({
+  APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
+  APP_OAUTH_APPLE_KEY_ID: APPLE_SIGNING.keyId,
+  APP_OAUTH_APPLE_PRIVATE_KEY: APPLE_SIGNING.privateKey,
+});
+
+const CORP_KEY_NAMES = 'APP_OAUTH_CORP_TEAM_ID, APP_OAUTH_CORP_KEY_ID and APP_OAUTH_CORP_PRIVATE_KEY';
+const KEY_PART_MESSAGE = `config.oauth provider "corp" has part of the key that signs its client secret: set ${CORP_KEY_NAMES} together, or none`;
+const KEY_FORM_MESSAGE = 'config.oauth provider "corp" requires APP_OAUTH_CORP_TEAM_ID and APP_OAUTH_CORP_KEY_ID of ten upper-case letters and digits, and APP_OAUTH_CORP_PRIVATE_KEY to be the .p8 key of P-256 in base64url of its text: "npm run keygen -- --apple=<.p8 file>" prints it';
+
+const PEM_KEYS = Object.freeze({
+  privateKeyEncoding: Object.freeze({ type: 'pkcs8', format: 'pem' }),
+  publicKeyEncoding: Object.freeze({ type: 'spki', format: 'pem' }),
+});
+
+// Another key that signs ES256, and keys that sign none: one of another curve and one of another type.
+const P256_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256', ...PEM_KEYS });
+const P384_KEY = generateKeyPairSync('ec', { namedCurve: 'P-384', ...PEM_KEYS });
+const ED25519_KEY = generateKeyPairSync('ed25519', PEM_KEYS);
+
+const BUNDLE_ID = 'com.example.app';
+const OTHER_BUNDLE_ID = 'com.example.other';
+const APPLE_NATIVE_FORM_MESSAGE = 'config.oauth requires appleNative to be { providerId, bundleIds }';
+const BUNDLE_IDS_MESSAGE = 'config.oauth.appleNative requires bundleIds to be a list of distinct bundle ids, such as com.example.app: letters, digits and "-" in parts parted by dots';
+
+// The lengths of provider_tokens.client_id, which a bundle id fits as well, and of provider_tokens.refresh_token.
+const CLIENT_ID_MAX_LENGTH = 255;
+const REFRESH_TOKEN_MAX_LENGTH = 1024;
+
 function withProviders(...providers) {
   return { ...createTestConfig().oauth, miniApp: null, providers };
 }
@@ -125,6 +184,15 @@ function emailRecordMessage(id) {
 
 function withRecord(overrides) {
   return withProviders({ ...RECORD, ...overrides });
+}
+
+function withSigningRecord(overrides) {
+  return withProviders({ ...SIGNING_RECORD, ...overrides });
+}
+
+// Over the record of Apple of the config with the key of the tests, by default.
+function withAppleNative(appleNative, oauthConfig = createTestConfig({ env: APPLE_KEY_ENV }).oauth) {
+  return { ...oauthConfig, appleNative };
 }
 
 // Over the native section of the config, or in its place whole.
@@ -177,8 +245,41 @@ function exchangeThrough(mock, run, { consent, record = mock.record } = {}) {
   return run(() => exchangeCode(record, exchange));
 }
 
+// A flow whose code the token endpoint answers with the fields given, beside an id_token with the nonce of that flow.
+function prepareAnswered(mock, fields) {
+  const { url, verifier } = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
+  const idToken = mock.createIdToken({}, { nonce: toCodeChallenge(verifier) });
+  const { code } = mock.authorize(url, { answer: { body: { id_token: idToken, ...fields } } });
+
+  return { code, verifier, redirectUri: REDIRECT_URI };
+}
+
+// The code the sheet of Sign in with Apple gave an app, and its exchange: "issuedTo" names another app the code is for.
+function exchangeAppThrough(mock, run, { claims, clientId = BUNDLE_ID, issuedTo = clientId } = {}) {
+  const code = mock.issueAppCode({ clientId: issuedTo, claims });
+
+  return run(() => exchangeAppCode(mock.record, { code, clientId }));
+}
+
 function readIdTokenParts(mock, claims) {
   return mock.createIdToken(claims).split('.');
+}
+
+function readJwt(token) {
+  const [header, claims] = token.split('.').slice(0, 2).map((part) => JSON.parse(decodeBase64Url(part).toString('utf8')));
+
+  return { header, claims };
+}
+
+// What the record of the mock of Apple signs for a client while the timers of the test stand at NOW.
+function toSecretClaims(mock, clientId) {
+  return {
+    iss: APPLE_SIGNING.teamId,
+    iat: NOW_SECONDS,
+    exp: NOW_SECONDS + convertStringToSeconds(mock.record.clientSecretJwt.ttl),
+    aud: mock.url,
+    sub: clientId,
+  };
 }
 
 function assertUpstreamFailure(error, reason, label = reason) {
@@ -226,7 +327,7 @@ async function buildAlertApp(t) {
 }
 
 describe('assertOauthConfig: what it takes', () => {
-  test('takes the config of the app, with and without credentials, and the mock provider of the tests as a third record', async (t) => {
+  test('takes the config of the app, with and without credentials, and the mock provider of the tests as one more record', async (t) => {
     const mock = await createMockProvider(t);
     const env = {
       APP_OAUTH_GOOGLE_CLIENT_ID: 'google-client.apps.example.com',
@@ -556,6 +657,242 @@ describe('assertOauthConfig: a native app', () => {
   });
 });
 
+describe('assertOauthConfig: a record without openid, PKCE or a secret of env', () => {
+  test('takes the record of Apple of the config with its key, with or without its client id, and a record of the tests that signs its secret and takes its answer by a form', () => {
+    assertTaken([
+      createTestConfig({ env: APPLE_KEY_ENV }).oauth,
+      createTestConfig({ env: { ...APPLE_KEY_ENV, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID } }).oauth,
+      withProviders(SIGNING_RECORD),
+      withProviders(SIGNING_ENABLED_RECORD),
+    ]);
+  });
+
+  test('takes a scope without openid for a record with isOpenidOmitted, and refuses openid in it, which is for a record without', () => {
+    assertTaken([...['name email', 'email', 'name'].map((scope) => withSigningRecord({ scope })), withRecord({ isOpenidOmitted: false })]);
+    assertRefused(['openid name email', 'openid', 'name openid'].map((scope) => withSigningRecord({ scope })), 'config.oauth provider "corp" has isOpenidOmitted and requires a scope without "openid"');
+    assertRefused([withRecord({ isOpenidOmitted: false, scope: 'name email' })], /requires a scope that holds "openid": without it there is no id_token$/);
+  });
+
+  test('takes isOpenidOmitted and isPkceSupported as booleans alone', () => {
+    assertTaken([true, false].map((isPkceSupported) => withRecord({ isPkceSupported })));
+    ['isOpenidOmitted', 'isPkceSupported'].forEach((key) => {
+      assertRefused(['true', 1, 0, null].map((value) => withRecord({ [key]: value })), `config.oauth provider "corp" requires ${key} to be a boolean when it is given`);
+    });
+  });
+
+  test('takes responseMode form_post, with PKCE or without it, and refuses any other', () => {
+    assertTaken([withRecord({ responseMode: RESPONSE_MODE.FORM_POST }), withRecord({ responseMode: RESPONSE_MODE.FORM_POST, isPkceSupported: false })]);
+    assertRefused(['query', 'fragment', 'FORM_POST', '', null, 42].map((responseMode) => withRecord({ responseMode })), 'config.oauth provider "corp" requires responseMode, when it is given, to be one of: form_post');
+  });
+
+  test('refuses a clientSecretJwt that is not { audience, ttl } with an audience, one that names a key it does not read among them', () => {
+    const values = [
+      null,
+      'https://sso.corp.example.com',
+      [],
+      {},
+      { ttl: '1h' },
+      { audience: '', ttl: '1h' },
+      { audience: 42, ttl: '1h' },
+      { ...SIGNING_FIELDS.clientSecretJwt, algorithm: 'ES256' },
+    ];
+
+    assertRefused(values.map((clientSecretJwt) => withSigningRecord({ clientSecretJwt })), 'config.oauth provider "corp" requires clientSecretJwt to be { audience, ttl }: the "aud" and the life of the JWT it signs');
+  });
+
+  test('refuses a ttl of the client secret of zero or below, and one nobody can read, a missing one among them', () => {
+    const { audience } = SIGNING_FIELDS.clientSecretJwt;
+
+    assertRefused(['0s', '-1h'].map((ttl) => withSigningRecord({ clientSecretJwt: { audience, ttl } })), 'config.oauth provider "corp" clientSecretJwt requires ttl to be above zero');
+    assertRefused(['1 hour', 3600, null, undefined].map((ttl) => withSigningRecord({ clientSecretJwt: { audience, ttl } })), /^convertStringToMs\(value\) requires a number with a unit/);
+  });
+
+  test('takes formName beside responseMode form_post: the field of the form and the dotted path of one name at least', () => {
+    const forms = [
+      SIGNING_FIELDS.formName,
+      { field: 'user', firstName: 'name.firstName' },
+      { field: 'user', lastName: 'name.lastName' },
+      { field: 'profile', firstName: 'given' },
+    ];
+
+    assertTaken(forms.map((formName) => withSigningRecord({ formName })));
+  });
+
+  test('refuses a formName that is not { field, firstName, lastName } of texts with one path at least, one that names a key it does not read among them', () => {
+    const forms = [
+      null,
+      'user',
+      [],
+      {},
+      { field: 'user' },
+      { field: '', firstName: 'name.firstName' },
+      { field: 42, firstName: 'name.firstName' },
+      { field: 'user', firstName: '' },
+      { field: 'user', firstName: ['name', 'firstName'] },
+      { field: 'user', firstName: 'name.firstName', lastName: null },
+      { ...SIGNING_FIELDS.formName, middleName: 'name.middleName' },
+    ];
+
+    assertRefused(forms.map((formName) => withSigningRecord({ formName })), 'config.oauth provider "corp" requires formName to be { field, firstName, lastName }: the field of the form and the dotted paths of the names in its JSON, one of them at least');
+  });
+
+  test('refuses formName without responseMode form_post: no form comes to its callback', () => {
+    const { responseMode, ...unposted } = SIGNING_RECORD;
+
+    assertRefused([withProviders(unposted), withRecord({ formName: SIGNING_FIELDS.formName })], 'config.oauth provider "corp" names formName without responseMode "form_post": no form comes to its callback');
+  });
+
+  test('takes a revocationUrl over https, and over http only on a loopback host, and refuses any other', () => {
+    const taken = ['https://sso.corp.example.com/revoke', 'http://127.0.0.1:8080/revoke', 'http://localhost/revoke', 'http://[::1]:8080/revoke'];
+    const refused = ['http://sso.corp.example.com/revoke', 'ftp://sso.corp.example.com/revoke', 'https://anna:secret@sso.corp.example.com/revoke', 'sso.corp.example.com/revoke', '', null, 42];
+
+    assertTaken(taken.map((revocationUrl) => withRecord({ revocationUrl })));
+    assertRefused(refused.map((revocationUrl) => withRecord({ revocationUrl })), 'config.oauth provider "corp" requires revocationUrl to be an https URL without credentials, http only on a loopback host');
+  });
+});
+
+describe('assertOauthConfig: the key that signs a client secret', () => {
+  test('takes the three of the key or none: the key without a client id serves the apps alone, and any key of P-256 signs', () => {
+    assertTaken([
+      withProviders(SIGNING_RECORD),
+      withSigningRecord(APPLE_SIGNING),
+      withProviders(SIGNING_ENABLED_RECORD),
+      withProviders({ ...SIGNING_ENABLED_RECORD, privateKey: encodeBase64Url(P256_KEY.privateKey) }),
+    ]);
+  });
+
+  test('refuses a part of the key, with or without a client id, naming the three variables of env', () => {
+    const parts = SIGNING_CREDENTIALS.flatMap((key) => [
+      pick(APPLE_SIGNING, [key]),
+      pick(APPLE_SIGNING, SIGNING_CREDENTIALS.filter((name) => name !== key)),
+    ]);
+
+    assertRefused(parts.flatMap((part) => [withSigningRecord(part), withSigningRecord({ ...part, clientId: APPLE_SERVICES_ID })]), KEY_PART_MESSAGE);
+    assertRefused([createTestConfig({ env: pick(APPLE_KEY_ENV, ['APP_OAUTH_APPLE_TEAM_ID']) }).oauth], 'config.oauth provider "apple" has part of the key that signs its client secret: set APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY together, or none');
+  });
+
+  test('refuses a client id without the key that signs its secret', () => {
+    assertRefused([withSigningRecord({ clientId: APPLE_SERVICES_ID })], `config.oauth provider "corp" has APP_OAUTH_CORP_CLIENT_ID without the key that signs its client secret: set ${CORP_KEY_NAMES} too`);
+    assertRefused([createTestConfig({ env: { APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID } }).oauth], /^config\.oauth provider "apple" has APP_OAUTH_APPLE_CLIENT_ID without the key that signs its client secret/);
+  });
+
+  test('refuses a client secret beside a record that signs its own, given by env as well', () => {
+    const records = [
+      { ...SIGNING_RECORD, clientSecret: 'corp-secret' },
+      { ...SIGNING_ENABLED_RECORD, clientSecret: 'corp-secret' },
+      { ...SIGNING_RECORD, clientSecret: '' },
+    ];
+    const env = { ...APPLE_KEY_ENV, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID, APP_OAUTH_APPLE_CLIENT_SECRET: 'apple-secret' };
+
+    assertRefused(records.map((record) => withProviders(record)), 'config.oauth provider "corp" signs its client secret and reads no APP_OAUTH_CORP_CLIENT_SECRET: remove it');
+    assertRefused([createTestConfig({ env }).oauth], 'config.oauth provider "apple" signs its client secret and reads no APP_OAUTH_APPLE_CLIENT_SECRET: remove it');
+  });
+
+  test('refuses a team id or a key id that is not ten upper-case letters and digits', () => {
+    const ids = ['TEAM00001', 'TEAM0000001', 'team000001', 'TEAM-00001', 'TEAM 00001', 'ТЕАМ000001', '', 42];
+
+    assertRefused(ids.flatMap((id) => [{ teamId: id }, { keyId: id }]).map((change) => withProviders({ ...SIGNING_ENABLED_RECORD, ...change })), KEY_FORM_MESSAGE);
+  });
+
+  test('refuses a private key that is not the PEM of a key of P-256 in base64url: the PEM as it is, its public half, a key of another curve or type', () => {
+    const keys = [
+      P256_KEY.privateKey,
+      encodeBase64Url(P256_KEY.publicKey),
+      encodeBase64Url(P384_KEY.privateKey),
+      encodeBase64Url(ED25519_KEY.privateKey),
+      encodeBase64Url('not a key'),
+      '',
+      42,
+    ];
+
+    assertRefused(keys.map((privateKey) => withProviders({ ...SIGNING_ENABLED_RECORD, privateKey })), KEY_FORM_MESSAGE);
+  });
+
+  test('refuses a client id beside the key that is no text, or an empty one', () => {
+    assertRefused(['', 42].map((clientId) => withProviders({ ...SIGNING_ENABLED_RECORD, clientId })), 'config.oauth provider "corp" requires APP_OAUTH_CORP_CLIENT_ID to be a non-empty string');
+  });
+
+  test('refuses a client id over the 255 characters its revocation keeps, for a record with a revocationUrl alone', () => {
+    const longest = 'c'.repeat(CLIENT_ID_MAX_LENGTH);
+    const longer = `${longest}c`;
+    const { revocationUrl, ...unrevoked } = SIGNING_ENABLED_RECORD;
+
+    assertTaken([
+      withProviders({ ...SIGNING_ENABLED_RECORD, clientId: longest }),
+      withProviders({ ...unrevoked, clientId: longer }),
+      withRecord({ clientId: longer, clientSecret: 'corp-secret' }),
+    ]);
+    assertRefused([
+      withProviders({ ...SIGNING_ENABLED_RECORD, clientId: longer }),
+      withRecord({ clientId: longer, clientSecret: 'corp-secret', revocationUrl }),
+    ], 'config.oauth provider "corp" requires APP_OAUTH_CORP_CLIENT_ID of at most 255 characters, which its revocation keeps');
+  });
+});
+
+describe('assertOauthConfig: the apps of Sign in with Apple', () => {
+  test('takes appleNative off, an empty list as the config has it by default, whatever record it names and without the key of Apple', () => {
+    assert.deepEqual(createTestConfig().oauth.appleNative, { providerId: 'apple', bundleIds: [] });
+    assertTaken([
+      createTestConfig().oauth,
+      withAppleNative({ providerId: 'apple', bundleIds: [] }, withProviders(ENABLED_RECORD)),
+      withAppleNative({ providerId: 'corp', bundleIds: [] }, withProviders(ENABLED_RECORD)),
+      withAppleNative({ providerId: 'unknown', bundleIds: [] }),
+    ]);
+  });
+
+  test('takes distinct bundle ids beside a record with the key that signs the secret of each app, with or without the client id of the site', () => {
+    const env = { ...APPLE_KEY_ENV, APP_OAUTH_APPLE_BUNDLE_IDS: `${BUNDLE_ID}, ${OTHER_BUNDLE_ID}` };
+    const bundleIds = [BUNDLE_ID, 'com.example.app-beta', 'Com.Example.App2', 'a.b', `${'a'.repeat(CLIENT_ID_MAX_LENGTH - '.app'.length)}.app`];
+
+    assert.deepEqual(createTestConfig({ env }).oauth.appleNative, { providerId: 'apple', bundleIds: [BUNDLE_ID, OTHER_BUNDLE_ID] });
+    assertTaken([
+      createTestConfig({ env }).oauth,
+      createTestConfig({ env: { ...env, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID } }).oauth,
+      withAppleNative({ providerId: 'apple', bundleIds }),
+    ]);
+  });
+
+  test('refuses an appleNative that is not { providerId, bundleIds }, one that names a key it does not read among them', () => {
+    const values = [undefined, null, [], 'apple', [BUNDLE_ID], { providerId: 'apple', bundleIds: [], enabled: true }, { providerId: 'apple', bundleIDs: [] }];
+
+    assertRefused(values.map((appleNative) => withAppleNative(appleNative)), APPLE_NATIVE_FORM_MESSAGE);
+  });
+
+  test('refuses bundleIds that is no list, holds what is no bundle id or the same one twice, a missing one among them', () => {
+    const values = [
+      BUNDLE_ID,
+      ['com'],
+      [''],
+      ['com.'],
+      ['.com.example'],
+      ['com..example'],
+      ['com.example_app'],
+      ['com.example app'],
+      ['com.exämple.app'],
+      [`${'a'.repeat(CLIENT_ID_MAX_LENGTH - '.app'.length + 1)}.app`],
+      [42],
+      [BUNDLE_ID, BUNDLE_ID],
+    ];
+
+    assertRefused([...values.map((bundleIds) => withAppleNative({ providerId: 'apple', bundleIds })), withAppleNative({ providerId: 'apple' })], BUNDLE_IDS_MESSAGE);
+  });
+
+  test('refuses bundle ids beside a providerId of a record that does not sign its client secret, or of none', () => {
+    assertRefused([withAppleNative({ providerId: 'corp', bundleIds: [BUNDLE_ID] }, withProviders(ENABLED_RECORD))], 'config.oauth.appleNative requires providerId to name a provider of config.oauth that signs its client secret, got "corp"');
+    assertRefused([withAppleNative({ providerId: 'unknown', bundleIds: [BUNDLE_ID] })], 'config.oauth.appleNative requires providerId to name a provider of config.oauth that signs its client secret, got "unknown"');
+  });
+
+  test('refuses bundle ids beside the record of Apple without the key that signs the secret of each app', () => {
+    assertRefused([createTestConfig({ env: { APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID } }).oauth], 'config.oauth.appleNative lists bundle ids without the key that signs the client secret of an app: set APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY');
+  });
+
+  test('refuses the client id of the site among the bundle ids: the route of an app checks no state and no nonce', () => {
+    const env = { ...APPLE_KEY_ENV, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID, APP_OAUTH_APPLE_BUNDLE_IDS: `${BUNDLE_ID}, ${APPLE_SERVICES_ID}` };
+
+    assertRefused([createTestConfig({ env }).oauth], 'config.oauth.appleNative lists the client id of the site, APP_OAUTH_APPLE_CLIENT_ID, among the bundle ids of the apps: it takes the bundle id of an app alone');
+  });
+});
+
 describe('findProvider', () => {
   test('gives the record of an id, with or without credentials, and null, never undefined, for an id no record has', () => {
     const oauthConfig = withProviders(ENABLED_RECORD, { ...RECORD, id: 'corp-off' });
@@ -565,6 +902,41 @@ describe('findProvider', () => {
     assert.equal(findEnabledProvider(oauthConfig, 'corp-off'), null);
     ['unknown', 'CORP', '', undefined, null].forEach((id) => assert.equal(findProvider(oauthConfig, id), null, String(id)));
     assert.equal(findProvider(withProviders(), 'corp'), null);
+  });
+});
+
+describe('hasSigningKey and hasClientSecret', () => {
+  test('hasSigningKey: the three of the key beside a record that signs its client secret, with or without its client id', () => {
+    assert.equal(hasSigningKey(SIGNING_ENABLED_RECORD), true);
+    assert.equal(hasSigningKey({ ...SIGNING_RECORD, ...APPLE_SIGNING }), true);
+  });
+
+  test('hasSigningKey: false for a part of the key, for a record that does not sign its secret, and for no record', () => {
+    const records = [
+      SIGNING_RECORD,
+      ...SIGNING_CREDENTIALS.flatMap((key) => [null, ''].map((value) => ({ ...SIGNING_ENABLED_RECORD, [key]: value }))),
+      { ...ENABLED_RECORD, ...APPLE_SIGNING },
+      null,
+      undefined,
+    ];
+
+    records.forEach((record) => assert.equal(hasSigningKey(record), false, JSON.stringify(record)));
+  });
+
+  test('hasClientSecret: the secret of env for a record that does not sign one, and the key alone for a record that does', () => {
+    const cases = [
+      [ENABLED_RECORD, true],
+      [RECORD, false],
+      [{ ...ENABLED_RECORD, clientSecret: '' }, false],
+      [SIGNING_ENABLED_RECORD, true],
+      [{ ...SIGNING_RECORD, ...APPLE_SIGNING }, true],
+      [{ ...SIGNING_RECORD, clientId: APPLE_SERVICES_ID, clientSecret: 'corp-secret' }, false],
+      [{ ...SIGNING_ENABLED_RECORD, privateKey: null }, false],
+      [null, false],
+      [undefined, false],
+    ];
+
+    cases.forEach(([record, expected]) => assert.equal(hasClientSecret(record), expected, JSON.stringify(record)));
   });
 });
 
@@ -578,6 +950,27 @@ describe('listEnabledProviders and findEnabledProvider', () => {
     assert.equal(findEnabledProvider(oauthConfig, 'corp-off'), null);
     assert.equal(findEnabledProvider(oauthConfig, 'unknown'), null);
     assert.deepEqual(listEnabledProviders(createOauthConfig({})), []);
+  });
+
+  test('give a record that signs its client secret for its client id and its key: the key alone serves apps, and a secret of env signs nobody in', () => {
+    const oauthConfig = withProviders(
+      SIGNING_ENABLED_RECORD,
+      { ...SIGNING_RECORD, id: 'corp-key', ...APPLE_SIGNING },
+      { ...SIGNING_RECORD, id: 'corp-client', clientId: APPLE_SERVICES_ID },
+      {
+        ...SIGNING_RECORD,
+        id: 'corp-secret',
+        clientId: APPLE_SERVICES_ID,
+        clientSecret: 'corp-secret',
+      },
+    );
+    const { oauth } = createTestConfig({ env: { ...APPLE_KEY_ENV, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID } });
+
+    assert.deepEqual(listEnabledProviders(oauthConfig).map((provider) => provider.id), ['corp']);
+    ['corp-key', 'corp-client', 'corp-secret'].forEach((id) => assert.equal(findEnabledProvider(oauthConfig, id), null, id));
+    assert.deepEqual(listEnabledProviders(oauth).map((provider) => provider.id), ['apple']);
+    assert.equal(findEnabledProvider(oauth, 'apple'), findProvider(oauth, 'apple'));
+    assert.equal(findEnabledProvider(createTestConfig({ env: APPLE_KEY_ENV }).oauth, 'apple'), null);
   });
 });
 
@@ -613,8 +1006,36 @@ describe('createAuthorization', () => {
     assert.equal(new URL(first.url).searchParams.get('hd'), 'example.com');
   });
 
+  test('binds the code of a record without PKCE by a nonce, the S256 of the verifier, with no challenge, and asks for the response_mode of the record', () => {
+    const { url, state, verifier } = createAuthorization(SIGNING_ENABLED_RECORD, { redirectUri: REDIRECT_URI });
+
+    assert.deepEqual(Object.fromEntries(new URL(url).searchParams), {
+      prompt: 'login',
+      response_type: 'code',
+      client_id: APPLE_SERVICES_ID,
+      redirect_uri: REDIRECT_URI,
+      scope: 'name email',
+      state,
+      response_mode: 'form_post',
+      nonce: toCodeChallenge(verifier),
+    });
+  });
+
+  test('writes a space of the query as %20, which Apple takes in a scope where it refuses "+", and a "+" of a value as %2B', () => {
+    const record = { ...SIGNING_ENABLED_RECORD, authorizationParams: { login_hint: 'anna+apple@example.com' } };
+    const [signing, pkce] = [record, ENABLED_RECORD].map((provider) => new URL(createAuthorization(provider, { redirectUri: REDIRECT_URI }).url));
+
+    assert.match(signing.search, /[?&]scope=name%20email(?:&|$)/);
+    assert.match(pkce.search, /[?&]scope=openid%20email(?:&|$)/);
+    assert.match(signing.search, /[?&]login_hint=anna%2Bapple%40example\.com(?:&|$)/);
+    assert.equal(signing.searchParams.get('login_hint'), 'anna+apple@example.com');
+    [signing, pkce].forEach((address) => assert.equal(address.search.includes('+'), false, address.search));
+  });
+
   test('requires a provider with both credentials and the address of its callback', () => {
-    [RECORD, { ...RECORD, clientId: 'corp-client' }, null].forEach((record) => {
+    const signingRecords = [{ ...SIGNING_RECORD, clientId: APPLE_SERVICES_ID }, { ...SIGNING_RECORD, ...APPLE_SIGNING }];
+
+    [RECORD, { ...RECORD, clientId: 'corp-client' }, ...signingRecords, null].forEach((record) => {
       assert.throws(() => createAuthorization(record, { redirectUri: REDIRECT_URI }), { name: 'TypeError', message: /requires the record of a provider with both credentials$/ });
     });
     [undefined, '/api/v1/auth/corp/callback', 'ftp://app.test/callback'].forEach((redirectUri) => {
@@ -667,13 +1088,14 @@ describe('toCodeChallenge', () => {
 });
 
 describe('exchangeCode: a code the provider takes', () => {
-  test('gives the claims of the id_token, for a form with the code, the verifier, the redirect_uri and the credentials in the body', async (t) => {
+  test('gives the claims of the id_token and no grant for a record without revocationUrl, for a form with the code, the verifier, the redirect_uri and the credentials in the body', async (t) => {
     const { run } = openContext();
     const mock = await createMockProvider(t);
     const exchange = prepareExchange(mock, { claims: { sub: 'subject-1', email: 'anna@example.com' } });
-    const claims = await run(() => exchangeCode(mock.record, exchange));
+    const { claims, grant } = await run(() => exchangeCode(mock.record, exchange));
     const [request] = mock.requests;
 
+    assert.equal(grant, null);
     assert.equal(claims.sub, 'subject-1');
     assert.equal(claims.email, 'anna@example.com');
     assert.equal(claims.iss, mock.url);
@@ -697,7 +1119,7 @@ describe('exchangeCode: a code the provider takes', () => {
     const clientId = 'corp:client id+1';
     const clientSecret = 'secret/=%&~';
     const mock = await createMockProvider(t, { clientAuthentication: CLIENT_AUTHENTICATION.BASIC, clientId, clientSecret });
-    const claims = await exchangeThrough(mock, run, { consent: { claims: { sub: 'subject-2' } } });
+    const { claims } = await exchangeThrough(mock, run, { consent: { claims: { sub: 'subject-2' } } });
     const [request] = mock.requests;
     const encoded = Buffer.from('corp%3Aclient+id%2B1:secret%2F%3D%25%26%7E').toString('base64');
 
@@ -843,7 +1265,7 @@ describe('exchangeCode: a refusal', () => {
       { body: { error: { code: 400, message: REFUSAL_DESCRIPTION } } },
     ];
     const errors = await Promise.all(answers.map((answer) => rejectionOf(exchangeThrough(mock, run, { consent: { answer } }))));
-    const claims = await exchangeThrough(mock, run, { consent: { answer: { body: { error: null, id_token: mock.createIdToken({ sub: 'subject-3' }) } } } });
+    const { claims } = await exchangeThrough(mock, run, { consent: { answer: { body: { error: null, id_token: mock.createIdToken({ sub: 'subject-3' }) } } } });
 
     assert.deepEqual(errors.map((error) => assertInvalidAnswer(error, 'error').providerError), ['invalid_request', undefined]);
     errors.forEach((error) => assert.equal(JSON.stringify(serializeError(error)).includes(REFUSAL_DESCRIPTION), false));
@@ -898,7 +1320,7 @@ describe('exchangeCode: the id_token', () => {
     const { run } = openContext();
     const mock = await createMockProvider(t);
     const record = { ...mock.record, issuers: ['https://first.example.com', 'accounts.mock.test'] };
-    const claims = await exchangeThrough(mock, run, { record, consent: { claims: { iss: 'accounts.mock.test' } } });
+    const { claims } = await exchangeThrough(mock, run, { record, consent: { claims: { iss: 'accounts.mock.test' } } });
     const errors = await Promise.all(['https://evil.example.com', undefined, `${mock.url}/`, ['accounts.mock.test']].map((iss) => rejectionOf(exchangeThrough(mock, run, { record, consent: { claims: { iss } } }))));
 
     assert.equal(claims.iss, 'accounts.mock.test');
@@ -911,7 +1333,7 @@ describe('exchangeCode: the id_token', () => {
     const audiences = [NUMERIC_CLIENT_ID, Number(NUMERIC_CLIENT_ID), [NUMERIC_CLIENT_ID], [Number(NUMERIC_CLIENT_ID), NUMERIC_CLIENT_ID]];
     const results = await Promise.all(audiences.map((aud) => exchangeThrough(mock, run, { consent: { claims: { aud } } })));
 
-    assert.deepEqual(results.map((claims) => claims.aud), audiences);
+    assert.deepEqual(results.map(({ claims }) => claims.aud), audiences);
   });
 
   test('takes other audiences in a list only beside an azp of the client id, and refuses any other audience', async (t) => {
@@ -941,7 +1363,7 @@ describe('exchangeCode: the id_token', () => {
   test('takes an azp only of the client id, also beside a single audience', async (t) => {
     const { run } = openContext();
     const mock = await createMockProvider(t);
-    const claims = await exchangeThrough(mock, run, { consent: { claims: { azp: 'mock-client' } } });
+    const { claims } = await exchangeThrough(mock, run, { consent: { claims: { azp: 'mock-client' } } });
     const errors = await Promise.all(['other-client', null, ['mock-client']].map((azp) => rejectionOf(exchangeThrough(mock, run, { consent: { claims: { azp } } }))));
 
     assert.equal(claims.azp, 'mock-client');
@@ -953,7 +1375,7 @@ describe('exchangeCode: the id_token', () => {
 
     const { run } = openContext();
     const mock = await createMockProvider(t);
-    const claims = await exchangeThrough(mock, run, { consent: { claims: { exp: NOW_SECONDS + 1 } } });
+    const { claims } = await exchangeThrough(mock, run, { consent: { claims: { exp: NOW_SECONDS + 1 } } });
     const values = [undefined, NOW_SECONDS, NOW_SECONDS - 1, String(NOW_SECONDS + 600), null];
     const errors = await Promise.all(values.map((exp) => rejectionOf(exchangeThrough(mock, run, { consent: { claims: { exp } } }))));
 
@@ -976,6 +1398,359 @@ describe('exchangeCode: the id_token', () => {
       durationMs: 0,
       check: 'iss',
     });
+  });
+});
+
+describe('exchangeCode: a record that signs its client secret, without PKCE', () => {
+  test('authenticates by an ES256 JWT the provider takes: the kid of the key, the team as iss, the client as sub, the audience of the record and the ttl from iat to exp', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const { claims } = await exchangeThrough(mock, run, { consent: { claims: { sub: 'subject-6' } } });
+    const [request] = mock.requests;
+
+    assert.equal(claims.sub, 'subject-6');
+    assert.equal(request.headers.authorization, undefined);
+    assert.deepEqual(readJwt(request.form.client_secret), {
+      header: { alg: 'ES256', typ: 'JWT', kid: APPLE_SIGNING.keyId },
+      claims: toSecretClaims(mock, APPLE_SERVICES_ID),
+    });
+  });
+
+  test('sends the code and the redirect_uri without a code_verifier, and gives the grant of the refresh token of the answer for the client of the site', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const exchange = prepareExchange(mock);
+    const { grant } = await run(() => exchangeCode(mock.record, exchange));
+    const answered = await run(() => exchangeCode(mock.record, prepareAnswered(mock, { refresh_token: 'refresh-token-1' })));
+    const [request] = mock.requests;
+
+    assert.deepEqual(request.form, {
+      grant_type: 'authorization_code',
+      code: exchange.code,
+      redirect_uri: REDIRECT_URI,
+      client_id: APPLE_SERVICES_ID,
+      client_secret: request.form.client_secret,
+    });
+    assert.equal(grant.clientId, APPLE_SERVICES_ID);
+    assert.match(grant.refreshToken, TOKEN_REGEXP);
+    assert.deepEqual(answered.grant, { clientId: APPLE_SERVICES_ID, refreshToken: 'refresh-token-1' });
+  });
+
+  test('gives grant null for a record without revocationUrl, and for a refresh token over the 1024 characters of its column or with a character outside printable ASCII', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const { revocationUrl, ...unrevoked } = mock.record;
+    const longest = 'r'.repeat(REFRESH_TOKEN_MAX_LENGTH);
+    const kept = ['!~', longest];
+    const dropped = [`${longest}r`, 'refresh token', 'refresh\ttoken', 'tökén', '', 42, null];
+    const results = await Promise.all([...kept, ...dropped].map((token) => run(() => exchangeCode(mock.record, prepareAnswered(mock, { refresh_token: token })))));
+    const unrevokedResult = await exchangeThrough(mock, run, { record: unrevoked });
+
+    assert.deepEqual(results.map(({ grant }) => grant), [
+      ...kept.map((refreshToken) => ({ clientId: APPLE_SERVICES_ID, refreshToken })),
+      ...dropped.map(() => null),
+    ]);
+    assert.equal(unrevokedResult.grant, null);
+  });
+
+  test('answers a verifier of another flow, so a nonce of another flow, with AUTHENTICATION_ERROR of the check "nonce", and an id_token without a nonce or with one that is no text too', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const other = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
+    const nonces = [toCodeChallenge(other.verifier), undefined, null, 42];
+    const errors = await Promise.all([
+      rejectionOf(run(() => exchangeCode(mock.record, { ...prepareExchange(mock), verifier: other.verifier }))),
+      ...nonces.map((nonce) => rejectionOf(exchangeThrough(mock, run, { consent: { claims: { nonce } } }))),
+    ]);
+
+    errors.forEach((error, index) => {
+      assert.ok(error instanceof AppError, `${index}: ${error}`);
+      assert.equal(error.code, 'AUTHENTICATION_ERROR', String(index));
+      assert.deepEqual(error.cause, { check: 'nonce' }, String(index));
+    });
+  });
+
+  test('raises no alert for the nonce of another flow: the first alert at the receiver is that of a route that fails after it', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { fastify, receiver } = await buildAlertApp(t);
+    const exchange = prepareExchange(mock, { claims: { nonce: randomToken() } });
+
+    fastify.get('/other-flow', async () => exchangeCode(mock.record, exchange));
+    fastify.get('/boom', async () => {
+      throw new Error('Route failed');
+    });
+
+    const otherFlow = await fastify.inject('/other-flow');
+
+    await fastify.inject('/boom');
+    await waitFor(() => receiver.requests.length > 0, 'the alert of the failed route');
+
+    assert.equal(otherFlow.statusCode, 401);
+    assert.equal(otherFlow.json().code, 'AUTHENTICATION_ERROR');
+    assert.deepEqual(readUrls(receiver), ['https://app.test/boom']);
+  });
+
+  test('answers a verifier of the flow cookie that is no verifier of RFC 7636 as a verifier of another flow, with AUTHENTICATION_ERROR of the check "nonce", before any call', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const exchange = prepareExchange(mock);
+    const verifiers = ['abc', randomToken(CODE_VERIFIER_MAX_LENGTH)];
+    const errors = await Promise.all(verifiers.map((verifier) => rejectionOf(run(() => exchangeCode(mock.record, { ...exchange, verifier })))));
+
+    verifiers.forEach((verifier) => assert.equal(isBase64Url(verifier) && !CODE_VERIFIER_REGEXP.test(verifier), true, verifier));
+    errors.forEach((error) => {
+      assert.ok(error instanceof AppError, String(error));
+      assert.equal(error.code, 'AUTHENTICATION_ERROR');
+      assert.deepEqual(error.cause, { check: 'nonce' });
+    });
+    assert.equal(mock.requests.length, 0);
+  });
+
+  test('logs the call with none of its secrets: the code, the verifier, the signed client secret and the refresh token of the answer', async (t) => {
+    const { run, sink } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const exchange = prepareExchange(mock);
+    const { grant } = await run(() => exchangeCode(mock.record, exchange));
+    const written = JSON.stringify(sink.lines);
+
+    assert.equal(findLogLines(sink, REQUEST_MESSAGE).length, 1);
+    [exchange.code, exchange.verifier, mock.requests[0].form.client_secret, grant.refreshToken].forEach((secret) => assert.equal(written.includes(secret), false));
+  });
+
+  test('requires the client id of the site and the three of the key, before any call', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const exchange = prepareExchange(mock);
+    const records = [{ ...mock.record, clientId: null }, ...SIGNING_CREDENTIALS.map((key) => ({ ...mock.record, [key]: null }))];
+
+    await Promise.all(records.map((record) => assert.rejects(run(() => exchangeCode(record, exchange)), { name: 'TypeError', message: /requires the record of a provider with both credentials$/ })));
+    assert.deepEqual(mock.requests, []);
+  });
+});
+
+describe('exchangeAppCode', () => {
+  test('exchanges the code of an app as that app: its bundle id as client_id and as the sub of the secret, no redirect_uri and no code_verifier, and the grant is that of the app', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const code = mock.issueAppCode({ clientId: BUNDLE_ID, claims: { sub: 'subject-7' } });
+    const { claims, grant } = await run(() => exchangeAppCode(mock.record, { code, clientId: BUNDLE_ID }));
+    const [request] = mock.requests;
+
+    assert.deepEqual(pick(claims, ['sub', 'aud']), { sub: 'subject-7', aud: BUNDLE_ID });
+    assert.deepEqual(request.form, {
+      grant_type: 'authorization_code',
+      code,
+      client_id: BUNDLE_ID,
+      client_secret: request.form.client_secret,
+    });
+    assert.deepEqual(readJwt(request.form.client_secret).claims, toSecretClaims(mock, BUNDLE_ID));
+    assert.equal(grant.clientId, BUNDLE_ID);
+    assert.match(grant.refreshToken, TOKEN_REGEXP);
+  });
+
+  test('serves an app by the key alone: a record without the client id of the site exchanges its code', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const code = mock.issueAppCode({ clientId: BUNDLE_ID, claims: { sub: 'subject-8' } });
+    const { claims } = await run(() => exchangeAppCode({ ...mock.record, clientId: null }, { code, clientId: BUNDLE_ID }));
+
+    assert.equal(claims.sub, 'subject-8');
+  });
+
+  test('refuses an id_token for an audience other than the bundle id, the client id of the site among them, with UPSTREAM_ERROR of the check "aud", and an azp of another client with "azp"', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const audiences = [APPLE_SERVICES_ID, OTHER_BUNDLE_ID, [BUNDLE_ID, APPLE_SERVICES_ID]];
+    const errors = await Promise.all(audiences.map((aud) => rejectionOf(exchangeAppThrough(mock, run, { claims: { aud } }))));
+    const partyError = await rejectionOf(exchangeAppThrough(mock, run, { claims: { azp: APPLE_SERVICES_ID } }));
+
+    errors.forEach((error, index) => assertInvalidAnswer(error, 'aud', JSON.stringify(audiences[index])));
+    assertInvalidAnswer(partyError, 'azp');
+  });
+
+  test('answers invalid_grant with AUTHENTICATION_ERROR: a spent code, and the code of another app', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const code = mock.issueAppCode({ clientId: BUNDLE_ID });
+
+    await run(() => exchangeAppCode(mock.record, { code, clientId: BUNDLE_ID }));
+
+    const errors = await Promise.all([
+      rejectionOf(run(() => exchangeAppCode(mock.record, { code, clientId: BUNDLE_ID }))),
+      rejectionOf(exchangeAppThrough(mock, run, { issuedTo: OTHER_BUNDLE_ID })),
+    ]);
+
+    errors.forEach((error, index) => {
+      assert.ok(error instanceof AppError, `${index}: ${error}`);
+      assert.equal(error.code, 'AUTHENTICATION_ERROR', String(index));
+      assert.deepEqual([error.cause.status, error.cause.providerError], [400, 'invalid_grant'], String(index));
+    });
+  });
+
+  test('requires a record with the key that signs its client secret, the code of the app and its bundle id, before any call', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const code = mock.issueAppCode({ clientId: BUNDLE_ID });
+    const records = [ENABLED_RECORD, ...SIGNING_CREDENTIALS.map((key) => ({ ...mock.record, [key]: null })), null, undefined];
+    const bundleIds = ['', 'com', 'com..app', 'com.example app', `${'a'.repeat(CLIENT_ID_MAX_LENGTH - '.app'.length + 1)}.app`, 42, undefined];
+    const options = [{ clientId: BUNDLE_ID }, { code: '', clientId: BUNDLE_ID }, { code: 42, clientId: BUNDLE_ID }, ...bundleIds.map((clientId) => ({ code, clientId }))];
+
+    await Promise.all(records.map((record) => assert.rejects(run(() => exchangeAppCode(record, { code, clientId: BUNDLE_ID })), {
+      name: 'TypeError',
+      message: 'exchangeAppCode(provider, { code, clientId }) requires the record of a provider with the key that signs its client secret',
+    }, JSON.stringify(record))));
+    await Promise.all([...options, undefined].map((option) => assert.rejects(run(() => exchangeAppCode(mock.record, option)), {
+      name: 'TypeError',
+      message: 'exchangeAppCode(provider, { code, clientId }) requires the code the app got and its bundle id',
+    }, JSON.stringify(option))));
+    assert.deepEqual(mock.requests, []);
+  });
+});
+
+describe('revokeGrant', () => {
+  test('posts the token with token_type_hint refresh_token as the client it was issued to, by a secret signed for that client, and resolves true on a 200', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const token = mock.issueRefreshToken(BUNDLE_ID);
+    const isRevoked = await run(() => revokeGrant(mock.record, { clientId: BUNDLE_ID, token }));
+    const [request] = mock.requests;
+
+    assert.equal(isRevoked, true);
+    assert.deepEqual(mock.revoked, [{ token, clientId: BUNDLE_ID }]);
+    assert.deepEqual([request.method, request.path], ['POST', '/revoke']);
+    assert.equal(request.headers.accept, 'application/json');
+    assert.equal(request.headers['content-type'], 'application/x-www-form-urlencoded');
+    assert.equal(request.headers.authorization, undefined);
+    assert.deepEqual(request.form, {
+      token,
+      token_type_hint: 'refresh_token',
+      client_id: BUNDLE_ID,
+      client_secret: request.form.client_secret,
+    });
+    assert.equal(readJwt(request.form.client_secret).claims.sub, BUNDLE_ID);
+  });
+
+  test('revokes a token of the site through a record of the key alone, and resolves true for a token the provider does not know any more', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const token = mock.issueRefreshToken();
+    const unknownToken = randomToken();
+    const results = await Promise.all([
+      run(() => revokeGrant({ ...mock.record, clientId: null }, { clientId: APPLE_SERVICES_ID, token })),
+      run(() => revokeGrant(mock.record, { clientId: APPLE_SERVICES_ID, token: unknownToken })),
+    ]);
+
+    assert.deepEqual(results, [true, true]);
+    assert.deepEqual(mock.revoked.map((revoked) => revoked.token).toSorted(), [token, unknownToken].toSorted());
+  });
+
+  test('authenticates a record of a secret of env by that secret: in the body for client_secret_post, in a Basic header for client_secret_basic', async (t) => {
+    const { run } = openContext();
+    const mocks = await Promise.all([CLIENT_AUTHENTICATION.POST, CLIENT_AUTHENTICATION.BASIC].map((clientAuthentication) => createMockProvider(t, { clientAuthentication })));
+    const token = randomToken();
+    const results = await Promise.all(mocks.map((mock) => run(() => revokeGrant({ ...mock.record, revocationUrl: `${mock.url}/revoke` }, { clientId: mock.record.clientId, token }))));
+    const [post, basic] = mocks.map((mock) => mock.requests[0]);
+
+    assert.deepEqual(results, [true, true]);
+    assert.deepEqual(post.form, {
+      token,
+      token_type_hint: 'refresh_token',
+      client_id: 'mock-client',
+      client_secret: 'mock-secret',
+    });
+    assert.deepEqual(basic.form, { token, token_type_hint: 'refresh_token', client_id: 'mock-client' });
+    assert.equal(basic.headers.authorization, `Basic ${Buffer.from('mock-client:mock-secret').toString('base64')}`);
+  });
+
+  test('rejects any other status with UPSTREAM_ERROR "status" that names the call, its status and its OAuth error: invalid_grant for a token of another client', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const error = await rejectionOf(run(() => revokeGrant(mock.record, { clientId: APPLE_SERVICES_ID, token: mock.issueRefreshToken(BUNDLE_ID) })));
+    const cause = assertUpstreamFailure(error, 'status');
+
+    assert.deepEqual({ ...cause, durationMs: 0 }, {
+      reason: 'status',
+      service: 'oauth-apple',
+      method: 'POST',
+      url: `${mock.url}/revoke`,
+      status: 400,
+      durationMs: 0,
+      providerError: 'invalid_grant',
+    });
+    assert.deepEqual(mock.revoked, []);
+  });
+
+  test('names the OAuth error of a refusal alone, none for an answer without JSON, and nothing of its description', async (t) => {
+    const { run } = openContext();
+    const answers = [
+      { status: 400, body: { error: 'invalid_request', error_description: REFUSAL_DESCRIPTION } },
+      { status: 401, body: { error: 'invalid_client', error_description: REFUSAL_DESCRIPTION } },
+      { status: 503, body: 'Service Unavailable' },
+    ];
+    const errors = await Promise.all(answers.map(async (answer) => {
+      const mock = await createAppleMockProvider(t);
+
+      mock.setRevokeAnswer(answer);
+
+      return rejectionOf(run(() => revokeGrant(mock.record, { clientId: APPLE_SERVICES_ID, token: randomToken() })));
+    }));
+
+    assert.deepEqual(errors.map((error) => pick({ ...assertUpstreamFailure(error, 'status') }, ['status', 'providerError'])), [
+      { status: 400, providerError: 'invalid_request' },
+      { status: 401, providerError: 'invalid_client' },
+      { status: 503 },
+    ]);
+    errors.forEach((error) => assert.equal(JSON.stringify(serializeError(error)).includes(REFUSAL_DESCRIPTION), false));
+  });
+
+  test('logs each call as the service oauth-<id> with its masked address and status, and neither the token nor the secret, revoked or refused', async (t) => {
+    const { run, sink } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const tokens = [mock.issueRefreshToken(), mock.issueRefreshToken(BUNDLE_ID)];
+
+    await run(() => revokeGrant(mock.record, { clientId: APPLE_SERVICES_ID, token: tokens[0] }));
+
+    const error = await rejectionOf(run(() => revokeGrant(mock.record, { clientId: APPLE_SERVICES_ID, token: tokens[1] })));
+    const written = JSON.stringify([sink.lines, serializeError(error)]);
+    const secrets = [...tokens, ...mock.requests.map((request) => request.form.client_secret)];
+
+    assert.deepEqual(findLogLines(sink, REQUEST_MESSAGE).map((line) => ({ ...line.upstream, durationMs: 0 })), [200, 400].map((status) => ({
+      service: 'oauth-apple',
+      method: 'POST',
+      url: `${mock.url}/revoke`,
+      status,
+      durationMs: 0,
+    })));
+    secrets.forEach((secret) => assert.equal(written.includes(secret), false));
+  });
+
+  test('requires a record with a revocationUrl and the secret of its client, the client id and the token, before any call', async (t) => {
+    const { run } = openContext();
+    const mock = await createAppleMockProvider(t);
+    const { revocationUrl, ...unrevoked } = mock.record;
+    const token = randomToken();
+    const records = [
+      unrevoked,
+      { ...mock.record, revocationUrl: 'http://sso.corp.example.com/revoke' },
+      ...SIGNING_CREDENTIALS.map((key) => ({ ...mock.record, [key]: null })),
+      { ...ENABLED_RECORD, clientSecret: null, revocationUrl },
+      null,
+    ];
+    const options = [{ token }, { clientId: '', token }, { clientId: 42, token }, { clientId: BUNDLE_ID }, { clientId: BUNDLE_ID, token: '' }];
+
+    await Promise.all(records.map((record) => assert.rejects(run(() => revokeGrant(record, { clientId: BUNDLE_ID, token })), {
+      name: 'TypeError',
+      message: 'revokeGrant(provider, { clientId, token }) requires the record of a provider with a revocationUrl and the secret of its client',
+    }, JSON.stringify(record))));
+    await Promise.all([...options, undefined].map((option) => assert.rejects(run(() => revokeGrant(mock.record, option)), {
+      name: 'TypeError',
+      message: 'revokeGrant(provider, { clientId, token }) requires the client the token was issued to and the token',
+    }, JSON.stringify(option))));
+    assert.deepEqual(mock.requests, []);
   });
 });
 
@@ -1122,8 +1897,39 @@ describe('readProviderProfile: the rest of it', () => {
 
   test('requires the record of a provider and the claims', () => {
     [[null, SUBJECT], [PROVIDER, null], [PROVIDER, [SUBJECT]], [{}, SUBJECT]].forEach(([provider, claims]) => {
-      assert.throws(() => readProviderProfile(provider, claims), { name: 'TypeError', message: /^readProviderProfile\(provider, claims\) requires/ });
+      assert.throws(() => readProviderProfile(provider, claims), { name: 'TypeError', message: /^readProviderProfile\(provider, claims, \{ firstName, lastName \}\) requires the record of a provider and the claims exchangeCode\(\) gave$/ });
     });
+  });
+});
+
+describe('readProviderProfile: a name given beside the claims', () => {
+  const GOOGLE = findProvider(createOauthConfig({}), 'google');
+  const APPLE = findProvider(createOauthConfig({}), 'apple');
+  const SUBJECT = { sub: 'subject-9' };
+  const GIVEN = Object.freeze({ firstName: 'Olena', lastName: 'Shevchenko' });
+  const NO_NAME = Object.freeze({ firstName: null, lastName: null });
+
+  test('fills the names of a record that reads none from its claims, as that of Apple, with the name posted at the first consent or handed over by an app', () => {
+    assert.deepEqual(pickNames(readProviderProfile(APPLE, SUBJECT, GIVEN)), GIVEN);
+  });
+
+  test('takes the claims first, and a given name only where they give none', () => {
+    const cases = [
+      [{ given_name: 'Anna', family_name: 'Kovalenko' }, { firstName: 'Anna', lastName: 'Kovalenko' }],
+      [{ given_name: 'Anna' }, { firstName: 'Anna', lastName: 'Shevchenko' }],
+      [{ family_name: 'Kovalenko' }, { firstName: 'Olena', lastName: 'Kovalenko' }],
+      [{ given_name: '😀', name: '😀', family_name: 42 }, GIVEN],
+    ];
+
+    cases.forEach(([claims, names]) => assert.deepEqual(pickNames(readProviderProfile(GOOGLE, { ...SUBJECT, ...claims }, GIVEN)), names, JSON.stringify(claims)));
+  });
+
+  test('reads a given name as it reads the name of a claim: its first word, and null for one that is no name', () => {
+    const values = ['😀', '', '   ', 42, null, undefined, ['Anna'], { name: 'Anna' }];
+
+    assert.deepEqual(pickNames(readProviderProfile(APPLE, SUBJECT, { firstName: 'Anna Maria', lastName: ' Kovalenko ' })), { firstName: 'Anna', lastName: 'Kovalenko' });
+    values.forEach((value) => assert.deepEqual(pickNames(readProviderProfile(APPLE, SUBJECT, { firstName: value, lastName: value })), NO_NAME, JSON.stringify(value)));
+    assert.deepEqual([{}, undefined].map((given) => pickNames(readProviderProfile(APPLE, SUBJECT, given))), [NO_NAME, NO_NAME]);
   });
 });
 
@@ -1182,5 +1988,59 @@ describe('listPictureUrls', () => {
       }, JSON.stringify(options));
     });
     assert.throws(() => listPictureUrls(SIZED_RECORD), TypeError);
+  });
+});
+
+describe('readFormName', () => {
+  const APPLE = findProvider(createOauthConfig({}), 'apple');
+  const NO_NAME = Object.freeze({ firstName: null, lastName: null });
+
+  function readPosted(user, provider = APPLE) {
+    return readFormName(provider, { code: 'code-1', state: 'state-1', user });
+  }
+
+  test('reads the name of the JSON Apple posts in "user" at the first consent by the paths of the record, as readProviderProfile reads a name', () => {
+    const user = { name: { firstName: 'Anna Maria', lastName: 'Kovalenko' }, email: 'anna@privaterelay.appleid.com' };
+
+    assert.deepEqual(readPosted(JSON.stringify(user)), { firstName: 'Anna', lastName: 'Kovalenko' });
+  });
+
+  test('reads null for a name its path does not reach in the JSON, or reaches as no name', () => {
+    const cases = [
+      [{ name: { firstName: 'Anna' } }, { firstName: 'Anna', lastName: null }],
+      [{ email: 'anna@privaterelay.appleid.com' }, NO_NAME],
+      [{}, NO_NAME],
+      [{ name: 'Anna Kovalenko' }, NO_NAME],
+      [{ name: [{ firstName: 'Anna' }] }, NO_NAME],
+      [{ 'name.firstName': 'Anna' }, NO_NAME],
+      [{ name: { firstName: '😀', lastName: 42 } }, NO_NAME],
+      [{ name: { firstName: { text: 'Anna' }, lastName: ['Kovalenko'] } }, NO_NAME],
+    ];
+
+    cases.forEach(([user, names]) => assert.deepEqual(readPosted(JSON.stringify(user)), names, JSON.stringify(user)));
+  });
+
+  test('reads the paths the record names alone: null for a name whose path it does not name', () => {
+    const record = { ...APPLE, formName: { field: 'user', lastName: 'name.lastName' } };
+
+    assert.deepEqual(readPosted(JSON.stringify({ name: { firstName: 'Anna', lastName: 'Kovalenko' } }), record), { firstName: null, lastName: 'Kovalenko' });
+  });
+
+  test('reads null for a field that is missing or holds no JSON object, and for a record without formName', () => {
+    const values = [undefined, '', 'Anna', '{"name":', '[{"name":{"firstName":"Anna"}}]', '"Anna"', 'null', '42', 42, ['{}']];
+    const user = JSON.stringify({ name: { firstName: 'Anna' } });
+
+    values.forEach((value) => assert.equal(readPosted(value), null, JSON.stringify(value)));
+    [{}, undefined, { profile: user }].forEach((form) => assert.equal(readFormName(APPLE, form), null, JSON.stringify(form)));
+    assert.equal(readPosted(user, findProvider(createOauthConfig({}), 'google')), null);
+  });
+
+  test('requires the record of a provider', () => {
+    [null, undefined, 'apple', 42].forEach((provider) => {
+      assert.throws(() => readFormName(provider, {}), {
+        name: 'TypeError',
+        message: 'readFormName(provider, form) requires the record of a provider and the form its callback took',
+      }, String(provider));
+    });
   });
 });

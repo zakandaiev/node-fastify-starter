@@ -1,4 +1,5 @@
 import { runPictureTask } from '#core/auth/picture.js';
+import { runRevocationTask } from '#core/auth/revocation.js';
 import { createOutboxDrain } from '#core/outbox/drain.js';
 import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { TASK_TYPE } from '#enums/task-type.js';
@@ -11,6 +12,7 @@ const TASK_TYPES = Object.freeze(Object.values(TASK_TYPE));
 // a module gives a map of its own for src/worker.js to merge with this one.
 export const TASK_HANDLERS = Object.freeze({
   [TASK_TYPE.USER_PROVIDER_PICTURE]: runPictureTask,
+  [TASK_TYPE.PROVIDER_TOKEN_REVOKE]: runRevocationTask,
 });
 
 function isHandlerMap(handlers) {

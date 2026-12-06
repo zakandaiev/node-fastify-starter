@@ -15,17 +15,27 @@ import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { HTTP_METHOD } from '#enums/http-method.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
 import { unique } from '#utils/array.js';
-import { assertDurations, fromUnixSeconds, isFuture } from '#utils/date.js';
+import {
+  assertDurations,
+  convertStringToSeconds,
+  fromUnixSeconds,
+  isFuture,
+  nowUtc,
+  toUnixSeconds,
+} from '#utils/date.js';
 import { decodeBase64Url, isBase64Url } from '#utils/encoding.js';
-import { sha256 } from '#utils/hash.js';
-import { toBasicCredentials } from '#utils/header.js';
-import { findUnknownKey, getPath } from '#utils/object.js';
+import { sha256, timingSafeEqual } from '#utils/hash.js';
+import { isHeaderToken, toBasicCredentials } from '#utils/header.js';
+import { decodeSigningKey, JWT_ALGORITHM, signJwt } from '#utils/jwt.js';
+import { compact, findUnknownKey, getPath } from '#utils/object.js';
 import { toValidPersonName } from '#utils/person.js';
 import { randomToken } from '#utils/random.js';
 import {
   isArray,
+  isBoolean,
   isNonEmptyArray,
   isNonEmptyString,
   isNonNegativeInteger,
@@ -79,14 +89,36 @@ const MINI_APP_DURATION_KEYS = Object.freeze(['maxAge', 'clockSkew']);
 const MINI_APP_KEYS = Object.freeze(['providerId', ...MINI_APP_DURATION_KEYS]);
 const NATIVE_DURATION_KEYS = Object.freeze(['codeTtl']);
 const NATIVE_KEYS = Object.freeze(['redirectUris', ...NATIVE_DURATION_KEYS]);
+const APPLE_NATIVE_KEYS = Object.freeze(['providerId', 'bundleIds']);
 const EMAIL_CLAIMS = Object.freeze(['email', 'isEmailVerified']);
 const PATH_KEYS = Object.freeze(['successPath', 'failurePath', 'signInSection']);
+
+const FLAG_KEYS = Object.freeze(['isOpenidOmitted', 'isPkceSupported']);
+const CLIENT_SECRET_JWT_DURATION_KEYS = Object.freeze(['ttl']);
+const CLIENT_SECRET_JWT_KEYS = Object.freeze(['audience', ...CLIENT_SECRET_JWT_DURATION_KEYS]);
+const FORM_NAME_KEYS = Object.freeze(['field', 'firstName', 'lastName']);
+const SIGNING_CREDENTIALS = Object.freeze(['teamId', 'keyId', 'privateKey']);
+
+// Apple names a team and a key by ten upper-case letters and digits.
+const SIGNING_ID_REGEXP = /^[A-Z0-9]{10}$/;
+
+// A bundle id of Apple: letters, digits and "-" in parts parted by dots.
+const BUNDLE_ID_REGEXP = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+// The lengths of provider_tokens.client_id and refresh_token: a token that would not fit is not kept.
+const CLIENT_ID_MAX_LENGTH = 255;
+const GRANT_TOKEN_MAX_LENGTH = 1024;
 
 const RESPONSE_TYPE = 'code';
 const CHALLENGE_METHOD = 'S256';
 const CHALLENGE_ENCODING = 'base64url';
 const GRANT_TYPE = 'authorization_code';
 const INVALID_GRANT = 'invalid_grant';
+const TOKEN_TYPE_HINT = 'refresh_token';
+
+// A space of a query parameter as RFC 3986 writes it: Apple has refused the "+" of a form in its scope.
+const FORM_SPACE = '+';
+const QUERY_SPACE = '%20';
 
 // RFC 7636 §4.1: what the verifier of a client is made of, and how long it is.
 export const CODE_VERIFIER_MIN_LENGTH = 43;
@@ -109,7 +141,8 @@ const OAUTH_ERROR_MAX_LENGTH = 64;
 const SUBJECT_REGEXP = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/;
 const SUBJECT_MAX_LENGTH = 255;
 
-// What an UpstreamError of the token endpoint names as the check its answer failed.
+// The check a failed exchange names: on the UpstreamError of the answer, or in the cause of AUTHENTICATION_ERROR for the
+// nonce.
 const CHECK = Object.freeze({
   JSON: 'json',
   ERROR: 'error',
@@ -118,11 +151,14 @@ const CHECK = Object.freeze({
   AUDIENCE: 'aud',
   AUTHORIZED_PARTY: 'azp',
   EXPIRY: 'exp',
+  NONCE: 'nonce',
   SUBJECT: 'subject',
 });
 
 const AUTHORIZATION_SIGNATURE = 'createAuthorization(provider, { redirectUri })';
 const EXCHANGE_SIGNATURE = 'exchangeCode(provider, { code, verifier, redirectUri })';
+const APP_EXCHANGE_SIGNATURE = 'exchangeAppCode(provider, { code, clientId })';
+const REVOKE_SIGNATURE = 'revokeGrant(provider, { clientId, token })';
 const PICTURE_URLS_SIGNATURE = 'listPictureUrls(provider, { pictureUrl, size })';
 
 function describeProvider(provider, index) {
@@ -239,7 +275,11 @@ function isSet(value) {
   return value !== undefined && value !== null;
 }
 
-function assertCredentials({ id, clientId, clientSecret }, label) {
+function isSignedSecret(provider) {
+  return provider?.clientSecretJwt !== undefined;
+}
+
+function assertSecretPair({ id, clientId, clientSecret }, label) {
   const names = toCredentialEnvNames(id);
 
   if (isSet(clientId) !== isSet(clientSecret)) {
@@ -248,6 +288,130 @@ function assertCredentials({ id, clientId, clientSecret }, label) {
 
   if (isSet(clientId) && !(isNonEmptyString(clientId) && isNonEmptyString(clientSecret))) {
     throw new TypeError(`${label} requires ${names.clientId} and ${names.clientSecret} to be non-empty strings`);
+  }
+}
+
+function isSigningId(value) {
+  return isString(value) && SIGNING_ID_REGEXP.test(value);
+}
+
+function isSigningKeySet(provider) {
+  return isSigningId(provider.teamId)
+    && isSigningId(provider.keyId)
+    && decodeSigningKey(provider.privateKey, JWT_ALGORITHM.ES256) !== null;
+}
+
+// The client id needs the key that signs its secret; the key alone serves the apps of config.oauth.appleNative.
+function assertSigningKey(provider, label) {
+  const names = toCredentialEnvNames(provider.id);
+  const keyNames = `${names.teamId}, ${names.keyId} and ${names.privateKey}`;
+  const setCount = SIGNING_CREDENTIALS.filter((key) => isSet(provider[key])).length;
+
+  if (isSet(provider.clientSecret)) {
+    throw new TypeError(`${label} signs its client secret and reads no ${names.clientSecret}: remove it`);
+  }
+
+  if (setCount !== 0 && setCount !== SIGNING_CREDENTIALS.length) {
+    throw new TypeError(`${label} has part of the key that signs its client secret: set ${keyNames} together, or none`);
+  }
+
+  if (isSet(provider.clientId) && setCount === 0) {
+    throw new TypeError(`${label} has ${names.clientId} without the key that signs its client secret: set ${keyNames} too`);
+  }
+
+  if (setCount !== 0 && !isSigningKeySet(provider)) {
+    throw new TypeError(`${label} requires ${names.teamId} and ${names.keyId} of ten upper-case letters and digits, and ${names.privateKey} to be the .p8 key of P-256 in base64url of its text: "npm run keygen -- --apple=<.p8 file>" prints it`);
+  }
+
+  if (isSet(provider.clientId) && !isNonEmptyString(provider.clientId)) {
+    throw new TypeError(`${label} requires ${names.clientId} to be a non-empty string`);
+  }
+}
+
+// A client id is written beside the token of a grant to revoke.
+function assertCredentials(provider, label) {
+  if (isSignedSecret(provider)) {
+    assertSigningKey(provider, label);
+  } else {
+    assertSecretPair(provider, label);
+  }
+
+  if (provider.revocationUrl !== undefined && isNonEmptyString(provider.clientId) && provider.clientId.length > CLIENT_ID_MAX_LENGTH) {
+    throw new TypeError(`${label} requires ${toCredentialEnvNames(provider.id).clientId} of at most ${CLIENT_ID_MAX_LENGTH} characters, which its revocation keeps`);
+  }
+}
+
+function assertFlags(provider, label) {
+  const key = FLAG_KEYS.find((name) => !isOptional(provider[name], isBoolean));
+
+  if (key !== undefined) {
+    throw new TypeError(`${label} requires ${key} to be a boolean when it is given`);
+  }
+}
+
+// Without openid a provider of OIDC issues no id_token; one that issues it anyway says so, and asks for no openid.
+function assertScope({ scope, isOpenidOmitted = false }, label) {
+  const scopes = isString(scope)
+    ? scope.split(SCOPE_SEPARATOR)
+    : null;
+
+  if (scopes === null || scopes.includes(OPENID_SCOPE) === isOpenidOmitted) {
+    throw new TypeError(isOpenidOmitted
+      ? `${label} has isOpenidOmitted and requires a scope without "${OPENID_SCOPE}"`
+      : `${label} requires a scope that holds "${OPENID_SCOPE}": without it there is no id_token`);
+  }
+}
+
+function assertResponseMode({ responseMode }, label) {
+  if (!isOptional(responseMode, (mode) => Object.values(RESPONSE_MODE).includes(mode))) {
+    throw new TypeError(`${label} requires responseMode, when it is given, to be one of: ${Object.values(RESPONSE_MODE).join(', ')}`);
+  }
+}
+
+function assertClientSecretJwt({ clientSecretJwt }, label) {
+  if (clientSecretJwt === undefined) {
+    return false;
+  }
+
+  const isForm = isObject(clientSecretJwt)
+    && findUnknownKey(clientSecretJwt, CLIENT_SECRET_JWT_KEYS) === undefined
+    && isNonEmptyString(clientSecretJwt.audience);
+
+  if (!isForm) {
+    throw new TypeError(`${label} requires clientSecretJwt to be { ${CLIENT_SECRET_JWT_KEYS.join(', ')} }: the "aud" and the life of the JWT it signs`);
+  }
+
+  assertDurations(clientSecretJwt, CLIENT_SECRET_JWT_DURATION_KEYS, `${label} clientSecretJwt`);
+
+  return true;
+}
+
+// The form exists for a provider that posts its answer alone; a path names a key of the JSON at each dot.
+function assertFormName({ formName, responseMode }, label) {
+  if (formName === undefined) {
+    return false;
+  }
+
+  const isForm = isObject(formName)
+    && findUnknownKey(formName, FORM_NAME_KEYS) === undefined
+    && isNonEmptyString(formName.field)
+    && [formName.firstName, formName.lastName].every((path) => isOptional(path, isNonEmptyString))
+    && (formName.firstName !== undefined || formName.lastName !== undefined);
+
+  if (!isForm) {
+    throw new TypeError(`${label} requires formName to be { field, firstName, lastName }: the field of the form and the dotted paths of the names in its JSON, one of them at least`);
+  }
+
+  if (responseMode !== RESPONSE_MODE.FORM_POST) {
+    throw new TypeError(`${label} names formName without responseMode "${RESPONSE_MODE.FORM_POST}": no form comes to its callback`);
+  }
+
+  return true;
+}
+
+function assertRevocationUrl({ revocationUrl }, label) {
+  if (!isOptional(revocationUrl, isSecureWebUrl)) {
+    throw new TypeError(`${label} requires revocationUrl to be an https URL without credentials, http only on a loopback host`);
   }
 }
 
@@ -267,10 +431,8 @@ function assertProvider(provider, label) {
   }
 
   assertEndpoints(provider, label);
-
-  if (!isString(provider.scope) || !provider.scope.split(SCOPE_SEPARATOR).includes(OPENID_SCOPE)) {
-    throw new TypeError(`${label} requires a scope that holds "${OPENID_SCOPE}": without it there is no id_token`);
-  }
+  assertFlags(provider, label);
+  assertScope(provider, label);
 
   if (!Object.values(CLIENT_AUTHENTICATION).includes(provider.clientAuthentication)) {
     throw new TypeError(`${label} requires clientAuthentication to be one of: ${Object.values(CLIENT_AUTHENTICATION).join(', ')}`);
@@ -280,6 +442,10 @@ function assertProvider(provider, label) {
   assertPictureHosts(provider, label);
   assertPictureSize(provider, label);
   assertAuthorizationParams(provider, label);
+  assertResponseMode(provider, label);
+  assertClientSecretJwt(provider, label);
+  assertFormName(provider, label);
+  assertRevocationUrl(provider, label);
   assertCredentials(provider, label);
 }
 
@@ -357,6 +523,57 @@ function assertNative({ native }) {
   return true;
 }
 
+function isBundleId(value) {
+  return isString(value) && value.length <= CLIENT_ID_MAX_LENGTH && BUNDLE_ID_REGEXP.test(value);
+}
+
+// Every signing credential of the record, which signs the client secret of an app too.
+export function hasSigningKey(provider) {
+  return isSignedSecret(provider) && SIGNING_CREDENTIALS.every((key) => isNonEmptyString(provider[key]));
+}
+
+// The apps of the sheet of Sign in with Apple are more clients of one record, whose key signs the secret of each.
+function assertAppleNative(oauthConfig) {
+  const { appleNative } = oauthConfig;
+
+  if (!isObject(appleNative) || findUnknownKey(appleNative, APPLE_NATIVE_KEYS) !== undefined) {
+    throw new TypeError(`config.oauth requires appleNative to be { ${APPLE_NATIVE_KEYS.join(', ')} }`);
+  }
+
+  const { providerId, bundleIds } = appleNative;
+  const isList = isArray(bundleIds)
+    && bundleIds.every((bundleId) => isBundleId(bundleId))
+    && unique(bundleIds).length === bundleIds.length;
+
+  if (!isList) {
+    throw new TypeError('config.oauth.appleNative requires bundleIds to be a list of distinct bundle ids, such as com.example.app: letters, digits and "-" in parts parted by dots');
+  }
+
+  // No app, no sign-in of an app: a config without the record of Apple has none.
+  if (!bundleIds.length) {
+    return false;
+  }
+
+  const provider = findProvider(oauthConfig, providerId);
+
+  if (!isSignedSecret(provider)) {
+    throw new TypeError(`config.oauth.appleNative requires providerId to name a provider of config.oauth that signs its client secret, got "${providerId}"`);
+  }
+
+  const names = toCredentialEnvNames(provider.id);
+
+  if (!hasSigningKey(provider)) {
+    throw new TypeError(`config.oauth.appleNative lists bundle ids without the key that signs the client secret of an app: set ${names.teamId}, ${names.keyId} and ${names.privateKey}`);
+  }
+
+  // The sheet of an app gets a code for its bundle id alone, and the route of an app checks no state and no nonce.
+  if (bundleIds.includes(provider.clientId)) {
+    throw new TypeError(`config.oauth.appleNative lists the client id of the site, ${names.clientId}, among the bundle ids of the apps: it takes the bundle id of an app alone`);
+  }
+
+  return true;
+}
+
 // At the start of the auth routes: a provider set up wrong would show itself only to the first user it fails.
 export function assertOauthConfig(oauthConfig) {
   if (!isObject(oauthConfig) || !isArray(oauthConfig.providers)) {
@@ -369,12 +586,20 @@ export function assertOauthConfig(oauthConfig) {
   assertUniqueIds(oauthConfig.providers);
   assertMiniApp(oauthConfig);
   assertNative(oauthConfig);
+  assertAppleNative(oauthConfig);
 
   return true;
 }
 
+// The secret of the client: the text env gives, or the key that signs one for each call.
+export function hasClientSecret(provider) {
+  return isSignedSecret(provider)
+    ? hasSigningKey(provider)
+    : isNonEmptyString(provider?.clientSecret);
+}
+
 function isEnabled(provider) {
-  return isNonEmptyString(provider?.clientId) && isNonEmptyString(provider?.clientSecret);
+  return isNonEmptyString(provider?.clientId) && hasClientSecret(provider);
 }
 
 export function listEnabledProviders(oauthConfig) {
@@ -405,6 +630,18 @@ export function toCodeChallenge(verifier) {
   return sha256(verifier, CHALLENGE_ENCODING);
 }
 
+function isPkce(provider) {
+  return provider.isPkceSupported !== false;
+}
+
+// The S256 of the verifier binds the code to its flow: as the challenge of PKCE, or as the nonce the id_token of a
+// provider without PKCE carries back, which the verifier of the flow cookie alone reproduces.
+function readBindingParams(provider, challenge) {
+  return isPkce(provider)
+    ? { code_challenge: challenge, code_challenge_method: CHALLENGE_METHOD }
+    : { nonce: challenge };
+}
+
 // The parameters of the flow go last and replace any of the same name: RFC 7636 S256, a verifier of 43 characters.
 export function createAuthorization(provider, { redirectUri } = {}) {
   assertEnabledProvider(provider, AUTHORIZATION_SIGNATURE);
@@ -416,18 +653,19 @@ export function createAuthorization(provider, { redirectUri } = {}) {
   const state = randomToken();
   const verifier = randomToken();
   const url = new URL(provider.authorizationUrl);
-  const params = {
+  const params = compact({
     ...provider.authorizationParams,
     response_type: RESPONSE_TYPE,
     client_id: provider.clientId,
     redirect_uri: redirectUri,
     scope: provider.scope,
     state,
-    code_challenge: toCodeChallenge(verifier),
-    code_challenge_method: CHALLENGE_METHOD,
-  };
+    response_mode: provider.responseMode,
+    ...readBindingParams(provider, toCodeChallenge(verifier)),
+  });
 
   Object.entries(params).forEach(([name, value]) => url.searchParams.set(name, value));
+  url.search = url.searchParams.toString().replaceAll(FORM_SPACE, QUERY_SPACE);
 
   return { url: url.href, state, verifier };
 }
@@ -436,33 +674,75 @@ function toServiceName(provider) {
   return `${SERVICE_PREFIX}${provider.id}`;
 }
 
-function describeCall(provider) {
+function describeCall(provider, url = provider.tokenUrl) {
   return {
     service: toServiceName(provider),
     method: HTTP_METHOD.POST,
-    url: maskUrl(provider.tokenUrl),
+    url: maskUrl(url),
   };
 }
 
-function readTokenHeaders(provider) {
+// A JWT for each call, signed for the client it authenticates: its iat is the clock of the call.
+function signClientSecret(provider, clientId) {
+  const { audience, ttl } = provider.clientSecretJwt;
+  const issuedAt = toUnixSeconds(nowUtc());
+
+  return signJwt({
+    iss: provider.teamId,
+    iat: issuedAt,
+    exp: issuedAt + convertStringToSeconds(ttl),
+    aud: audience,
+    sub: clientId,
+  }, {
+    algorithm: JWT_ALGORITHM.ES256,
+    key: decodeSigningKey(provider.privateKey, JWT_ALGORITHM.ES256),
+    keyId: provider.keyId,
+  });
+}
+
+// The client a call authenticates as: the one of the record, or an app of its team, whose secret the same key signs.
+function readClientCredentials(provider, clientId = provider.clientId) {
+  return {
+    clientId,
+    clientSecret: isSignedSecret(provider)
+      ? signClientSecret(provider, clientId)
+      : provider.clientSecret,
+  };
+}
+
+function readClientHeaders(provider, client) {
   return {
     [HEADER.ACCEPT]: MEDIA_TYPE.JSON,
     [HEADER.CONTENT_TYPE]: MEDIA_TYPE.FORM_URLENCODED,
     ...(provider.clientAuthentication === CLIENT_AUTHENTICATION.BASIC && {
-      [HEADER.AUTHORIZATION]: toBasicCredentials(provider.clientId, provider.clientSecret),
+      [HEADER.AUTHORIZATION]: toBasicCredentials(client.clientId, client.clientSecret),
     }),
   };
 }
 
-function writeTokenForm(provider, { code, verifier, redirectUri }) {
-  return new URLSearchParams({
+function writeClientFields(provider, client) {
+  return {
+    client_id: client.clientId,
+    ...(provider.clientAuthentication === CLIENT_AUTHENTICATION.POST && { client_secret: client.clientSecret }),
+  };
+}
+
+// The code of an app has no redirect_uri, and a provider without PKCE takes no verifier.
+function writeTokenForm(provider, {
+  client,
+  code,
+  verifier,
+  redirectUri,
+}) {
+  return new URLSearchParams(compact({
     grant_type: GRANT_TYPE,
     code,
     redirect_uri: redirectUri,
-    code_verifier: verifier,
-    client_id: provider.clientId,
-    ...(provider.clientAuthentication === CLIENT_AUTHENTICATION.POST && { client_secret: provider.clientSecret }),
-  }).toString();
+    code_verifier: isPkce(provider)
+      ? verifier
+      : null,
+    ...writeClientFields(provider, client),
+  })).toString();
 }
 
 // Its key holds no "auth": a key with it is hidden in every log line and alert.
@@ -544,7 +824,7 @@ function isAuthorizedParty(azp, clientId) {
   return azp === undefined || toClaimText(azp) === clientId;
 }
 
-function findFailedCheck(provider, claims) {
+function findFailedCheck(provider, claims, clientId) {
   if (claims === null) {
     return CHECK.ID_TOKEN;
   }
@@ -553,11 +833,11 @@ function findFailedCheck(provider, claims) {
     return CHECK.ISSUER;
   }
 
-  if (!isAudience(claims, provider.clientId)) {
+  if (!isAudience(claims, clientId)) {
     return CHECK.AUDIENCE;
   }
 
-  if (!isAuthorizedParty(claims.azp, provider.clientId)) {
+  if (!isAuthorizedParty(claims.azp, clientId)) {
     return CHECK.AUTHORIZED_PARTY;
   }
 
@@ -566,10 +846,11 @@ function findFailedCheck(provider, claims) {
     : CHECK.EXPIRY;
 }
 
-// No signature and no nonce: the id_token comes straight from the token endpoint over TLS (OIDC Core 3.1.3.7).
-function readIdTokenClaims(provider, { answer, details }) {
+// No signature: the id_token comes straight from the token endpoint over TLS (OIDC Core 3.1.3.7), for the client that
+// exchanged the code.
+function readIdTokenClaims(provider, { answer, details }, clientId) {
   const claims = readJwtClaims(answer.id_token);
-  const failedCheck = findFailedCheck(provider, claims);
+  const failedCheck = findFailedCheck(provider, claims, clientId);
 
   if (failedCheck !== null) {
     throw toInvalidAnswer(details, failedCheck);
@@ -578,8 +859,61 @@ function readIdTokenClaims(provider, { answer, details }) {
   return claims;
 }
 
-// Resolves with the claims of the id_token. invalid_grant in any status is AUTHENTICATION_ERROR; any other refusal and an
-// answer that fails a check is UPSTREAM_ERROR with an UpstreamError that names the call, its status and the check.
+// A nonce of another value is a code of another flow, as invalid_grant is for PKCE, and so is none at all: whoever starts
+// a flow can take the nonce out of its authorization request. Neither is a fault to alert on.
+function assertNonce(claims, nonce) {
+  if (nonce !== null && !(isString(claims.nonce) && timingSafeEqual(claims.nonce, nonce))) {
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, { cause: { check: CHECK.NONCE } });
+  }
+
+  return true;
+}
+
+// What revokes the grant of a deleted user: the refresh token of the exchange and the client it was issued to. A token
+// that would not fit its column keeps nothing, as none does.
+function readGrant(provider, answer, clientId) {
+  const token = answer.refresh_token;
+  const isKept = provider.revocationUrl !== undefined
+    && isHeaderToken(token)
+    && token.length <= GRANT_TOKEN_MAX_LENGTH;
+
+  return isKept
+    ? { clientId, refreshToken: token }
+    : null;
+}
+
+async function redeemCode(provider, {
+  client,
+  code,
+  verifier = null,
+  redirectUri = null,
+  nonce = null,
+}) {
+  const { config } = getContext();
+  const result = await fetchUpstream(provider.tokenUrl, {
+    service: toServiceName(provider),
+    method: HTTP_METHOD.POST,
+    headers: readClientHeaders(provider, client),
+    body: writeTokenForm(provider, {
+      client,
+      code,
+      verifier,
+      redirectUri,
+    }),
+    timeout: config.oauth.timeout,
+    secrets: compact([client.clientSecret, code, verifier]),
+  });
+  const answered = readTokenAnswer(describeCall(provider), result);
+  const claims = readIdTokenClaims(provider, answered, client.clientId);
+
+  assertNonce(claims, nonce);
+
+  return { claims, grant: readGrant(provider, answered.answer, client.clientId) };
+}
+
+// Resolves with { claims, grant }: the claims of the id_token, and the grant a deleted user's revocation needs, or null.
+// invalid_grant in any status and a nonce of another flow are AUTHENTICATION_ERROR; any other refusal and an answer that
+// fails a check is UPSTREAM_ERROR with an UpstreamError that names the call, its status and the check.
 export async function exchangeCode(provider, { code, verifier, redirectUri } = {}) {
   assertEnabledProvider(provider, EXCHANGE_SIGNATURE);
 
@@ -587,17 +921,70 @@ export async function exchangeCode(provider, { code, verifier, redirectUri } = {
     throw new TypeError(`${EXCHANGE_SIGNATURE} requires the code of the callback, the verifier of its flow and the redirectUri of its authorization`);
   }
 
+  // The verifier comes from a cookie the browser may forge: one no flow of ours wrote binds no nonce, as a provider
+  // with PKCE refuses it.
+  if (!isPkce(provider) && !CODE_VERIFIER_REGEXP.test(verifier)) {
+    throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, { cause: { check: CHECK.NONCE } });
+  }
+
+  return redeemCode(provider, {
+    client: readClientCredentials(provider),
+    code,
+    verifier,
+    redirectUri,
+    nonce: isPkce(provider)
+      ? null
+      : toCodeChallenge(verifier),
+  });
+}
+
+// The code the sheet of an app got for that app, which it exchanges as that app: no redirect, no PKCE and no nonce of a
+// flow of ours; the id_token is for that app, and so is its grant.
+export async function exchangeAppCode(provider, { code, clientId } = {}) {
+  if (!hasSigningKey(provider)) {
+    throw new TypeError(`${APP_EXCHANGE_SIGNATURE} requires the record of a provider with the key that signs its client secret`);
+  }
+
+  if (!isNonEmptyString(code) || !isBundleId(clientId)) {
+    throw new TypeError(`${APP_EXCHANGE_SIGNATURE} requires the code the app got and its bundle id`);
+  }
+
+  return redeemCode(provider, { client: readClientCredentials(provider, clientId), code });
+}
+
+// RFC 7009 §2.2: a token revoked now and one that was no longer valid both answer 200. Another status rejects with
+// UPSTREAM_ERROR, whose UpstreamError names the OAuth error of the answer.
+export async function revokeGrant(provider, { clientId, token } = {}) {
+  if (!isObject(provider) || !isSecureWebUrl(provider.revocationUrl) || !hasClientSecret(provider)) {
+    throw new TypeError(`${REVOKE_SIGNATURE} requires the record of a provider with a revocationUrl and the secret of its client`);
+  }
+
+  if (!isNonEmptyString(clientId) || !isNonEmptyString(token)) {
+    throw new TypeError(`${REVOKE_SIGNATURE} requires the client the token was issued to and the token`);
+  }
+
   const { config } = getContext();
-  const result = await fetchUpstream(provider.tokenUrl, {
-    service: toServiceName(provider),
-    method: HTTP_METHOD.POST,
-    headers: readTokenHeaders(provider),
-    body: writeTokenForm(provider, { code, verifier, redirectUri }),
+  const client = readClientCredentials(provider, clientId);
+  const call = describeCall(provider, provider.revocationUrl);
+  const result = await fetchUpstream(provider.revocationUrl, {
+    service: call.service,
+    method: call.method,
+    headers: readClientHeaders(provider, client),
+    body: new URLSearchParams({ token, token_type_hint: TOKEN_TYPE_HINT, ...writeClientFields(provider, client) }).toString(),
     timeout: config.oauth.timeout,
-    secrets: [provider.clientSecret, code, verifier],
+    secrets: [client.clientSecret, token],
   });
 
-  return readIdTokenClaims(provider, readTokenAnswer(describeCall(provider), result));
+  if (isSuccessStatus(result.status)) {
+    return true;
+  }
+
+  throw toUpstreamAppError(new UpstreamError(UPSTREAM_FAILURE.STATUS, {
+    ...call,
+    status: result.status,
+    durationMs: result.durationMs,
+    providerError: readProviderError(parseJsonObject(result.text)?.error),
+  }));
 }
 
 function readClaim(claims, name) {
@@ -656,10 +1043,12 @@ export function listPictureUrls(provider, { pictureUrl, size } = {}) {
     : [resized, pictureUrl];
 }
 
-// The claims are kept as they came, for the profile of the identity.
-export function readProviderProfile(provider, claims) {
+// The claims are kept as they came, for the profile of the identity. A name given beside them, as Apple posts one with
+// the code of the first consent and the sheet of an app hands one over, fills only what the claims leave empty: nobody
+// signs it.
+export function readProviderProfile(provider, claims, { firstName = null, lastName = null } = {}) {
   if (!isObject(provider?.claims) || !isObject(claims)) {
-    throw new TypeError('readProviderProfile(provider, claims) requires the record of a provider and the claims exchangeCode() gave');
+    throw new TypeError('readProviderProfile(provider, claims, { firstName, lastName }) requires the record of a provider and the claims exchangeCode() gave');
   }
 
   const email = toValidEmail(readClaim(claims, provider.claims.email));
@@ -669,9 +1058,38 @@ export function readProviderProfile(provider, claims) {
     subject: readSubject(provider, readClaim(claims, provider.claims.subject)),
     email,
     isEmailVerified: email !== null && (isVerified === true || isVerified === 'true'),
-    firstName: readName(claims, provider.claims.firstName),
-    lastName: readName(claims, provider.claims.lastName),
+    firstName: readName(claims, provider.claims.firstName) ?? toValidPersonName(firstName),
+    lastName: readName(claims, provider.claims.lastName) ?? toValidPersonName(lastName),
     pictureUrl: toValidPictureUrl(readClaim(claims, provider.claims.picture)),
     claims,
+  };
+}
+
+function readFormPath(value, path) {
+  return path === undefined
+    ? null
+    : getPath(value, path);
+}
+
+// The name a provider posts beside its code, as JSON in a field of the form of its callback, read by the paths of its
+// record: { firstName, lastName }, each a name or null. Null for a provider that posts none and for a field that is no
+// JSON object.
+export function readFormName(provider, form) {
+  if (!isObject(provider)) {
+    throw new TypeError('readFormName(provider, form) requires the record of a provider and the form its callback took');
+  }
+
+  const { formName } = provider;
+  const value = formName === undefined
+    ? null
+    : parseJsonObject(form?.[formName.field]);
+
+  if (value === null) {
+    return null;
+  }
+
+  return {
+    firstName: toValidPersonName(readFormPath(value, formName.firstName)),
+    lastName: toValidPersonName(readFormPath(value, formName.lastName)),
   };
 }

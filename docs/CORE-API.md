@@ -90,10 +90,10 @@
 - `ACCOUNT_CHANNELS`
 - `async isAdminCandidate(user)`
 - `async isListedEmailUnconfirmed({ userId, email } = {})`
-- `async linkProvider({ userId, providerId, profile, request } = {})`
-- `async signInForNativeApp({ providerId, profile, codeChallenge, request } = {})`
+- `async linkProvider({ userId, providerId, profile, grant = null, request } = {})`
+- `async signInForNativeApp({ providerId, profile, grant = null, codeChallenge, request } = {})`
 - `async signInWithEmail({ email, client, request } = {})`
-- `async signInWithProvider({ providerId, profile, client, request } = {})`
+- `async signInWithProvider({ providerId, profile, grant = null, client, request } = {})`
 
 ## #core/auth/api-key.js
 
@@ -106,6 +106,10 @@
 - `readApiKey(request)`
 - `async revokeApiKey({ id, userId, request } = {})`
 - `async revokeUserApiKeys(userId, { actorId, request } = {})`
+
+## #core/auth/apple.js
+
+- `readAppleNativeSettings(config)`
 
 ## #core/auth/authenticate.js
 
@@ -145,8 +149,11 @@
 - `isNativeTarget(target, config)`
 - `readFlowCookies(request)`
 - `setFlowCookies(reply, { path, state, verifier, sid = null, codeChallenge = null, target = null } = {})`
+- `setPostedNameCookie(reply, { path, state, name } = {})`
 - `takeFlowCookies(request, reply, { path } = {})`
+- `toCallbackLocation(config, path, params)`
 - `toFailureLocation(code, request)`
+- `toFormFailureLocation(code, request)`
 - `toNativeLocation(config, { target, code } = {})`
 - `toSuccessLocation(config, { target = null, linkedProviderId = null } = {})`
 
@@ -158,12 +165,17 @@
 - `RESERVED_ROUTE_NAMES`
 - `assertOauthConfig(oauthConfig)`
 - `createAuthorization(provider, { redirectUri } = {})`
+- `async exchangeAppCode(provider, { code, clientId } = {})`
 - `async exchangeCode(provider, { code, verifier, redirectUri } = {})`
 - `findEnabledProvider(oauthConfig, id)`
 - `findProvider(oauthConfig, id)`
+- `hasClientSecret(provider)`
+- `hasSigningKey(provider)`
 - `listEnabledProviders(oauthConfig)`
 - `listPictureUrls(provider, { pictureUrl, size } = {})`
-- `readProviderProfile(provider, claims)`
+- `readFormName(provider, form)`
+- `readProviderProfile(provider, claims, { firstName = null, lastName = null } = {})`
+- `async revokeGrant(provider, { clientId, token } = {})`
 - `toCodeChallenge(verifier)`
 - `toValidPictureUrl(value)`
 
@@ -190,6 +202,11 @@
 - `async markSessionAlive(sid, ttlSeconds)`
 - `async markSessionsRevoked(sids)`
 - `watchRevokedSessions({ redis, config, log })`
+
+## #core/auth/revocation.js
+
+- `async enqueueGrantRevocations(userId)`
+- `async runRevocationTask(payload, row)`
 
 ## #core/auth/session.js
 
@@ -932,6 +949,12 @@
 - `guardRouteSchema(routeSchema)`
 - `useFiniteKeyword(ajv)`
 
+## #core/schema/form.js
+
+- `RAW_BODY`
+- `useFormParser(fastify, { isRawKept = false } = {})`
+- `withBodyMediaType(schema, mediaType)`
+
 ## #core/schema/gate.js
 
 - `gateExpensiveKeywords(schema, { label = '"schema"', isStrict = true } = {})`
@@ -941,6 +964,7 @@
 
 - `AUTH_DECORATOR`
 - `CAPTCHA_DECORATOR`
+- `CROSS_SITE_ORIGINS_CONFIG`
 - `FILES_DECORATOR`
 - `IDEMPOTENCY_DECORATOR`
 - `RATE_LIMIT_DECORATOR`
@@ -1177,6 +1201,7 @@
 ## #utils/jwt.js
 
 - `JWT_ALGORITHM`
+- `decodeSigningKey(value, algorithm)`
 - `isSigningKey(key, algorithm)`
 - `signJwt(claims, { algorithm, key, keyId = null } = {})`
 
@@ -1211,6 +1236,7 @@
 ## #utils/person.js
 
 - `PERSON_NAME_MAX_LENGTH`
+- `PERSON_NAME_RAW_MAX_LENGTH`
 - `isValidPersonName(name)`
 - `normalizePersonName(name)`
 - `toValidPersonName(name)`
@@ -1335,6 +1361,7 @@
 - `isS3Region(value)`
 - `isSafeRedirectPath(value)`
 - `isSecureWebUrl(value)`
+- `isSerializedOrigin(value)`
 - `isWebUrl(value)`
 - `toHostAddress(hostname)`
 - `toIpAddress(value)`

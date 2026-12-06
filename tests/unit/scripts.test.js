@@ -1,5 +1,6 @@
 import { parseEnv, parseWebPushPrivateKey } from '#config/env.js';
 import { resolvePath } from '#config/path.js';
+import { assertOauthConfig, findEnabledProvider } from '#core/auth/oauth/provider.js';
 import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { JOB } from '#enums/job.js';
 import { runAlertTest } from '#root/scripts/alert-test.js';
@@ -12,6 +13,7 @@ import { accept, createAlertReceiver, readBlock } from '#root/tests/helper/alert
 import { createTestConfig, TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { createMigrationDir, describeTarget } from '#root/tests/helper/migration.js';
+import { APPLE_SERVICES_ID, APPLE_SIGNING } from '#root/tests/helper/oauth.js';
 import { createWorkDir, getFreePort, runNode } from '#root/tests/helper/process.js';
 import { FCM_SERVICE_ACCOUNT, FCM_TEST_ENV } from '#root/tests/helper/push.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
@@ -26,10 +28,13 @@ import {
 } from '#root/tests/helper/telegram.js';
 import { mapSeries } from '#utils/async.js';
 import { decodeBase64Url } from '#utils/encoding.js';
+import { decodeSigningKey, JWT_ALGORITHM } from '#utils/jwt.js';
 import assert from 'node:assert/strict';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
+import { parseEnv as parseEnvText } from 'node:util';
 
 const FIXTURE_SOURCES = [{ alias: '#fixture', directory: resolvePath('tests/fixture/api-index') }];
 
@@ -62,6 +67,24 @@ const NOT_SERVICE_ACCOUNT = 'is not the JSON key of a Google service account: of
 // A line of the PEM of the private key: an output that printed the key would hold it.
 const PRIVATE_KEY_LINE = FCM_SERVICE_ACCOUNT.fields.private_key.split('\n')[1];
 
+const APPLE_PROVIDER_ID = 'apple';
+const APPLE_KEY = 'APP_OAUTH_APPLE_PRIVATE_KEY';
+const APPLE_KEY_ID = 'APP_OAUTH_APPLE_KEY_ID';
+const NOT_APPLE_KEY = 'is not the .p8 key of Sign in with Apple: a private key of P-256 in PEM';
+const PEM_KEYS = Object.freeze({
+  privateKeyEncoding: Object.freeze({ type: 'pkcs8', format: 'pem' }),
+  publicKeyEncoding: Object.freeze({ type: 'spki', format: 'pem' }),
+});
+
+// The .p8 file Apple gives for the key of the Apple record of the tests, under the name Apple gives it.
+const APPLE_PEM = decodeBase64Url(APPLE_SIGNING.privateKey).toString('utf8');
+const APPLE_KEY_FILE_NAME = `AuthKey_${APPLE_SIGNING.keyId}.p8`;
+const APPLE_LINES = Object.freeze([`${APPLE_KEY}=${APPLE_SIGNING.privateKey}`, `${APPLE_KEY_ID}=${APPLE_SIGNING.keyId}`]);
+
+// Keys Apple never gives: Sign in with Apple signs with ES256 alone.
+const P384_PEM = generateKeyPairSync('ec', { namedCurve: 'P-384', ...PEM_KEYS }).privateKey;
+const APPLE_PUBLIC_PEM = createPublicKey(APPLE_PEM).export(PEM_KEYS.publicKeyEncoding);
+
 const TELEGRAM_WEBHOOK = 'scripts/telegram-webhook.js';
 const BOT_WEBHOOK_URL = `https://${TEST_ENV.APP_HOST}/api/v1/webhooks/telegram`;
 const BOT_UPDATE_KINDS = Object.freeze(['message', 'my_chat_member']);
@@ -70,6 +93,14 @@ const PLAIN_ADDRESS_LINE = '❌ Telegram webhook failed: Telegram posts updates 
 const BAD_WEBHOOK_DESCRIPTION = 'Bad Request: bad webhook: Failed to resolve host: Name or service not known';
 
 describe('keygen', () => {
+  // The lines the script prints and the code it would exit with.
+  async function keygen(args) {
+    const lines = [];
+    const code = await runKeygen({ args, print: (line) => lines.push(line) });
+
+    return { code, lines };
+  }
+
   test('prints a new secret that env accepts', async () => {
     const [first, second] = await Promise.all([runNode('scripts/keygen.js'), runNode('scripts/keygen.js')]);
     const secret = first.stdout.trim();
@@ -148,6 +179,93 @@ describe('keygen', () => {
     assert.equal(lines.length, 3);
     assert.equal(lines[0], `${FCM_KEY}=${FCM_TEST_ENV[FCM_KEY]}`);
     assert.ok(lines[1].startsWith(`${WEB_PUSH_KEY}=`), lines[1]);
+  });
+
+  test('prints with --apple the line of env that carries the .p8 key of Sign in with Apple, which decodeSigningKey() gives back as the PEM of the file, and the line of its id for a file under the name Apple gives it, AuthKey_<id>.p8: the record of Apple takes both from .env as they are', async (t) => {
+    const directory = await createWorkDir(t);
+    const path = nodePath.join(directory, APPLE_KEY_FILE_NAME);
+
+    await writeFile(path, APPLE_PEM);
+
+    const { code, stdout } = await runNode(KEYGEN, { args: [`--apple=${path}`] });
+    const env = parseEnvText(stdout);
+    const { oauth } = createTestConfig({
+      env: {
+        ...env,
+        APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID,
+        APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
+      },
+    });
+    const provider = findEnabledProvider(oauth, APPLE_PROVIDER_ID);
+
+    assert.equal(code, 0);
+    assert.deepEqual(stdout.trim().split('\n'), APPLE_LINES);
+    assert.equal(decodeSigningKey(env[APPLE_KEY], JWT_ALGORITHM.ES256), APPLE_PEM);
+    assert.equal(assertOauthConfig(oauth), true);
+    assert.deepEqual([provider.keyId, provider.privateKey], [APPLE_SIGNING.keyId, APPLE_SIGNING.privateKey]);
+  });
+
+  test('prints with --apple the line of the key alone for a file named otherwise: another name, one that only holds the name Apple gives, an id in lower case, of nine or of eleven characters, another extension', async (t) => {
+    const directory = await createWorkDir(t);
+    const { keyId } = APPLE_SIGNING;
+    const names = [
+      'apple-sign-in.p8',
+      `Old_AuthKey_${keyId}.p8`,
+      `AuthKey_${keyId.toLowerCase()}.p8`,
+      `AuthKey_${keyId.slice(1)}.p8`,
+      `AuthKey_${keyId}0.p8`,
+      `AuthKey_${keyId}.pem`,
+      `AuthKey_${keyId}.p8.txt`,
+    ];
+    const paths = names.map((name) => nodePath.join(directory, name));
+
+    await Promise.all(paths.map((path) => writeFile(path, APPLE_PEM)));
+
+    const results = await mapSeries(paths, (path) => keygen([`--apple=${path}`]));
+
+    assert.deepEqual(results, paths.map(() => ({ code: 0, lines: [APPLE_LINES[0]] })));
+  });
+
+  test('refuses with --apple a file that is no private key of P-256 in PEM, is not there or is not named, in one line that never prints the key', async (t) => {
+    const directory = await createWorkDir(t);
+    const files = {
+      'rsa.p8': FCM_SERVICE_ACCOUNT.fields.private_key,
+      'p384.p8': P384_PEM,
+      'public.p8': APPLE_PUBLIC_PEM,
+      'encoded.p8': APPLE_SIGNING.privateKey,
+      'empty.p8': '',
+      'text.p8': 'not a key',
+    };
+    const paths = Object.keys(files).map((name) => nodePath.join(directory, name));
+
+    await Promise.all(Object.entries(files).map(([name, text]) => writeFile(nodePath.join(directory, name), text)));
+
+    const results = await mapSeries([...paths, nodePath.join(directory, 'missing.p8'), ''], (path) => keygen([`--apple=${path}`]));
+    const [missing, unnamed] = results.slice(paths.length);
+    const output = results.flatMap(({ lines }) => lines).join('\n');
+
+    assert.deepEqual(results.slice(0, paths.length), paths.map((path) => ({ code: 1, lines: [`❌ Keygen failed: ${path} ${NOT_APPLE_KEY}`] })));
+    assert.equal(missing.code, 1);
+    assert.equal(missing.lines.length, 1);
+    assert.match(missing.lines[0], /^❌ Keygen failed: ENOENT/);
+    assert.deepEqual(unnamed, { code: 1, lines: ['❌ Keygen failed: --apple must not be empty'] });
+    [PRIVATE_KEY_LINE, P384_PEM.split('\n')[1], APPLE_SIGNING.privateKey].forEach((secret) => assert.equal(output.includes(secret), false));
+  });
+
+  test('prints with --apple, --fcm and --vapid the lines of each, in the same order whatever the order of the arguments', async (t) => {
+    const directory = await createWorkDir(t);
+    const fcmPath = nodePath.join(directory, KEY_FILE_NAME);
+    const applePath = nodePath.join(directory, APPLE_KEY_FILE_NAME);
+
+    await Promise.all([writeFile(fcmPath, JSON.stringify(FCM_SERVICE_ACCOUNT.fields)), writeFile(applePath, APPLE_PEM)]);
+
+    const { code, lines } = await keygen([`--apple=${applePath}`, '--vapid', `--fcm=${fcmPath}`]);
+
+    assert.equal(code, 0);
+    assert.equal(lines.length, 5);
+    assert.equal(lines[0], `${FCM_KEY}=${FCM_TEST_ENV[FCM_KEY]}`);
+    assert.ok(lines[1].startsWith(`${WEB_PUSH_KEY}=`), lines[1]);
+    assert.deepEqual(lines.slice(3), APPLE_LINES);
   });
 });
 

@@ -2,6 +2,7 @@ import {
   isAdminCandidate,
   isListedEmailUnconfirmed,
   linkProvider,
+  signInForNativeApp,
   signInWithEmail,
   signInWithProvider,
 } from '#core/auth/account.js';
@@ -53,7 +54,9 @@ import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { unique } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import { nowUtc } from '#utils/date.js';
+import { sha256 } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
+import { randomToken } from '#utils/random.js';
 import assert from 'node:assert/strict';
 import {
   after,
@@ -136,6 +139,18 @@ const REPLACEMENT_CHARACTER = String.fromCharCode(0xFFFD);
 const AWAY_SLUG = 'admin-away';
 const UNKNOWN_PROVIDER = 'github';
 
+// The provider that issues a grant with its sign-in, to the site by its Services ID and to an app by its bundle id.
+const APPLE = 'apple';
+const SITE_CLIENT = 'com.example.web';
+const APP_CLIENT = 'com.example.app';
+const CODE_CHALLENGE = sha256(randomToken(), 'base64url');
+
+const GRANT_SIGNATURE = Object.freeze({
+  SIGN_IN: 'signInWithProvider({ providerId, profile, grant, client, request })',
+  NATIVE: 'signInForNativeApp({ providerId, profile, grant, codeChallenge, request })',
+  LINK: 'linkProvider({ userId, providerId, profile, grant, request })',
+});
+
 // Pictures on the hosts of the records: a new identity that brings one sets the task of its copy, which no test drains.
 const GOOGLE_PICTURE = 'https://lh3.googleusercontent.com/a/photo.png';
 const TELEGRAM_PICTURE = 'https://t.me/i/userpic/320/photo.jpg';
@@ -170,6 +185,15 @@ const LINKED_IDENTITY_SQL = 'SELECT id, last_login_at FROM user_identities WHERE
 // The email row of a notification first: the rows are ordered by channel.
 const NOTIFICATIONS_SQL = 'SELECT channel, type, payload, dedup_key, status FROM notifications WHERE user_id = :userId ORDER BY channel, id';
 
+// By the subject, a UUIDv7 of the test that a later profile makes greater, and not by a moment of the clock of the database.
+const TOKENS_OF_USER_SQL = `
+  SELECT t.id, i.provider_user_id, t.client_id, t.refresh_token
+  FROM provider_tokens t
+  JOIN user_identities i ON i.id = t.identity_id
+  WHERE i.user_id = :userId
+  ORDER BY i.provider_user_id, t.client_id
+`;
+
 // The statement of createSession() that waits while the keeper holds the table: the notifications are written by then.
 const SESSION_INSERT_MARK = 'INSERT INTO sessions';
 const QUERY_INTERRUPTED = 1317;
@@ -191,7 +215,8 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM audit_logs) AS audits,
     (SELECT COUNT(*) FROM sessions) AS sessions,
     (SELECT COUNT(*) FROM tasks) AS tasks,
-    (SELECT COUNT(*) FROM notifications) AS notifications
+    (SELECT COUNT(*) FROM notifications) AS notifications,
+    (SELECT COUNT(*) FROM provider_tokens) AS tokens
 `;
 const NOTHING_ADDED = Object.freeze({
   users: 0,
@@ -201,6 +226,7 @@ const NOTHING_ADDED = Object.freeze({
   sessions: 0,
   tasks: 0,
   notifications: 0,
+  tokens: 0,
 });
 
 const TABLE_WAITS_SQL = `
@@ -235,6 +261,49 @@ function link(userId, providerId, profile, app = fastify) {
 
 function signInByEmail(email, app = fastify) {
   return runInApp(app, () => signInWithEmail({ email, client: TEST_CLIENT, request: TEST_REQUEST }));
+}
+
+function grantOf(clientId) {
+  return { clientId, refreshToken: randomToken() };
+}
+
+function signInWithGrant(profile, grant) {
+  return runInApp(fastify, () => signInWithProvider({
+    providerId: APPLE,
+    profile,
+    grant,
+    client: TEST_CLIENT,
+    request: TEST_REQUEST,
+  }));
+}
+
+// The sign-in of a native app ends in a code for its deep link, not in a session.
+function signInNativelyWithGrant(profile, grant) {
+  return runInApp(fastify, () => signInForNativeApp({
+    providerId: APPLE,
+    profile,
+    grant,
+    codeChallenge: CODE_CHALLENGE,
+    request: TEST_REQUEST,
+  }));
+}
+
+function linkWithGrant(userId, profile, grant) {
+  return runInApp(fastify, () => linkProvider({
+    userId,
+    providerId: APPLE,
+    profile,
+    grant,
+    request: TEST_REQUEST,
+  }));
+}
+
+function readTokensOf(userId) {
+  return testDb.readRows(TOKENS_OF_USER_SQL, { userId });
+}
+
+function describeTokens(tokens) {
+  return tokens.map((token) => [token.provider_user_id, token.client_id, token.refresh_token]);
 }
 
 async function readUser(id) {
@@ -1121,6 +1190,86 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       await assertWritesNothing(() => link('user-1', GOOGLE, profileOf()), typeErrorOf(USER_ID_REFUSAL));
       await assertWritesNothing(() => link(uuidv7(), UNKNOWN_PROVIDER, profileOf()), typeErrorOf(PROVIDER_REFUSAL));
       await assertWritesNothing(() => link(uuidv7(), GOOGLE, { subject: 'sub-1' }), typeErrorOf(PROFILE_REFUSAL));
+    });
+  });
+
+  describe('the grant of a provider', () => {
+    test('refuses a grant that is neither null nor { clientId, refreshToken } of two non-empty texts with a TypeError in signInWithProvider, signInForNativeApp and linkProvider, and writes nothing', async () => {
+      const userId = await insertUser(testDb);
+      const wrongGrants = [
+        {},
+        { clientId: SITE_CLIENT },
+        { refreshToken: randomToken() },
+        { clientId: '', refreshToken: randomToken() },
+        { clientId: SITE_CLIENT, refreshToken: '' },
+        { clientId: SITE_CLIENT, refreshToken: 42 },
+        randomToken(),
+        [grantOf(SITE_CLIENT)],
+        false,
+      ];
+      const calls = [
+        [GRANT_SIGNATURE.SIGN_IN, (grant) => signInWithGrant(profileOf(), grant)],
+        [GRANT_SIGNATURE.NATIVE, (grant) => signInNativelyWithGrant(profileOf(), grant)],
+        [GRANT_SIGNATURE.LINK, (grant) => linkWithGrant(userId, profileOf(), grant)],
+      ];
+
+      await mapSeries(calls, ([signature, call]) => Promise.all(wrongGrants.map((grant) => assertWritesNothing(
+        () => call(grant),
+        typeErrorOf(`${signature} requires grant to be { clientId, refreshToken }, as exchangeCode() gives it, or null`),
+      ))));
+    });
+
+    test('keeps the grant of a sign-in in provider_tokens, a row for the identity and its client: the same client again replaces the token in its one row, another client, an app through signInForNativeApp, adds a row of its own, and a sign-in without a grant leaves the rows as they are', async () => {
+      const profile = profileOf();
+      const [site, renewed, app] = [grantOf(SITE_CLIENT), grantOf(SITE_CLIENT), grantOf(APP_CLIENT)];
+      const counted = await countRows();
+      const { userId } = await signInWithGrant(profile, site);
+      const [kept, ...others] = await readTokensOf(userId);
+
+      await signInWithGrant(profile, renewed);
+
+      const replaced = await readTokensOf(userId);
+
+      await signInNativelyWithGrant(profile, app);
+
+      const added = await readTokensOf(userId);
+
+      await signInWithGrant(profile, null);
+      await signInNativelyWithGrant(profile, null);
+
+      assert.deepEqual(describeTokens([kept, ...others]), [[profile.subject, SITE_CLIENT, site.refreshToken]]);
+      assert.deepEqual(replaced, [{ ...kept, refresh_token: renewed.refreshToken }]);
+      assert.deepEqual(describeTokens(added), [[profile.subject, APP_CLIENT, app.refreshToken], [profile.subject, SITE_CLIENT, renewed.refreshToken]]);
+      assert.equal(added[1].id, kept.id);
+      assert.deepEqual(await readTokensOf(userId), added);
+      assert.deepEqual(countAdded(counted, await countRows()), addedOf({
+        users: 1,
+        identities: 1,
+        sessions: 3,
+        notifications: 1,
+        tokens: 2,
+      }));
+    });
+
+    test('keeps the grant of a link the same way, for each identity of the user: a new identity gets a row for its client, the identity the user has its token of that client replaced and a row more for another client, a second identity a row of its own for the same client, and a link without a grant changes none', async () => {
+      const userId = await insertUser(testDb);
+      const [own, second] = [profileOf(), profileOf()];
+      const [site, renewed, app, secondSite] = [grantOf(SITE_CLIENT), grantOf(SITE_CLIENT), grantOf(APP_CLIENT), grantOf(SITE_CLIENT)];
+
+      await linkWithGrant(userId, own, site);
+
+      const [kept] = await readTokensOf(userId);
+
+      await mapSeries([[own, renewed], [own, app], [second, secondSite], [own, null]], ([profile, grant]) => linkWithGrant(userId, profile, grant));
+
+      const tokens = await readTokensOf(userId);
+
+      assert.deepEqual(describeTokens(tokens), [
+        [own.subject, APP_CLIENT, app.refreshToken],
+        [own.subject, SITE_CLIENT, renewed.refreshToken],
+        [second.subject, SITE_CLIENT, secondSite.refreshToken],
+      ]);
+      assert.equal(tokens[1].id, kept.id);
     });
   });
 

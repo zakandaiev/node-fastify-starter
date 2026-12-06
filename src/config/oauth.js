@@ -1,12 +1,14 @@
 import { readEnvList } from '#config/env.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
 import { unique } from '#utils/array.js';
 import { freezeDeep } from '#utils/object.js';
 
 const CREDENTIAL_PREFIX = 'APP_OAUTH_';
+const APPLE_ISSUER = 'https://appleid.apple.com';
 
-// What sets one provider apart from another lives in its record: a third provider is one more record, and the code
-// that signs in through them does not change. A record is on when env gives both of its credentials.
+// What sets one provider apart from another lives in its record: another provider is one more record. A record is on
+// when env gives its client id with its secret, or with the key that signs one.
 const PROVIDERS = freezeDeep([
   {
     id: 'google',
@@ -51,25 +53,73 @@ const PROVIDERS = freezeDeep([
     },
     pictureHosts: ['t.me', 'telesco.pe'],
   },
+  {
+    id: 'apple',
+    name: 'Apple',
+    issuers: [APPLE_ISSUER],
+    authorizationUrl: `${APPLE_ISSUER}/auth/authorize`,
+    tokenUrl: `${APPLE_ISSUER}/auth/token`,
+
+    // Apple documents name and email alone, and gives the id_token without openid.
+    scope: 'name email',
+    isOpenidOmitted: true,
+    authorizationParams: {},
+
+    // With a scope, Apple answers by a form its page posts: the callback takes the POST and sends the browser on to its
+    // GET, where the cookies of the flow ride.
+    responseMode: RESPONSE_MODE.FORM_POST,
+
+    // Apple documents no PKCE: the nonce of the id_token binds the code to the flow.
+    isPkceSupported: false,
+    clientAuthentication: CLIENT_AUTHENTICATION.POST,
+
+    // The client secret is a JWT the app signs with the key of its team, for the client of each call.
+    clientSecretJwt: { audience: APPLE_ISSUER, ttl: '1h' },
+    claims: {
+      subject: 'sub',
+      email: 'email',
+      isEmailVerified: 'email_verified',
+    },
+
+    // The name is no claim: Apple posts it once, at the first consent, as JSON in the form of the callback.
+    formName: { field: 'user', firstName: 'name.firstName', lastName: 'name.lastName' },
+
+    // A deleted user's grant goes back to Apple, as the App Store asks of an app that offers Sign in with Apple.
+    revocationUrl: `${APPLE_ISSUER}/auth/revoke`,
+  },
 ]);
 
-// APP_OAUTH_<ID>_CLIENT_ID and APP_OAUTH_<ID>_CLIENT_SECRET, with the id in upper case and "_" in place of "-".
+// APP_OAUTH_<ID>_CLIENT_ID and APP_OAUTH_<ID>_CLIENT_SECRET, with the id in upper case and "_" in place of "-"; a record
+// that signs its client secret reads the team, the key and its id in place of the secret.
 export function toCredentialEnvNames(id) {
   const prefix = `${CREDENTIAL_PREFIX}${id.toUpperCase().replaceAll('-', '_')}`;
 
   return {
     clientId: `${prefix}_CLIENT_ID`,
     clientSecret: `${prefix}_CLIENT_SECRET`,
+    teamId: `${prefix}_TEAM_ID`,
+    keyId: `${prefix}_KEY_ID`,
+    privateKey: `${prefix}_PRIVATE_KEY`,
   };
 }
 
 function withCredentials(provider, env) {
   const names = toCredentialEnvNames(provider.id);
+  const credentials = {
+    clientId: env[names.clientId] ?? null,
+    clientSecret: env[names.clientSecret] ?? null,
+  };
+
+  if (provider.clientSecretJwt === undefined) {
+    return { ...provider, ...credentials };
+  }
 
   return {
     ...provider,
-    clientId: env[names.clientId] ?? null,
-    clientSecret: env[names.clientSecret] ?? null,
+    ...credentials,
+    teamId: env[names.teamId] ?? null,
+    keyId: env[names.keyId] ?? null,
+    privateKey: env[names.privateKey] ?? null,
   };
 }
 
@@ -114,6 +164,13 @@ export function createOauthConfig(env) {
 
       // How long the app has to exchange the code it got.
       codeTtl: '1m',
+    },
+
+    // The sign-in of an app through the sheet of Sign in with Apple, on while env lists the bundle ids of the apps and the
+    // record has its key: the app hands over the authorization code of the sheet, which is exchanged as that app.
+    appleNative: {
+      providerId: 'apple',
+      bundleIds: unique(readEnvList(env.APP_OAUTH_APPLE_BUNDLE_IDS)),
     },
   });
 }

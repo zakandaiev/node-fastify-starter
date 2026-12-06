@@ -2,6 +2,7 @@ import { alert } from '#core/alert/index.js';
 import { AppError } from '#core/error/index.js';
 import { applyDeliveryReport } from '#core/notification/report.js';
 import { createSchema } from '#core/schema/create-schema.js';
+import { withBodyMediaType } from '#core/schema/form.js';
 import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
@@ -123,7 +124,7 @@ export function readWebhookSchema(provider) {
     .defaultResponses()
     .build();
 
-  return { ...schema, body: { content: { [mediaType]: { schema: schema.body } } } };
+  return withBodyMediaType(schema, mediaType);
 }
 
 // An onRequest hook, before the body is read: Telegram sends the secret npm run telegram:webhook gave it, which the token

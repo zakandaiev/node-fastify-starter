@@ -47,9 +47,9 @@ The paged lists (users, groups, members) take `limit`, `offset`, `sort` and filt
 
 ## Signing in
 
-1. `GET /api/v1/auth/providers` gives `data: [{ "id": "google", "name": "Google" }]`: a button each (Google and
-   Telegram built in, [more](RECIPES.md#add-an-oidc-provider)). It never lists the
-   [Telegram Mini App](#telegram-mini-app).
+1. `GET /api/v1/auth/providers` gives `data: [{ "id": "google", "name": "Google" }]`: a button each (Google, Telegram
+   and Apple built in, [more](RECIPES.md#add-an-oidc-provider)). It never lists the
+   [Telegram Mini App](#telegram-mini-app). Apple's button follows Apple's rules for its look.
 2. A button navigates the page (a link or `location.assign`, never `fetch`) to `/api/v1/auth/<id>?redirect=<path>`.
 3. The API ends with a redirect: to `redirect` (or `/`) with the session cookies, or to `/auth/login?authError=<code>`.
 4. `GET /api/v1/auth/me` gives the state: `id` and `scopes`.
@@ -202,6 +202,23 @@ refuses.
 - An app links no other provider: linking is done on the site.
 - **Development**: the iOS simulator reaches the API on `localhost`; an Android emulator after
   `adb reverse tcp:4173 tcp:4173`.
+
+### Sign in with Apple in an app
+
+While the server lists the app in `APP_OAUTH_APPLE_BUNDLE_IDS`, an Apple app signs in by its own sheet, in place of the
+system browser:
+
+1. Request `ASAuthorizationAppleIDProvider().createRequest()` with `requestedScopes = [.fullName, .email]`: without
+   `.email` Apple gives no address, and each sign-in of the app clears the one the site has from Apple.
+2. On success, `POST /api/v1/auth/apple/native` with `{ "bundleId", "authorizationCode", "firstName", "lastName" }`:
+   the bundle id of the app, the `authorizationCode` of the credential as a UTF-8 string, and the `givenName` and
+   `familyName` of its `fullName`, which the sheet gives at the first consent alone (send them then, or leave them out).
+   The answer and its errors are those of step 4 of [Native apps](#native-apps): keep the pair and refresh it the same
+   way. A `401` means the code was spent or is over 5 minutes old: show the sheet again.
+3. The person is one for the site and the app: a sign-in with Apple on either reaches the same account.
+
+Deleting the account (`DELETE /api/v1/users/me`) also revokes the grant at Apple, as the App Store asks: the next
+sign-in shows Apple's consent and gives the name again.
 
 ## API keys
 

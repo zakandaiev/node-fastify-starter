@@ -2,6 +2,7 @@ import { readArgs } from '#config/arg.js';
 import { initEnv } from '#config/env.js';
 import { createConfig } from '#config/index.js';
 import { assertAlertConfig, closeRedisAfterAlerts, logAlertChannels } from '#core/alert/index.js';
+import { assertOauthConfig } from '#core/auth/oauth/provider.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createDb } from '#core/db/index.js';
 import { assertMigrated } from '#core/db/migrator.js';
@@ -38,6 +39,10 @@ assertScheduleConfig(config);
 assertAlertConfig(config.alert);
 assertUploadConfig(config.upload);
 assertVerificationConfig(config);
+
+// The worker signs the client secret that revokes the grant of a deleted user: a key set wrong stops it here, as it stops
+// the API.
+assertOauthConfig(config.oauth);
 
 // The services of the app, made by the same factories as its plugins make them: none of them connects yet.
 const db = createDb(config.db);

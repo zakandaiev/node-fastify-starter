@@ -1,5 +1,10 @@
 import { decodeBase64Url, encodeBase64Url } from '#utils/encoding.js';
-import { isSigningKey, JWT_ALGORITHM, signJwt } from '#utils/jwt.js';
+import {
+  decodeSigningKey,
+  isSigningKey,
+  JWT_ALGORITHM,
+  signJwt,
+} from '#utils/jwt.js';
 import assert from 'node:assert/strict';
 import {
   createPrivateKey,
@@ -36,6 +41,9 @@ const UTF8 = 'utf8';
 const PART_SEPARATOR = '.';
 const PART_REGEXP = /^[A-Za-z0-9_-]+$/;
 const IEEE_P1363 = 'ieee-p1363';
+
+// Where a tool that wraps base64 breaks its lines, as PEM does.
+const PEM_LINE_LENGTH = 64;
 
 const SIGNATURE = 'signJwt(claims, { algorithm, key, keyId })';
 const CLAIMS_REFUSAL = `${SIGNATURE} requires the claims as a plain object`;
@@ -270,5 +278,45 @@ describe('isSigningKey', () => {
       assert.equal(isSigningKey(key, JWT_ALGORITHM.ES256), false, String(index));
     });
     assert.equal(isSigningKey(EC.privateKey, JWT_ALGORITHM.RS256), false);
+  });
+});
+
+describe('decodeSigningKey', () => {
+  test('gives back the PEM of a private key of the algorithm from base64url of its text, the one line env carries it in: of P-256 for ES256, of RSA for RS256, a PEM signJwt() signs with', () => {
+    const pem = decodeSigningKey(encodeBase64Url(EC.privateKey), JWT_ALGORITHM.ES256);
+
+    assert.equal(pem, EC.privateKey);
+    assert.equal(decodeSigningKey(encodeBase64Url(RSA.privateKey), JWT_ALGORITHM.RS256), RSA.privateKey);
+    assert.equal(isEs256Verified(signJwt(VAPID_CLAIMS, { ...ES256, key: pem })), true);
+  });
+
+  test('gives null for the base64url of a key that is no private key of the algorithm: for ES256 one of RSA, of P-384 or of secp256k1 and a public key of P-256, for RS256 one of P-256, and for an algorithm outside JWT_ALGORITHM', () => {
+    [RSA.privateKey, RSA_PSS.privateKey, EC_P384.privateKey, EC_SECP256K1.privateKey, EC.publicKey].forEach((key, index) => {
+      assert.equal(decodeSigningKey(encodeBase64Url(key), JWT_ALGORITHM.ES256), null, String(index));
+    });
+    assert.equal(decodeSigningKey(encodeBase64Url(EC.privateKey), JWT_ALGORITHM.RS256), null);
+    ['HS256', 'es256', undefined].forEach((algorithm) => {
+      assert.equal(decodeSigningKey(encodeBase64Url(EC.privateKey), algorithm), null, String(algorithm));
+    });
+  });
+
+  test('gives null for a value that is not base64url of the text of a key: the PEM as it is, base64 with its padding, base64url with a padding or a line break in it, the base64url of a text that is no PEM, an empty value and what is not a string', () => {
+    const value = encodeBase64Url(EC.privateKey);
+
+    [
+      EC.privateKey,
+      Buffer.from(EC.privateKey).toString('base64'),
+      `${value}=`,
+      `${value.slice(0, PEM_LINE_LENGTH)}\n${value.slice(PEM_LINE_LENGTH)}`,
+      encodeBase64Url('not a key'),
+      '',
+      null,
+      undefined,
+      42,
+      Buffer.from(EC.privateKey),
+      createPrivateKey(EC.privateKey),
+    ].forEach((key, index) => {
+      assert.equal(decodeSigningKey(key, JWT_ALGORITHM.ES256), null, String(index));
+    });
   });
 });

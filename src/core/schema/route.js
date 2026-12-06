@@ -28,6 +28,7 @@ import {
   isObject,
   isString,
 } from '#utils/type.js';
+import { isSecureWebUrl, isSerializedOrigin } from '#utils/validate.js';
 
 const SUCCESS_CODE_REGEXP = /^2(?:\d\d|xx)$/i;
 const REDIRECT_CODE_REGEXP = /^3(?:\d\d|xx)$/i;
@@ -80,7 +81,10 @@ const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METH
 const SOCKET_REFUSED_PARTS = Object.freeze([BODY_PART, 'response']);
 
 // A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
-const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency', 'apiKey']);
+const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency', 'apiKey', 'crossSiteOrigins']);
+
+// Where the origin check finds the origins security.crossSiteOrigins of a route adds to its list: its plugin copies them.
+export const CROSS_SITE_ORIGINS_CONFIG = 'crossSiteOrigins';
 
 function isUnderPrefix(url, prefix) {
   return url === prefix || url.startsWith(`${prefix}/`);
@@ -570,10 +574,46 @@ function assertApiKey(routeOptions) {
   return true;
 }
 
+// The origin check reads the copy its plugin makes of security.crossSiteOrigins: one written by hand would skip this check.
+function assertOwnOrigins(routeOptions) {
+  if (routeOptions.config?.[CROSS_SITE_ORIGINS_CONFIG] !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} names config.${CROSS_SITE_ORIGINS_CONFIG}: declare the origins of other sites a route takes as security.crossSiteOrigins`);
+  }
+}
+
+// The page of another site may post to a route that reads no session, such as the form a provider answers with: a route
+// that reads one would act for the user of the browser on a request another site made.
+function assertCrossSiteOrigins(routeOptions) {
+  const { crossSiteOrigins, auth } = routeOptions.security;
+
+  if (crossSiteOrigins === undefined) {
+    return false;
+  }
+
+  const isList = isNonEmptyArray(crossSiteOrigins)
+    && crossSiteOrigins.every((origin) => isSerializedOrigin(origin) && isSecureWebUrl(origin))
+    && new Set(crossSiteOrigins).size === crossSiteOrigins.length;
+
+  if (!isList) {
+    throw new Error(`${formatRoute(routeOptions)} has security.crossSiteOrigins other than a list of distinct origins over https, http only on a loopback host, as a browser writes them in Origin`);
+  }
+
+  if (auth !== false) {
+    throw new Error(`${formatRoute(routeOptions)} has security.crossSiteOrigins without auth: false: another site would act for the user of the browser`);
+  }
+
+  if (![routeOptions.method].flat().every((method) => MUTATING_METHODS.includes(method))) {
+    throw new Error(`${formatRoute(routeOptions)} has security.crossSiteOrigins and a method the origin check never refuses: it takes ${MUTATING_METHODS.join(', ')}`);
+  }
+
+  return true;
+}
+
 // A guard is put on the routes declared after its plugin, in scopes opened after it: any other would be open to anyone.
 // The form is checked for every route that has security, also outside the prefixes: auth: 'true' would let anyone in.
 function assertGuard(fastify, routeOptions) {
   assertOwnLimit(routeOptions);
+  assertOwnOrigins(routeOptions);
 
   if (routeOptions.security !== undefined) {
     assertSecurity(routeOptions);
@@ -583,6 +623,7 @@ function assertGuard(fastify, routeOptions) {
     assertCaptcha(fastify, routeOptions);
     assertIdempotency(fastify, routeOptions);
     assertApiKey(routeOptions);
+    assertCrossSiteOrigins(routeOptions);
   }
 
   if (routeOptions.security?.auth === true && fastify?.hasRequestDecorator(AUTH_DECORATOR) === false) {

@@ -92,6 +92,8 @@ const TEXT_COLLATIONS = Object.freeze({
   'push_subscriptions.p256dh': MACHINE,
   'push_subscriptions.auth': MACHINE,
   'push_subscriptions.vapid_key_hash': MACHINE,
+  'provider_tokens.client_id': MACHINE,
+  'provider_tokens.refresh_token': MACHINE,
 });
 
 const ADMIN_GROUP = Object.freeze({
@@ -231,6 +233,34 @@ const INSERT_WEB_PUSH_SUBSCRIPTION_SQL = `
   INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash, p256dh, auth, vapid_key_hash)
   VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256), :p256dh, :auth, :vapidKeyHash)
 `;
+
+const PROVIDER_TOKENS_MIGRATION = Object.freeze({ id: '0028_provider_tokens', name: 'provider_tokens' });
+
+const INSERT_IDENTITY_SQL = 'INSERT INTO user_identities (id, user_id, provider, provider_user_id) VALUES (:id, :userId, :provider, :subject)';
+const INSERT_PROVIDER_TOKEN_SQL = 'INSERT INTO provider_tokens (identity_id, client_id, refresh_token) VALUES (:identityId, :clientId, :refreshToken)';
+const UNIQUE_PROVIDER_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_provider_tokens_identity_client' });
+const TOKEN_PROVIDER = 'apple';
+
+// The clients a provider issues a grant to: the site signs in with its services id, an app of iOS with its bundle id.
+const SITE_CLIENT_ID = 'com.example.web';
+const APP_CLIENT_ID = 'com.example.app';
+
+// provider_tokens: the identity a grant was issued to, the client it was issued to and the refresh token of the grant.
+const PROVIDER_TOKEN_COLUMNS = Object.freeze({
+  identity_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
+  client_id: Object.freeze({
+    type: 'varchar(255)',
+    nullable: 'NO',
+    collation: MACHINE,
+    comment: 'The client the provider issued the token to, which its revocation names: the site or an app',
+  }),
+  refresh_token: Object.freeze({
+    type: 'varchar(1024)',
+    nullable: 'NO',
+    collation: MACHINE,
+    comment: 'The refresh token of the last sign-in of the identity through this client',
+  }),
+});
 
 // audit_logs.api_key_id: the key a record was written by, kept as actor_id is once the key is deleted.
 const AUDIT_API_KEY_COLUMN = Object.freeze({
@@ -474,6 +504,27 @@ async function readPushSessions(userId) {
   const rows = await testDb.readRows('SELECT session_id FROM push_subscriptions WHERE user_id = :userId ORDER BY session_id', { userId });
 
   return rows.map((row) => row.session_id);
+}
+
+async function createIdentity(userId) {
+  const id = uuidv7();
+
+  await testDb.readRows(INSERT_IDENTITY_SQL, {
+    id, userId, provider: TOKEN_PROVIDER, subject: id,
+  });
+
+  return id;
+}
+
+// A token is a text of the test: the row keeps it whole, as its revocation sends it.
+function createProviderToken(identityId, clientId, refreshToken = uuidv7()) {
+  return testDb.readRows(INSERT_PROVIDER_TOKEN_SQL, { identityId, clientId, refreshToken });
+}
+
+async function readTokenClients(identityId) {
+  const rows = await testDb.readRows('SELECT client_id FROM provider_tokens WHERE identity_id = :identityId ORDER BY client_id', { identityId });
+
+  return rows.map((row) => row.client_id);
 }
 
 async function createRun({ job = JOB.SESSION_CLEANUP, slot = SLOT, status = JOB_RUN_STATUS.RUNNING } = {}) {
@@ -1480,6 +1531,71 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     });
     assert.deepEqual(readIndexes(rolledBack), readIndexes(devices));
     assert.deepEqual(await readPushSessions(userId), [fcmSession, webSession].toSorted());
+  });
+
+  test('keep in 0028 the refresh token of an identity for each client its provider issued one to, whole, with a UUIDv7 and the moment of its writing; the same client of an identity twice is refused, another client of it and that client of another identity are not, and none is kept for an identity that is not there', async () => {
+    const userId = await createUser();
+    const [identityId, otherIdentityId] = await mapSeries([1, 2], () => createIdentity(userId));
+    const refreshToken = uuidv7();
+
+    await createProviderToken(identityId, SITE_CLIENT_ID, refreshToken);
+
+    const [row] = await testDb.readRows('SELECT id, client_id, refresh_token, created_at FROM provider_tokens WHERE identity_id = :identityId', { identityId });
+    const { provider_tokens: tokens } = (await readOwnStructure()).tables;
+
+    assert.equal(uuidVersion(row.id), 7);
+    assert.ok(row.created_at instanceof Date);
+    assert.deepEqual(pick(row, ['client_id', 'refresh_token']), { client_id: SITE_CLIENT_ID, refresh_token: refreshToken });
+    assert.deepEqual(readCells(tokens.columns, PROVIDER_TOKEN_COLUMNS), PROVIDER_TOKEN_COLUMNS);
+
+    await assert.rejects(createProviderToken(identityId, SITE_CLIENT_ID), UNIQUE_PROVIDER_TOKEN);
+    await assert.rejects(createProviderToken(uuidv7(), SITE_CLIENT_ID), UNKNOWN_PARENT);
+    await assert.rejects(createProviderToken(null, SITE_CLIENT_ID), NULL_REFUSED);
+    await createProviderToken(identityId, APP_CLIENT_ID);
+    await createProviderToken(otherIdentityId, SITE_CLIENT_ID);
+    assert.deepEqual(await readTokenClients(identityId), [APP_CLIENT_ID, SITE_CLIENT_ID]);
+    assert.deepEqual(await readTokenClients(otherIdentityId), [SITE_CLIENT_ID]);
+  });
+
+  test('delete in 0028 the tokens of an identity with the identity, and those of a user with the user through their identities, and no token of another', async () => {
+    const [deleted, other] = await Promise.all([createUser(), createUser()]);
+    const [unlinked, kept] = await mapSeries([1, 2], () => createIdentity(deleted));
+    const otherIdentityId = await createIdentity(other);
+
+    await mapSeries(
+      [[unlinked, SITE_CLIENT_ID], [unlinked, APP_CLIENT_ID], [kept, SITE_CLIENT_ID], [otherIdentityId, SITE_CLIENT_ID]],
+      ([identityId, clientId]) => createProviderToken(identityId, clientId),
+    );
+    await testDb.readRows('DELETE FROM user_identities WHERE id = :unlinked', { unlinked });
+
+    assert.deepEqual(await readTokenClients(unlinked), []);
+    assert.deepEqual(await readTokenClients(kept), [SITE_CLIENT_ID]);
+
+    await deleteUser(deleted);
+
+    assert.deepEqual(await testDb.readRows('SELECT identity_id, client_id FROM provider_tokens'), [{ identity_id: otherIdentityId, client_id: SITE_CLIENT_ID }]);
+  });
+
+  test('index a token by its identity and client, unique, which serves the foreign key to user_identities, and by nothing else; the rollback of 0028 drops the table, and nothing else', async () => {
+    const { provider_tokens: tokens } = (await readOwnStructure()).tables;
+
+    assert.deepEqual(readIndexes(tokens), [
+      ['PRIMARY', 'id'],
+      ['uq_provider_tokens_identity_client', 'identity_id, client_id'],
+    ]);
+    assert.deepEqual({ ...tokens.foreignKeys }, {
+      fk_provider_tokens_identity: {
+        columns: 'identity_id', references: 'user_identities.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
+      },
+    });
+    assert.deepEqual(await down({ names: [PROVIDER_TOKENS_MIGRATION.name] }), { files: [`${PROVIDER_TOKENS_MIGRATION.id}.down.sql`], isDryRun: false });
+    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.PROVIDER_TOKENS)].toSorted());
+    assert.deepEqual(await verify(), {
+      database: testDb.name,
+      tableCount: REPOSITORY_TABLES.length - 1,
+      differences: [],
+      notes: [`not applied, and so not compared: ${PROVIDER_TOKENS_MIGRATION.id}`],
+    });
   });
 
   test('give a row written without an id a UUIDv7 and the moment of its writing, and move updated_at when the row changes', async () => {

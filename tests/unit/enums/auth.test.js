@@ -1,4 +1,6 @@
+import { createOauthConfig } from '#config/oauth.js';
 import { writeAudit } from '#core/audit/index.js';
+import { assertOauthConfig } from '#core/auth/oauth/provider.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { AUTH_ROUTE } from '#enums/auth-route.js';
@@ -6,6 +8,7 @@ import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { COOKIE } from '#enums/cookie.js';
 import { GROUP_SLUG } from '#enums/group.js';
 import { IDENTITY_LINK_REASON } from '#enums/identity-link-reason.js';
+import { RESPONSE_MODE } from '#enums/response-mode.js';
 import {
   SCOPE,
   SCOPE_ACTION_CODES,
@@ -28,16 +31,24 @@ const CATALOG_ENTRY_KEYS = Object.freeze(['code', 'name', 'description']);
 const CATALOG_CODES = Object.freeze(SCOPE_CATALOG.map(({ code }) => code));
 
 const NO_TRANSACTION_MESSAGE = 'writeAudit({ action, entityType, entityId, actorId, meta, request }) runs inside withTransaction(), with the action it records';
+const RESPONSE_MODE_MESSAGE = 'config.oauth provider "google" requires responseMode, when it is given, to be one of: form_post';
 
 const context = createContext({ config: {}, log: {} });
+const OAUTH_CONFIG = createOauthConfig({});
 
 // Outside a transaction no record is written, and an action that is not one is refused for that first.
 function refuseRecord(action) {
   return rejectionOf(runInContext(context, () => writeAudit({ action })));
 }
 
+function checkResponseMode(responseMode) {
+  const [google, ...others] = OAUTH_CONFIG.providers;
+
+  return assertOauthConfig({ ...OAUTH_CONFIG, providers: [{ ...google, responseMode }, ...others] });
+}
+
 describe('COOKIE', () => {
-  test('names the cookies of the two tokens, of their two markers and of a sign-in on its way through a provider', () => {
+  test('names the cookies of the two tokens, of their two markers and of a sign-in on its way through a provider, the name a provider posts beside its code included', () => {
     assert.deepEqual(COOKIE, {
       ACCESS_TOKEN: 'accessToken',
       REFRESH_TOKEN: 'refreshToken',
@@ -45,6 +56,7 @@ describe('COOKIE', () => {
       HAS_ACCESS: 'hasAccess',
       OAUTH_STATE: 'oauthState',
       OAUTH_REDIRECT: 'oauthRedirect',
+      OAUTH_USER: 'oauthUser',
     });
     assert.ok(Object.isFrozen(COOKIE));
   });
@@ -218,5 +230,20 @@ describe('CLIENT_AUTHENTICATION', () => {
   test('names the two ways a client proves itself to a token endpoint, in the words of OpenID Connect', () => {
     assert.deepEqual(CLIENT_AUTHENTICATION, { POST: 'client_secret_post', BASIC: 'client_secret_basic' });
     assert.ok(Object.isFrozen(CLIENT_AUTHENTICATION));
+  });
+});
+
+describe('RESPONSE_MODE', () => {
+  test('names the one way of answering a record may ask its provider for, a form the page of the provider posts to the callback, in the words of OAuth 2.0, the name being its value in upper case', () => {
+    assert.deepEqual(RESPONSE_MODE, { FORM_POST: 'form_post' });
+    assert.ok(Object.isFrozen(RESPONSE_MODE));
+    Object.entries(RESPONSE_MODE).forEach(([name, mode]) => assert.equal(name, mode.toUpperCase()));
+  });
+
+  test('every mode is one the record of a provider may name, and the start check of the providers refuses another with a TypeError', () => {
+    Object.values(RESPONSE_MODE).forEach((mode) => assert.equal(checkResponseMode(mode), true, mode));
+    ['query', 'fragment', 'FORM_POST', '', null].forEach((mode) => {
+      assert.throws(() => checkResponseMode(mode), { name: 'TypeError', message: RESPONSE_MODE_MESSAGE }, String(mode));
+    });
   });
 });

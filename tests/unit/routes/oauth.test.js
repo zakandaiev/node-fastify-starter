@@ -1,36 +1,63 @@
+import { SCHEMA_LIMITS } from '#config/schema.js';
 import { CLIENT_ADDRESS_HEADERS } from '#core/auth/client.js';
 import { COOKIE } from '#enums/cookie.js';
 import { HEADER } from '#enums/header.js';
+import { MEDIA_TYPE } from '#enums/media-type.js';
 import { getProvidersSchema } from '#root/src/routes/v1/auth/controller.js';
 import { buildTestApp, errorBody, successBody } from '#root/tests/helper/app.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { DEV_ENV } from '#root/tests/helper/guard.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
-import { createMockProvider, signInThroughProvider } from '#root/tests/helper/oauth.js';
+import {
+  APPLE_SERVICES_ID,
+  APPLE_SIGNING,
+  createAppleMockProvider,
+  createMockProvider,
+  signInThroughProvider,
+  withProvider,
+} from '#root/tests/helper/oauth.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
 import { TELEGRAM_BOT_ENV } from '#root/tests/helper/telegram.js';
 import { encodeBase64Url } from '#utils/encoding.js';
 import { sha256 } from '#utils/hash.js';
+import { compact } from '#utils/object.js';
+import { randomToken } from '#utils/random.js';
 import { REDIRECT_PATH_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const PROVIDERS_URL = '/api/v1/auth/providers';
+const REFRESH_URL = '/api/v1/auth/refresh';
 const LOGIN_DEV_URL = '/api/v1/auth/login-dev';
 const TOKEN_URL = '/api/v1/auth/token';
 const START_URL = '/api/v1/auth/mock';
 const CALLBACK_URL = `${START_URL}/callback`;
+const GOOGLE_CALLBACK_URL = '/api/v1/auth/google/callback';
+const APPLE_START_URL = '/api/v1/auth/apple';
+const APPLE_CALLBACK_URL = `${APPLE_START_URL}/callback`;
+const APPLE_NATIVE_URL = `${APPLE_START_URL}/native`;
 
 // APP_HOST of the tests is "app.test", and the protocol is https unless a test names another.
 const APP_URL = 'https://app.test';
 const HTTP_APP_URL = 'http://app.test';
 const FAILURE_LOCATION = `${APP_URL}/auth/login?authError=AUTHENTICATION_ERROR`;
 
+const BUNDLE_ID = 'com.example.app';
+
 const HTTP_ENV = Object.freeze({ APP_PROTOCOL: 'http' });
 const GOOGLE_ENV = Object.freeze({ APP_OAUTH_GOOGLE_CLIENT_ID: 'google-client-id', APP_OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret' });
 const NATIVE_ENV = Object.freeze({ APP_NATIVE_REDIRECT_URIS: 'com.example.app:/oauth' });
+
+// The key that signs the client secret of Apple: with the client id it signs in on the web, with bundle ids the apps.
+const APPLE_KEY_ENV = Object.freeze({
+  APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
+  APP_OAUTH_APPLE_KEY_ID: APPLE_SIGNING.keyId,
+  APP_OAUTH_APPLE_PRIVATE_KEY: APPLE_SIGNING.privateKey,
+});
+const APPLE_ENV = Object.freeze({ ...APPLE_KEY_ENV, APP_OAUTH_APPLE_CLIENT_ID: APPLE_SERVICES_ID });
+const APPLE_APPS_ENV = Object.freeze({ ...APPLE_KEY_ENV, APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID });
 
 const NO_STORE = 'no-store';
 const STATE_TTL_SECONDS = 600;
@@ -38,9 +65,15 @@ const TOKEN_LENGTH = 43;
 const EMAIL = 'anna@example.com';
 const LOOPBACK = '127.0.0.1';
 const FOREIGN_IP = '203.0.113.7';
+const FOREIGN_ORIGIN = 'https://evil.test';
+const PLAIN_TEXT = 'text/plain';
+
+// What Apple posts for a sign-in the user cancelled, and the name it posts at the first consent.
+const CANCELLED = 'user_cancelled_authorize';
+const NAME = Object.freeze({ firstName: 'Anna', lastName: 'Kovalenko' });
 
 const SIGN_IN_MESSAGE = 'Sign-in is set up';
-const NOBODY_MESSAGE = 'Nobody can sign in: no provider has both of its credentials (APP_OAUTH_<ID>_CLIENT_ID, APP_OAUTH_<ID>_CLIENT_SECRET), the Mini App has no bot (APP_TELEGRAM_BOT_TOKEN, APP_TELEGRAM_BOT_USERNAME) or is off in config.oauth.miniApp, and the dev sign-in is there in dev mode alone';
+const NOBODY_MESSAGE = 'Nobody can sign in: no provider has its credentials (APP_OAUTH_<ID>_CLIENT_ID with APP_OAUTH_<ID>_CLIENT_SECRET, or with the key that signs the secret of Apple), the Mini App has no bot (APP_TELEGRAM_BOT_TOKEN, APP_TELEGRAM_BOT_USERNAME) or is off in config.oauth.miniApp, no Apple app is listed (APP_OAUTH_APPLE_BUNDLE_IDS), and the dev sign-in is there in dev mode alone';
 
 const PROXY_HEADERS = Object.freeze(CLIENT_ADDRESS_HEADERS.filter((name) => name !== HEADER.X_FORWARDED_FOR));
 
@@ -58,9 +91,11 @@ const CLEARED = Object.freeze({
   maxAge: 0,
   expires: new Date(0),
 });
+const APPLE_SET = Object.freeze({ ...SET, path: APPLE_CALLBACK_URL });
+const APPLE_CLEARED = Object.freeze({ ...CLEARED, path: APPLE_CALLBACK_URL });
 
-// The mock is the third provider of the config, beside the two of the repository, which have credentials only when env
-// gives them.
+// The mock is one more provider of the config, after those of the repository, which have credentials only when env gives
+// them; the mock of Apple takes the place of the record of Apple.
 async function buildApp(t, { mock = null, env = {}, ...sections } = {}) {
   const { providers } = createTestConfig({ env }).oauth;
 
@@ -70,7 +105,7 @@ async function buildApp(t, { mock = null, env = {}, ...sections } = {}) {
     oauth: {
       providers: mock === null
         ? providers
-        : [...providers, mock.record],
+        : withProvider(providers, mock.record),
     },
   });
 }
@@ -93,9 +128,9 @@ function describeRedirect(response) {
   };
 }
 
-function redirectTo(location) {
+function redirectTo(location, statusCode = 302) {
   return {
-    statusCode: 302,
+    statusCode,
     location,
     cacheControl: NO_STORE,
     challenge: undefined,
@@ -105,6 +140,36 @@ function redirectTo(location) {
 
 function clearedFlowCookies() {
   return [{ name: COOKIE.OAUTH_STATE, ...CLEARED }, { name: COOKIE.OAUTH_REDIRECT, ...CLEARED }];
+}
+
+function clearedAppleCookies(names) {
+  return names.map((name) => ({ name, ...APPLE_CLEARED }));
+}
+
+function toForm(params) {
+  return new URLSearchParams(params).toString();
+}
+
+function readProviderOrigin(mock) {
+  return new URL(mock.record.authorizationUrl).origin;
+}
+
+// The page of the provider posts its form cross-site, with the Origin of that page; null leaves a header out.
+function postCallback(fastify, mock, {
+  payload,
+  contentType = MEDIA_TYPE.FORM_URLENCODED,
+  origin = readProviderOrigin(mock),
+} = {}) {
+  return fastify.inject({
+    method: 'POST',
+    url: APPLE_CALLBACK_URL,
+    headers: compact({ [HEADER.CONTENT_TYPE]: contentType, origin }),
+    payload,
+  });
+}
+
+function toNameCookie(state, name) {
+  return { name: COOKIE.OAUTH_USER, value: `${state}.${encodeBase64Url(JSON.stringify(name))}`, ...APPLE_SET };
 }
 
 // The parts of the state cookie of a start, which the test cannot read from anywhere else: the verifier is the
@@ -121,6 +186,7 @@ function describeSignIn(fields) {
     providers: [],
     isMiniAppOn: false,
     isNativeOn: false,
+    isAppleNativeOn: false,
     isDevSignInOn: false,
     ...fields,
   }]];
@@ -136,7 +202,7 @@ function postLoginDev(fastify, request = {}) {
 }
 
 describe('GET /api/v1/auth/providers', () => {
-  test('lists the providers that have both credentials, in the order of the config, by id and name alone: the third is one record of the config', async (t) => {
+  test('lists the providers that have both credentials, in the order of the config, by id and name alone: the mock is one record of the config', async (t) => {
     const mock = await createMockProvider(t);
     const fastify = await buildApp(t, { mock, env: GOOGLE_ENV });
     const response = await fastify.inject(PROVIDERS_URL);
@@ -155,6 +221,19 @@ describe('GET /api/v1/auth/providers', () => {
     ]);
 
     assert.deepEqual(responses.map((response) => [response.statusCode, response.json()]), responses.map((response) => [200, successBody(response, [])]));
+  });
+
+  test('lists Apple once env gives its client id beside the key that signs its secret, and not for the key alone, which serves its apps: neither the client id nor the key reaches the body', async (t) => {
+    const [keyAlone, signedIn] = await Promise.all([APPLE_KEY_ENV, { ...GOOGLE_ENV, ...APPLE_ENV }].map(async (env) => {
+      const fastify = await buildApp(t, { env });
+
+      return fastify.inject(PROVIDERS_URL);
+    }));
+    const secrets = [APPLE_SERVICES_ID, ...Object.values(APPLE_SIGNING)];
+
+    assert.deepEqual(keyAlone.json(), successBody(keyAlone, []));
+    assert.deepEqual(signedIn.json(), successBody(signedIn, [{ id: 'google', name: 'Google' }, { id: 'apple', name: 'Apple' }]));
+    assert.deepEqual(secrets.filter((secret) => signedIn.payload.includes(secret)), []);
   });
 
   test('lets out the id and the name alone of a record a handler would hand out whole', async (t) => {
@@ -187,6 +266,23 @@ describe('routes of a provider', () => {
       responses.map((response) => [404, errorBody(response, 'NOT_FOUND_ERROR', 'Not found'), undefined]),
     );
     assert.deepEqual(mock.requests, []);
+  });
+
+  test('a provider that posts its answer, Apple, gets a POST of its callback beside the GET; one that answers in the query, Google, gets none: a form posted there is the 404 of an unknown path', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock, env: GOOGLE_ENV });
+    const response = await fastify.inject({
+      method: 'POST',
+      url: GOOGLE_CALLBACK_URL,
+      headers: { [HEADER.CONTENT_TYPE]: MEDIA_TYPE.FORM_URLENCODED },
+      payload: toForm({ code: randomToken(), state: randomToken() }),
+    });
+
+    assert.deepEqual(
+      [APPLE_CALLBACK_URL, GOOGLE_CALLBACK_URL].map((url) => ['GET', 'POST'].map((method) => fastify.hasRoute({ method, url }))),
+      [[true, true], [true, false]],
+    );
+    assert.deepEqual([response.statusCode, response.json()], [404, errorBody(response, 'NOT_FOUND_ERROR', 'Not found')]);
   });
 
   test('an app whose record of a provider is wrong does not start: this one would take the place of a route of auth', async () => {
@@ -325,6 +421,109 @@ describe('GET /api/v1/auth/<id>/callback: what it refuses before the token endpo
   });
 });
 
+describe('POST /api/v1/auth/<id>/callback: the answer a provider posts', () => {
+  test('sends the browser on to the GET of the callback with 303 and no-store, with the code and the state of the form alone, or its error beside the state: a field the form does not declare is dropped, and nothing is asked of the provider', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const [code, state] = [randomToken(), randomToken()];
+    const responses = await Promise.all([
+      postCallback(fastify, mock, { payload: toForm({ code, state, id_token: randomToken() }) }),
+      postCallback(fastify, mock, { payload: toForm({ error: CANCELLED, state }) }),
+    ]);
+
+    assert.deepEqual(responses.map((response) => describeRedirect(response)), [
+      redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?code=${code}&state=${state}`, 303),
+      redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?state=${state}&error=${CANCELLED}`, 303),
+    ]);
+    assert.deepEqual(responses.map((response) => response.headers[HEADER.SET_COOKIE]), [undefined, undefined]);
+    assert.deepEqual(mock.requests, []);
+  });
+
+  test('keeps the name of a posted user, without its other fields, in a cookie bound to the state of the form: httpOnly, Lax, Secure, on the path of the callback, for the life of the state', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const state = randomToken();
+    const response = await postCallback(fastify, mock, { payload: toForm({ code: randomToken(), state, user: JSON.stringify({ name: NAME, email: EMAIL }) }) });
+
+    assert.equal(response.statusCode, 303);
+    assert.deepEqual(readCookies(response), [toNameCookie(state, NAME)]);
+  });
+
+  test('sets no cookie for a form without a user, with a user that is no JSON object, or without a state in base64url to bind the name to', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const [code, state] = [randomToken(), randomToken()];
+    const user = JSON.stringify({ name: NAME });
+    const forms = [
+      ['no user', { code, state }],
+      ['a user that is no JSON', { code, state, user: NAME.firstName }],
+      ['a user that is a JSON list', { code, state, user: JSON.stringify([{ name: NAME }]) }],
+      ['no state', { code, user }],
+      ['a state no encoder writes', { code, state: 'a state', user }],
+    ];
+    const responses = await Promise.all(forms.map(([, form]) => postCallback(fastify, mock, { payload: toForm(form) })));
+
+    assert.deepEqual(
+      responses.map((response, index) => [forms[index][0], response.statusCode, response.headers[HEADER.SET_COOKIE]]),
+      forms.map(([name]) => [name, 303, undefined]),
+    );
+  });
+
+  test('the GET it sends the browser on to clears the cookie of the name with those of the flow whatever comes next, a cancel at the provider and the state of another flow among it; a flow that posted no name clears those of the flow alone', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const flowNames = [COOKIE.OAUTH_STATE, COOKIE.OAUTH_REDIRECT];
+    const walks = await Promise.all([
+      signInThroughProvider(fastify, mock, { error: CANCELLED, callbackForm: { user: JSON.stringify({ name: NAME }) } }),
+      signInThroughProvider(fastify, mock, { user: { name: NAME }, callbackForm: { state: randomToken() } }),
+      signInThroughProvider(fastify, mock, { error: CANCELLED }),
+    ]);
+
+    assert.deepEqual(walks.map(({ post }) => findCookie(post, COOKIE.OAUTH_USER)?.name), [COOKIE.OAUTH_USER, COOKIE.OAUTH_USER, undefined]);
+    assert.deepEqual(walks.map(({ callback }) => describeRedirect(callback)), walks.map(() => redirectTo(FAILURE_LOCATION)));
+    assert.deepEqual(walks.map(({ callback }) => readCookies(callback)), [
+      clearedAppleCookies([...flowNames, COOKIE.OAUTH_USER]),
+      clearedAppleCookies([...flowNames, COOKIE.OAUTH_USER]),
+      clearedAppleCookies(flowNames),
+    ]);
+    assert.deepEqual(mock.requests, []);
+  });
+
+  test('a POST from another origin goes on to the GET as ORIGIN_ERROR with 302 and keeps no name, while one from the origin of the authorization page of the provider passes; that origin opens no other route', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const payload = toForm({ code: randomToken(), state: randomToken(), user: JSON.stringify({ name: NAME }) });
+    const [foreign, provider] = await Promise.all([FOREIGN_ORIGIN, readProviderOrigin(mock)].map((origin) => postCallback(fastify, mock, { payload, origin })));
+    const elsewhere = await fastify.inject({ method: 'POST', url: REFRESH_URL, headers: { origin: readProviderOrigin(mock) } });
+
+    assert.deepEqual(describeRedirect(foreign), redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?error=ORIGIN_ERROR`));
+    assert.equal(foreign.headers[HEADER.SET_COOKIE], undefined);
+    assert.deepEqual([provider.statusCode, readCookies(provider).map(({ name }) => name)], [303, [COOKIE.OAUTH_USER]]);
+    assert.deepEqual([elsewhere.statusCode, elsewhere.json()], [403, errorBody(elsewhere, 'ORIGIN_ERROR', 'Origin is not allowed')]);
+  });
+
+  test('takes a form alone and never answers with JSON: a body of JSON, of plain text or none goes on to the GET as UNSUPPORTED_MEDIA_TYPE_ERROR, and a form its schema refuses as VALIDATION_ERROR, with 302 and no cookie', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock });
+    const form = { code: randomToken(), state: randomToken(), user: JSON.stringify({ name: NAME }) };
+    const requests = [
+      ['JSON', { contentType: MEDIA_TYPE.JSON, payload: JSON.stringify(form) }, 'UNSUPPORTED_MEDIA_TYPE_ERROR'],
+      ['plain text', { contentType: PLAIN_TEXT, payload: toForm(form) }, 'UNSUPPORTED_MEDIA_TYPE_ERROR'],
+      ['no body', { contentType: null }, 'UNSUPPORTED_MEDIA_TYPE_ERROR'],
+      ['a code longer than its field', { payload: toForm({ ...form, code: 'x'.repeat(SCHEMA_LIMITS.authorizationCodeMaxLength + 1) }) }, 'VALIDATION_ERROR'],
+      ['a user longer than its field', { payload: toForm({ ...form, user: 'x'.repeat(SCHEMA_LIMITS.formNameMaxLength + 1) }) }, 'VALIDATION_ERROR'],
+      ['two codes', { payload: `${toForm(form)}&${toForm({ code: randomToken() })}` }, 'VALIDATION_ERROR'],
+    ];
+    const responses = await Promise.all(requests.map(([, request]) => postCallback(fastify, mock, request)));
+
+    assert.deepEqual(
+      responses.map((response, index) => [requests[index][0], describeRedirect(response), response.headers[HEADER.SET_COOKIE]]),
+      requests.map(([name, , code]) => [name, redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?error=${code}`), undefined]),
+    );
+    assert.deepEqual(mock.requests, []);
+  });
+});
+
 describe('POST /api/v1/auth/login-dev without a database', () => {
   test('is not there outside dev mode: a request of this machine gets the 404 of an unknown path', async (t) => {
     const fastify = await buildApp(t);
@@ -380,7 +579,7 @@ describe('POST /api/v1/auth/login-dev without a database', () => {
 });
 
 describe('routes of signing in at the start and in the docs', () => {
-  test('say in one info line which providers sign in and whether the Mini App, the sign-in of a native app and the dev sign-in are on, and warn in prod when nobody can sign in, a native app without a provider among them', async (t) => {
+  test('say in one info line which providers sign in and whether the Mini App, the sign-in of a native app, that of the apps of Apple and the dev sign-in are on, and warn in prod when nobody can sign in, a native app or the key of Apple without a provider among them, but not while the apps of Apple can', async (t) => {
     const mock = await createMockProvider(t);
     const runs = [
       ['prod, no provider', {}],
@@ -389,6 +588,8 @@ describe('routes of signing in at the start and in the docs', () => {
       ['prod, the bot of the Mini App alone', { env: TELEGRAM_BOT_ENV }],
       ['prod, google and a native app', { env: { ...GOOGLE_ENV, ...NATIVE_ENV } }],
       ['prod, a native app alone', { env: NATIVE_ENV }],
+      ['prod, the apps of Apple alone', { env: APPLE_APPS_ENV }],
+      ['prod, the key of Apple without a client id or an app', { env: APPLE_KEY_ENV }],
     ];
     const sinks = await Promise.all(runs.map(async ([, options]) => {
       const sink = createLogSink();
@@ -405,8 +606,10 @@ describe('routes of signing in at the start and in the docs', () => {
       describeSignIn({ isMiniAppOn: true }),
       describeSignIn({ providers: ['google'], isNativeOn: true }),
       describeSignIn({ isNativeOn: true }),
+      describeSignIn({ isAppleNativeOn: true }),
+      describeSignIn({}),
     ]);
-    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], [], [], [], [LOG_LEVEL.WARN]]);
+    assert.deepEqual(sinks.map((sink) => findLogLines(sink, NOBODY_MESSAGE).map((line) => line.level)), [[LOG_LEVEL.WARN], [], [], [], [], [LOG_LEVEL.WARN], [], [LOG_LEVEL.WARN]]);
   });
 
   test('are in the docs of dev mode: the start and the callback of a provider with credentials by their query and one redirect, without HEAD, and the dev sign-in by its body', async (t) => {
@@ -444,6 +647,26 @@ describe('routes of signing in at the start and in the docs', () => {
     assert.deepEqual(urls.map((url) => Object.keys(paths[url].post.requestBody.content['application/json'].schema.properties)), [
       ['code', 'codeVerifier'],
       ['refreshToken'],
+    ]);
+  });
+
+  test('are in the docs of dev mode with a provider that posts its answer and the apps of Apple: the POST of the callback beside its GET by its form under the media type of a form, 303 and the 302 of a failure, and the sign-in of an app by its body beside the refresh of the body, without the exchange of a deep link', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock, env: { ...DEV_ENV, APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_ID } });
+    const { paths } = (await fastify.inject('/docs/json')).json();
+    const { post } = paths[APPLE_CALLBACK_URL];
+    const form = post.requestBody.content[MEDIA_TYPE.FORM_URLENCODED].schema;
+
+    assert.deepEqual(Object.keys(paths[APPLE_CALLBACK_URL]), ['get', 'post']);
+    assert.deepEqual(Object.keys(post.requestBody.content), [MEDIA_TYPE.FORM_URLENCODED]);
+    assert.deepEqual([Object.keys(form.properties), form.required], [['code', 'state', 'error', 'user'], undefined]);
+    assert.deepEqual(Object.keys(post.responses), ['302', '303']);
+    assert.deepEqual([APPLE_NATIVE_URL, TOKEN_URL, `${TOKEN_URL}/refresh`].map((url) => Object.keys(paths[url] ?? {})), [['post'], [], ['post']]);
+    assert.deepEqual(Object.keys(paths[APPLE_NATIVE_URL].post.requestBody.content['application/json'].schema.properties), [
+      'bundleId',
+      'authorizationCode',
+      'firstName',
+      'lastName',
     ]);
   });
 });

@@ -720,7 +720,8 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
 ## Add an OIDC provider
 
 A provider is a record of `PROVIDERS` in `src/config/oauth.js`, and must give the authorization code flow with PKCE
-(`S256`) and an `id_token` from its token endpoint. Copy `google` or `telegram`.
+(`S256`), or the nonce, and an `id_token` from its token endpoint. Copy `google` or `telegram`; `apple` shows the
+optional keys.
 
 1. **The record**, in the order of the sign-in buttons; `<issuer>/.well-known/openid-configuration` gives the URLs and
    the auth methods:
@@ -753,6 +754,11 @@ A provider is a record of `PROVIDERS` in `src/config/oauth.js`, and must give th
    - `claims.subject` (required) is a stable id; `firstName` and `lastName` may list claims, the first usable wins.
    - With `claims.picture`, `pictureHosts` names the hosts of the picture and its redirects, and the worker copies it
      into an empty avatar; `pictureSize` (`{ pattern, replacement }` with `{size}`) asks for the size of the avatar.
+   - Optional, as `apple` sets them: `isPkceSupported: false` binds the code by the nonce; `isOpenidOmitted: true`, a
+     scope without `openid` for a provider that gives the `id_token` anyway; `responseMode: RESPONSE_MODE.FORM_POST`
+     with `formName` (the field of the form and the paths of the names in its JSON); `clientSecretJwt` (`{ audience, ttl }`,
+     with `_TEAM_ID`, `_KEY_ID` and `_PRIVATE_KEY` in place of `_CLIENT_SECRET`); `revocationUrl` revokes the refresh
+     token of each client when the user is deleted.
 
    **`isEmailVerified` names only a claim by which the provider vouches that the person owns the address:** a confirmed
    email signs into the account that holds it, and an address of `APP_ADMIN_EMAILS` makes an admin.
@@ -838,6 +844,13 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   record in `src/config/oauth.js` (when `miniApp` names it, `miniApp: null` or the Mini App sign-in removed first: its
   route stays), its lines in `.env.example`, then the tests `npm test` names. Its `user_identities` rows stay and sign
   nobody in.
+- **Sign in with Apple** is off while `APP_OAUTH_APPLE_*` is empty: its routes are `404`, the apps' sign-in too. Gone:
+  the record `apple` and `appleNative` of `src/config/oauth.js`, `assertAppleNative()` and `exchangeAppCode()` of
+  `src/core/auth/oauth/provider.js`, `src/core/auth/apple.js`, the route of `src/routes/v1/auth/` with
+  `APPLE_NATIVE_PATH`, `postAppleNative` and its schema, `--apple` of `scripts/keygen.js`, and the tests that name them.
+  The keys a record may set stay for another provider. While `provider_tokens` holds a token of `apple` or a task
+  `provider.token_revoke` of it waits, keep the record with `_TEAM_ID`, `_KEY_ID` and `_PRIVATE_KEY`: the worker finds
+  it by its id, and the key alone revokes; without `_CLIENT_ID` its web sign-in is off.
 - **The Telegram Mini App sign-in** is off while `config.oauth.miniApp` is `null` or `APP_TELEGRAM_BOT_*` is empty:
   its route is `404`. Gone: `miniApp` of `src/config/oauth.js` with `assertMiniApp()` of
   `src/core/auth/oauth/provider.js`, `initDataMaxLength` of `SCHEMA_LIMITS`, `src/core/auth/mini-app.js` (the picture
@@ -876,7 +889,7 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
 - **Push** is off while `APP_PUSH_*` is empty: no push rows, and its routes but `DELETE /api/v1/notifications/push` are
   `404`. A provider goes with its record, its settings and its routes. All of push goes with
   `channels/{push,fan-out}.js`, `providers/{fcm,web-push,push}.js` and `push-subscription.js` of
-  `src/core/notification/`, `src/utils/{jwt,web-push}.js`, `PUSH` of `NOTIFICATION_CHANNEL`, `FCM` and `WEBPUSH` of
+  `src/core/notification/`, `src/utils/web-push.js`, `PUSH` of `NOTIFICATION_CHANNEL`, `FCM` and `WEBPUSH` of
   `NOTIFICATION_PROVIDER` and what names them (`FAN_OUT_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`), the `push` of
   each template, the push routes of `src/routes/v1/notifications/` with their service functions and the push preview of
   `src/routes/v1/dev/`, `push` of `src/config/notification.js`, `APP_PUSH_*` with their formats and the `--fcm` and
@@ -897,8 +910,9 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `isClientErrorStatus()` of `src/core/http/index.js`, `REQUEST_IN_PROGRESS`, `IDEMPOTENCY_KEY_REUSED`,
   `IDEMPOTENCY_KEY`, the `idempotency` of `POST /api/v1/groups`, the idempotency keys in the eviction advice of
   `src/core/health/index.js`, `tests/helper/idempotency.js` and the tests that name them.
-- **The sign-in of native apps** is off while `APP_NATIVE_REDIRECT_URIS` is empty: `/api/v1/auth/token` and
-  `/token/refresh` are `404`. Gone: `native` of `src/config/oauth.js` with `assertNative()`, `CODE_VERIFIER_*` and
+- **The sign-in of native apps** is off while `APP_NATIVE_REDIRECT_URIS` is empty: `/api/v1/auth/token` is `404`,
+  and `/token/refresh` too unless `APP_OAUTH_APPLE_BUNDLE_IDS` lists an app, whose sign-in keeps `postTokenRefresh`
+  with its schema, `TOKEN` of `AUTH_ROUTE`, `readBodyRefreshLimitKey()` and `refreshTokenMaxLength`. Gone: `native` of `src/config/oauth.js` with `assertNative()`, `CODE_VERIFIER_*` and
   `toCodeChallenge()` beyond the provider's own use in `src/core/auth/oauth/provider.js`, the native mode of
   `src/core/auth/oauth/flow.js`, `src/core/auth/sign-in-code.js`, `signInForNativeApp()` of `account.js`, `postToken`,
   `postTokenRefresh` and their schemas, `TOKEN` of `AUTH_ROUTE`, `readBodyRefreshLimitKey()`, `refreshTokenMaxLength`,
