@@ -49,6 +49,15 @@ const PREFIX_REGEXP = /^\/[^/]+(?:\/[^/]+)*$/;
 
 const PROPERTY_NAMES_KEYWORD = 'propertyNames';
 
+// The path syntax of find-my-way, the router of Fastify: "::" is a colon, a "?" after the last parameter makes it optional,
+// a name runs up to its regexp, a static part ("-" or "."), the next segment or the end, and "*" names none.
+const OPTIONAL_PARAMETER_REGEXP = /(\/:[^/()]*?)\?(\/?)/;
+const OPTIONAL_PARAMETER_REPLACEMENT = '$1$2';
+const PARAMETER_REGEXP = /(?:[^:]|::)*:(?!:)([^(./-]*)/y;
+const PARAMETER_REGEXP_OPEN = '(';
+const REGEXP_ESCAPE = '\\';
+const PARENTHESIS_DEPTHS = Object.freeze({ '(': 1, ')': -1 });
+
 // The hooks Fastify reads from the options of a route.
 const ROUTE_HOOK_NAMES = Object.freeze([
   'onRequest',
@@ -279,9 +288,58 @@ function assertResponse(routeOptions) {
   }
 }
 
+// As find-my-way closes the regexp of a parameter: at the parenthesis that balances its own, past what a backslash escapes.
+function skipParameterRegexp(path, start) {
+  if (path[start] !== PARAMETER_REGEXP_OPEN) {
+    return start;
+  }
+
+  let depth = 1;
+  let index = start + 1;
+
+  while (depth > 0 && index < path.length) {
+    if (path[index] === REGEXP_ESCAPE) {
+      index += 2;
+    } else {
+      depth += PARENTHESIS_DEPTHS[path[index]] ?? 0;
+      index += 1;
+    }
+  }
+
+  return Math.min(index, path.length);
+}
+
+function readPathParameters(url) {
+  const path = url.replace(OPTIONAL_PARAMETER_REGEXP, OPTIONAL_PARAMETER_REPLACEMENT);
+  const names = [];
+
+  PARAMETER_REGEXP.lastIndex = 0;
+
+  let match = PARAMETER_REGEXP.exec(path);
+
+  while (match !== null) {
+    names.push(match[1]);
+    PARAMETER_REGEXP.lastIndex = skipParameterRegexp(path, PARAMETER_REGEXP.lastIndex);
+    match = PARAMETER_REGEXP.exec(path);
+  }
+
+  return names;
+}
+
+// Without a field in the params schema any text reaches the handler: a malformed id fails there, a 500 with an alert in
+// place of the 404 the validator answers.
+function assertPathParameters(routeOptions) {
+  const properties = routeOptions.schema?.params?.properties;
+  const undeclared = readPathParameters(routeOptions.url).find((name) => !isObject(properties) || !Object.hasOwn(properties, name));
+
+  if (undeclared !== undefined) {
+    throw new Error(`${formatRoute(routeOptions)} has the path parameter "${undeclared}", which the properties of its params schema do not name: declare it, such as by .params() of createSchema(), so that a malformed value is a 404 and never reaches the handler`);
+  }
+}
+
 export function assertRouteContract(routeOptions) {
-  if (!isObject(routeOptions)) {
-    throw new TypeError('assertRouteContract(routeOptions) requires the options of a route');
+  if (!isObject(routeOptions) || !isString(routeOptions.url)) {
+    throw new TypeError('assertRouteContract(routeOptions) requires the options of a route, with its url');
   }
 
   assertSecurity(routeOptions);
@@ -289,6 +347,8 @@ export function assertRouteContract(routeOptions) {
   if (routeOptions.websocket !== true) {
     assertResponse(routeOptions);
   }
+
+  assertPathParameters(routeOptions);
 }
 
 function readPartSchemas(part) {

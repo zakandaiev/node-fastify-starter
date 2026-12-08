@@ -47,6 +47,7 @@ const LIMIT_OUT_OF_REACH = 'has security.rateLimit and is out of reach of the ra
 const SECURITY_FORM = 'requires security: { auth: true } or, for a public route, security: { auth: false }';
 const LIMIT_FORM = 'security.rateLimit requires false, or { max, window } with an optional ban, and key or bodyKey';
 const NO_RESPONSE = /has no response schema/;
+const UNDECLARED_ROOM = 'has the path parameter "roomId", which the properties of its params schema do not name: declare it, such as by .params() of createSchema(), so that a malformed value is a 404 and never reaches the handler';
 
 // What @fastify/websocket and Fastify refuse themselves.
 const GET_ONLY = 'websocket handler can only be declared in GET method';
@@ -324,6 +325,15 @@ describe('assertRouteContract: a socket route', () => {
     [undefined, ...MALFORMED_FLAGS].forEach((websocketFlag) => {
       assert.throws(() => assertRouteContract(createSocketRoute({ websocket: websocketFlag })), NO_RESPONSE, String(websocketFlag));
     });
+  });
+
+  test('requires a params schema that declares each parameter of the path of a socket route too', () => {
+    const url = `${SOCKET_URL}/:roomId`;
+    const params = { type: 'object', properties: { roomId: { type: 'string', maxLength: 36 } } };
+
+    assert.throws(() => assertRouteContract(createSocketRoute({ url })), { message: `Route GET ${url} ${UNDECLARED_ROOM}` });
+    assert.throws(() => assertRouteContract(createSocketRoute({ url, schema: { querystring: AFTER_QUERY } })), { message: `Route GET ${url} ${UNDECLARED_ROOM}` });
+    assert.doesNotThrow(() => assertRouteContract(createSocketRoute({ url, schema: { params } })));
   });
 });
 

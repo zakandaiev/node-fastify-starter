@@ -10,9 +10,9 @@ chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks
 
 ## Who it is for
 
-- A browser frontend on the origin of the API (`/api/v1`).
+- A browser frontend on the origin of the API (`/api/v1`), and iOS or Android apps.
 - Sign-in through Google, Telegram, Apple or another OIDC provider, or from a Mini App of your Telegram bot.
-- Data in MariaDB 12.3 or newer. Redis only speeds things up: the app keeps working without it.
+- Data in MariaDB 12.3 or newer. Redis 8 only speeds things up: the app keeps working without it.
 - Code to read end to end: SQL by hand, JSON Schema in `.js` files, nothing generated at build or run time.
 
 Left out on purpose:
@@ -34,6 +34,9 @@ cd node-fastify-starter
 npm ci
 npm run keygen   # run it twice: a different key for each APP_JWT_* line
 ```
+
+Make it yours: set `name`, `version` and `description` in `package.json` (the name is the app's name in notifications,
+Swagger and Redis keys) and the API key `prefix` in `src/config/api-key.js`.
 
 Create `.env` (`.env.example` lists every variable):
 
@@ -72,7 +75,8 @@ npm run dev          # http://localhost:4173, restarts on a change of the code, 
 MariaDB sets its password and database only on a first start, into an empty volume. If that start ends unhealthy
 (`docker compose logs mariadb`), or you change them, run `docker compose down --volumes` and start again.
 
-In another bash terminal (Git Bash or WSL on Windows), sign in as `APP_ADMIN_EMAILS` (dev mode, this machine only):
+In another bash terminal (Git Bash when Node runs on Windows), sign in as `APP_ADMIN_EMAILS` (dev mode, this machine
+only):
 
 ```bash
 curl -s http://localhost:4173/api/v1/auth/login-dev \
@@ -173,7 +177,7 @@ how to grow it.
   language, a background task, a job, a sign-in provider, an alert channel, an SMS provider, removing a feature, a
   backup.
 - [SECURITY.md](docs/SECURITY.md): what is protected, what is not, what the proxy in front must do.
-- [FRONTEND.md](docs/FRONTEND.md): the contract for a browser frontend.
+- [FRONTEND.md](docs/FRONTEND.md): the contract for a browser frontend and native apps.
 - [CORE-API.md](docs/CORE-API.md): the exports of `src/core` and `src/utils`.
 - [adr/](docs/adr/): the decisions, each with its reason.
 

@@ -671,10 +671,12 @@ export function readAppleNativeSchema(settings) {
     .meta({
       tags: ['Auth'],
       summary: `Sign in by the credential of the ${settings.provider.name} sheet of an app`,
-      description: 'There while config.oauth.appleNative lists an app and the key that signs its client secret is set. Takes the authorizationCode the sheet of Sign in with Apple gave the app, and the name it gave at the first consent; exchanges the code as that app, signs in to the identity of the person, the one the sign-in on the web finds too, and makes a user for one nobody holds; answers the pair of a native app in the body, with no cookie, for POST /auth/token/refresh. AUTHENTICATION_ERROR: the code is spent, has expired or was issued to another app: show the sheet again. AUTHORIZATION_ERROR: the user is blocked',
+      description: 'There while config.oauth.appleNative lists an app and the key that signs its client secret is set. Takes the authorizationCode the sheet of Sign in with Apple gave the app, and the name it gave at the first consent; exchanges the code as that app, signs in to the identity of the person, the one the sign-in on the web finds too, and makes a user for one nobody holds; answers the pair of a native app in the body, with no cookie, for POST /auth/token/refresh. AUTHENTICATION_ERROR: the code is spent, has expired or was issued to another app: show the sheet again. AUTHORIZATION_ERROR: the user is blocked. CONTACT_TAKEN: another account holds the email unconfirmed, or as an admin address no provider confirmed, so nothing was merged or created',
     })
     .body(['bundleId', 'authorizationCode', 'firstName', 'lastName'], { required: ['bundleId', 'authorizationCode'] })
     .response(HTTP_STATUS.OK, { data: TOKEN_KEYS })
+    .response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.CONTACT_TAKEN] })
+    .response(HTTP_STATUS.BAD_GATEWAY)
     .defaultResponses()
     .build();
 }

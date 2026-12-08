@@ -11,8 +11,8 @@ Redis can restart, evict keys, fail over to a replica that lags, or be down; wha
 ## Decision
 
 - MariaDB holds the truth. Redis 8 (`ioredis`) holds only what the app can lose: the query cache, rate limit counters,
-  session marks, the dedupe and throttle of alerts, the wakes of the worker and of the streams, and the message of
-  revoked sessions.
+  session marks, the dedupe and throttle of alerts, idempotency records, the wakes of the worker and of the streams,
+  and the message of revoked sessions.
 - The API and the worker start without Redis. Every call goes through `runRedisSafely()`, which returns `REDIS_FAILURE`
   instead of throwing, and a command is cut after `config.redis.commandTimeout` (1 s).
 - Every key starts with `<APP_NAME>:<APP_DATABASE_NAME>:`. The main Redis runs with `maxmemory-policy noeviction`, and

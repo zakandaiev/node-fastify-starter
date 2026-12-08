@@ -80,6 +80,9 @@ const MINUTE_MS = convertStringToMs('1m');
 const SETTINGS_URL = '/settings/notifications';
 const REPLY_FAILED_MESSAGE = 'Telegram reply not sent';
 
+// The clock may step back between two readings, as that of a WSL machine does by a second or two.
+const CLOCK_TOLERANCE_MS = 5000;
+
 const LINKED_KEY_PREFIX = 'telegram-linked:';
 const UNLINKED_KEY_PREFIX = 'telegram-unlinked:';
 const UNDELIVERABLE_KEY_PREFIX = 'telegram-undeliverable:';
@@ -363,7 +366,10 @@ function readReplyTexts(receiver) {
 }
 
 function assertWithin(moment, { startedAt, endedAt }) {
-  assert.ok(moment instanceof Date && moment >= startedAt && moment <= endedAt, `${inspect(moment)} is not between ${startedAt.toISOString()} and ${endedAt.toISOString()}`);
+  const earliest = toDate(startedAt.getTime() - CLOCK_TOLERANCE_MS);
+  const latest = toDate(endedAt.getTime() + CLOCK_TOLERANCE_MS);
+
+  assert.ok(moment instanceof Date && moment >= earliest && moment <= latest, `${inspect(moment)} is not between ${earliest.toISOString()} and ${latest.toISOString()}`);
 }
 
 // The moment the notices of an unlink name, within the window of the request or the update that unlinked the chat.
@@ -665,7 +671,7 @@ describe('POST /api/v1/webhooks/telegram: /start of a deep link', { skip: SKIP }
 
     assert.notEqual(first.chatId, second.chatId);
     assert.equal(secondRow.telegram_chat_id, second.chatId);
-    assert.ok(secondRow.telegram_linked_at >= firstRow.telegram_linked_at, inspect(secondRow.telegram_linked_at));
+    assert.ok(secondRow.telegram_linked_at.getTime() >= firstRow.telegram_linked_at.getTime() - CLOCK_TOLERANCE_MS, inspect(secondRow.telegram_linked_at));
     assert.deepEqual((await readRecords(fastify, device.userId)).map(([, , meta]) => meta.isChanged), [true, true]);
     assert.deepEqual(await readMessages(fastify, device.userId), [
       ...describeLinkedMessages(first.update, firstRow.telegram_linked_at.toISOString(), [

@@ -6,8 +6,8 @@ Accepted
 
 ## Context
 
-The app grows by modules that copy the example one. Without a fixed place for each kind of code and one direction of
-imports, logic gets written twice and the core starts to depend on a module.
+The app grows by modules that `npm run make:module` writes. Without a fixed place for each kind of code and one
+direction of imports, logic gets written twice and the core starts to depend on a module.
 
 ## Decision
 

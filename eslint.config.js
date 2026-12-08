@@ -28,6 +28,7 @@ const COMMONJS_GLOBALS = Object.fromEntries(
 );
 
 const ENV_MESSAGE = 'process.env belongs to src/config/env.js only: read values from config (fastify.config or the context).';
+const RANDOM_MESSAGE = 'Math.random() is not a CSPRNG: take random values from #utils/random.js.';
 
 const AIRBNB_RESTRICTED_SYNTAX = [
   {
@@ -48,16 +49,24 @@ const AIRBNB_RESTRICTED_SYNTAX = [
   },
 ];
 
+function toMemberSelectors(object, property) {
+  return [
+    `MemberExpression[object.name="${object}"][property.name="${property}"]`,
+    `MemberExpression[object.name="${object}"][property.value="${property}"]`,
+    `MemberExpression[object.property.name="${object}"][property.name="${property}"]`,
+    `VariableDeclarator[init.name="${object}"] > ObjectPattern > Property[key.name="${property}"]`,
+    `VariableDeclarator[init.property.name="${object}"] > ObjectPattern > Property[key.name="${property}"]`,
+    `AssignmentPattern[right.name="${object}"] > ObjectPattern > Property[key.name="${property}"]`,
+    `AssignmentExpression[right.name="${object}"] > ObjectPattern > Property[key.name="${property}"]`,
+  ];
+}
+
 const ENV_RESTRICTED_SYNTAX = [
-  'MemberExpression[object.name="process"][property.name="env"]',
-  'MemberExpression[object.name="process"][property.value="env"]',
-  'MemberExpression[object.property.name="process"][property.name="env"]',
-  'VariableDeclarator[init.name="process"] > ObjectPattern > Property[key.name="env"]',
-  'VariableDeclarator[init.property.name="process"] > ObjectPattern > Property[key.name="env"]',
-  'AssignmentPattern[right.name="process"] > ObjectPattern > Property[key.name="env"]',
-  'AssignmentExpression[right.name="process"] > ObjectPattern > Property[key.name="env"]',
+  ...toMemberSelectors('process', 'env'),
   'ImportExpression[source.value=/^(node:)?process$/]',
 ].map((selector) => ({ selector, message: ENV_MESSAGE }));
+
+const RANDOM_RESTRICTED_SYNTAX = toMemberSelectors('Math', 'random').map((selector) => ({ selector, message: RANDOM_MESSAGE }));
 
 const ENV_RESTRICTED_IMPORTS = ['node:process', 'process'].map((name) => ({
   name,
@@ -103,7 +112,7 @@ function toDynamicImport({ regex, message }) {
 }
 
 function restrictImports(patterns = [], options = {}) {
-  const { syntax = [...AIRBNB_RESTRICTED_SYNTAX, ...ENV_RESTRICTED_SYNTAX], paths = ENV_RESTRICTED_IMPORTS } = options;
+  const { syntax = [...AIRBNB_RESTRICTED_SYNTAX, ...RANDOM_RESTRICTED_SYNTAX, ...ENV_RESTRICTED_SYNTAX], paths = ENV_RESTRICTED_IMPORTS } = options;
   const allPatterns = [PARENT_IMPORT, ...patterns];
 
   return {
@@ -179,7 +188,7 @@ export default [
   },
   {
     files: ['src/config/env.js'],
-    rules: restrictImports([ROOT_IMPORT, CONFIG_LAYER], { syntax: AIRBNB_RESTRICTED_SYNTAX, paths: [] }),
+    rules: restrictImports([ROOT_IMPORT, CONFIG_LAYER], { syntax: [...AIRBNB_RESTRICTED_SYNTAX, ...RANDOM_RESTRICTED_SYNTAX], paths: [] }),
   },
   {
     files: [`scripts/**/${JS_FILES}`],

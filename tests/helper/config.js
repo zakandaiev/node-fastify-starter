@@ -9,7 +9,8 @@ import { parseEnv as parseEnvText } from 'node:util';
 
 const ENV_QUOTES = Object.freeze(['', '"', '\'']);
 
-// Addresses of the local wdt modules; a real environment (.env, CI) overrides them.
+// Fallbacks for a run without these variables: ports beside the usual 3306 and 6379 keep such a run off a server of
+// another project. .env and the environment, as in CI, override them.
 const SERVICE_ENV = Object.freeze({
   APP_DATABASE_HOST: '127.0.0.1',
   APP_DATABASE_PORT: '3307',

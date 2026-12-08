@@ -63,6 +63,7 @@ const NOTE_SCHEMA = createSchema(NOTE_SOURCE)
 const ID_SCHEMA = createSchema(NOTE_SOURCE).response(HTTP_STATUS.OK, { data: ['id'] }).build();
 const SAVED_SCHEMA = createSchema(NOTE_SOURCE).response(HTTP_STATUS.OK, { data: ['id', 'title'] }).build();
 const BARE_SCHEMA = createSchema(NOTE_SOURCE).response(HTTP_STATUS.OK).build();
+const ROOM_SCHEMA = Object.freeze({ params: { type: 'object', properties: { room: { type: 'string' } } } });
 
 const NOTE_ADD = 'note.add';
 const NOTE_SAVED = 'note.saved';
@@ -96,14 +97,15 @@ function trackClients(t) {
   return clients;
 }
 
-// Redis says every session is alive and the database is down; each socket route is declared on the built app.
-async function openSocketApp(t, sockets, { routes, ...sections } = {}) {
+// Redis says every session is alive and the database is down; each socket route is declared on the built app, with the
+// schema "schemas" gives its url.
+async function openSocketApp(t, sockets, { routes, schemas = {}, ...sections } = {}) {
   const clients = trackClients(t);
   const sink = createLogSink();
   const fastify = await buildOpenApp(t, { ...sections, logger: { level: 'info', stream: sink.stream } });
   const security = { auth: true, rateLimit: fastify.config.rateLimit.routes.stream };
 
-  Object.entries(sockets).forEach(([url, definition]) => fastify.get(url, { websocket: true, security }, defineSocket(definition)));
+  Object.entries(sockets).forEach(([url, definition]) => fastify.get(url, { websocket: true, security, schema: schemas[url] }, defineSocket(definition)));
   routes?.(fastify);
   await fastify.listen({ host: LOOPBACK, port: 0 });
 
@@ -370,7 +372,7 @@ describe('defineSocket: replies and pushes', () => {
       return pong();
     }
 
-    const app = await openSocketApp(t, { [ROOM_URL]: { messages: { [PING]: { schema: ID_SCHEMA, handler: ping } } } });
+    const app = await openSocketApp(t, { [ROOM_URL]: { messages: { [PING]: { schema: ID_SCHEMA, handler: ping } } } }, { schemas: { [ROOM_URL]: ROOM_SCHEMA } });
     const device = createDevice();
     const client = await connect(app, { path: `${SOCKET_URL}/lobby?topic=news`, device });
 

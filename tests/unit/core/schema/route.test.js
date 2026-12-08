@@ -24,7 +24,9 @@ import { pingSchema } from '#root/src/routes/v1/system/controller.js';
 import { buildTestApp, readRequestId } from '#root/tests/helper/app.js';
 import { errorEnvelope, listEnvelope, successEnvelope } from '#schemas/common/envelope.js';
 import { json, nullable } from '#schemas/common/field.js';
+import { idParam } from '#schemas/common/request.js';
 import { mapSeries } from '#utils/async.js';
+import { uuidv7 } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
 import Fastify from 'fastify';
 import fp from 'fastify-plugin';
@@ -246,6 +248,30 @@ function createResponseRoute(response) {
   return createRoute({ schema: { response } });
 }
 
+function createParamsRoute(url, params) {
+  return createRoute({ url, schema: { params, response: { 200: successEnvelope(createItem()) } } });
+}
+
+function declareParams(...keys) {
+  return { type: 'object', properties: Object.fromEntries(keys.map((key) => [key, { type: 'string', maxLength: 36 }])) };
+}
+
+function assertDeclared(routes) {
+  Object.entries(routes).forEach(([url, params]) => {
+    assert.doesNotThrow(() => assertRouteContract(createParamsRoute(url, params)), url);
+  });
+}
+
+function assertUndeclared(routes) {
+  routes.forEach(([url, params, name]) => {
+    assert.throws(
+      () => assertRouteContract(createParamsRoute(url, params)),
+      { name: 'Error', message: `Route GET ${url} ${undeclaredParameterMessage(name)}` },
+      `${url} ${inspect(params)}`,
+    );
+  });
+}
+
 function createDataRoute(data) {
   return createResponseRoute({ 200: successEnvelope(data) });
 }
@@ -318,6 +344,10 @@ function unreadKeyMessage(key) {
 
 function unreadLimitKeyMessage(key) {
   return `security.rateLimit names "${key}", which no limiter reads: it takes max, window, ban, key, bodyKey`;
+}
+
+function undeclaredParameterMessage(name) {
+  return `has the path parameter "${name}", which the properties of its params schema do not name: declare it, such as by .params() of createSchema(), so that a malformed value is a 404 and never reaches the handler`;
 }
 
 function readMax() {
@@ -679,7 +709,7 @@ describe('createRouteHook', () => {
     assert.throws(() => checkRoute(createRoute({ security: { auth: true, scopes: ['groups:write'] } })), { message: `Route GET /api/v1/items: ${unknownScopeMessage('groups:write')}` });
   });
 
-  test('the hook refuses a key of security that no guard reads, a misspelt one or one of a later stage, under a prefix or not, right after the form of security and before the rest it checks, and names the route and the key', () => {
+  test('the hook refuses a key of security that no guard reads, a misspelt one or an unknown one, under a prefix or not, right after the form of security and before the rest it checks, and names the route and the key', () => {
     const checkRoute = createRouteHook(PREFIXES);
     const securities = [
       [{ auth: true, scope: [GROUPS_READ] }, 'scope'],
@@ -2331,9 +2361,9 @@ describe('assertRouteContract: typed data', () => {
     assertRefused({ 'a list of json()': { 200: listEnvelope(json()) } }, NO_TYPED_DATA);
   });
 
-  test('requires the options of a route', () => {
-    [undefined, null, 'GET /api/v1/items', [createRoute()]].forEach((routeOptions) => {
-      assert.throws(() => assertRouteContract(routeOptions), { name: 'TypeError', message: /requires the options of a route/ });
+  test('requires the options of a route, with its url', () => {
+    [undefined, null, 'GET /api/v1/items', [createRoute()], createRoute({ url: undefined }), createRoute({ url: ['/api/v1/items'] })].forEach((routeOptions) => {
+      assert.throws(() => assertRouteContract(routeOptions), { name: 'TypeError', message: /requires the options of a route, with its url/ }, inspect(routeOptions));
     });
   });
 
@@ -2372,6 +2402,78 @@ describe('assertRouteContract: response by media type', () => {
       'no media type': { 200: { content: {} } },
       'untyped Application/JSON': { 200: { content: { 'Application/JSON': { schema: successEnvelope({}) } } } },
     }, NO_TYPED_DATA);
+  });
+});
+
+describe('assertRouteContract: path parameters', () => {
+  test('refuses a parameter of the path that has no params schema or one whose properties do not name it, a name of the prototype too, and names the route and the parameter', () => {
+    assertUndeclared([
+      ['/api/v1/items/:id', undefined, 'id'],
+      ['/api/v1/items/:id', { type: 'object' }, 'id'],
+      ['/api/v1/items/:id', { type: 'object', additionalProperties: { type: 'string', maxLength: 36 } }, 'id'],
+      ['/api/v1/items/:id', { $ref: 'item-params#' }, 'id'],
+      ['/api/v1/items/:id', declareParams('itemId'), 'id'],
+      ['/api/v1/items/:id', declareParams('Id'), 'id'],
+      ['/api/v1/items/:constructor', declareParams('id'), 'constructor'],
+      ['/api/v1/items/:toString', declareParams('id'), 'toString'],
+      ['/api/v1/groups/:groupId/members/:userId', declareParams('groupId'), 'userId'],
+      ['/api/v1/groups/:groupId/members/:userId', declareParams('userId'), 'groupId'],
+    ]);
+  });
+
+  test('takes a route whose params schema declares each parameter of its path, and a path without one', () => {
+    assertDeclared({
+      '/api/v1/items': undefined,
+      '/api/v1/items/:id': idParam('Item id'),
+      '/api/v1/groups/:groupId/members/:userId': declareParams('groupId', 'userId'),
+      '/api/v1/items/:id/copy': freezeDeep(declareParams('id')),
+    });
+  });
+
+  test('takes "::", a colon of the path, and "*", its wildcard, for no parameter', () => {
+    assertDeclared({
+      '/api/v1/time/::now': undefined,
+      '/api/v1/files/*': undefined,
+      '/api/v1/a::b/:id': declareParams('id'),
+      '/api/v1/files/:id/*': declareParams('id'),
+    });
+    assertUndeclared([
+      ['/api/v1/a::b/:id', undefined, 'id'],
+      ['/api/v1/time/:::id', undefined, 'id'],
+    ]);
+  });
+
+  test('reads the name of a parameter up to its regexp, whatever the regexp holds', () => {
+    assertDeclared({
+      '/api/v1/items/:id(^\\d+)': declareParams('id'),
+      '/api/v1/times/:time(^\\d{2}:\\d{2}$)': declareParams('time'),
+      '/api/v1/kinds/:kind(^(?:in|out)$)/:id': declareParams('kind', 'id'),
+      '/api/v1/marks/:mark(^\\)$)/:id': declareParams('mark', 'id'),
+    });
+    assertUndeclared([
+      ['/api/v1/items/:id(^\\d+)', declareParams('id(^\\d+)'), 'id'],
+      ['/api/v1/kinds/:kind(^(?:in|out)$)/:id', declareParams('kind'), 'id'],
+      ['/api/v1/marks/:mark(^\\)$)/:id', declareParams('mark'), 'id'],
+    ]);
+  });
+
+  test('reads several parameters in one segment, split by a static part', () => {
+    assertDeclared({
+      '/api/v1/flights/:from-:to': declareParams('from', 'to'),
+      '/api/v1/files/:name.:extension': declareParams('name', 'extension'),
+      '/api/v1/ranges/:from(^\\d+)-:to(^\\d+)': declareParams('from', 'to'),
+      '/api/v1/pages/:slug.html': declareParams('slug'),
+    });
+    assertUndeclared([
+      ['/api/v1/flights/:from-:to', declareParams('from'), 'to'],
+      ['/api/v1/flights/:from-:to', declareParams('from-:to'), 'from'],
+      ['/api/v1/ranges/:from(^\\d+)-:to(^\\d+)', declareParams('from'), 'to'],
+    ]);
+  });
+
+  test('reads the name of an optional parameter without its "?"', () => {
+    assertDeclared({ '/api/v1/items/:id?': declareParams('id') });
+    assertUndeclared([['/api/v1/items/:id?', declareParams('id?'), 'id']]);
   });
 });
 
@@ -2716,6 +2818,30 @@ describe('route contract in the app', () => {
 
       await assert.rejects(fastify.ready(), reason);
     }));
+  });
+
+  test('a route under /api or /health whose path has a parameter its params schema does not declare makes fastify.get() throw and is not registered; one that declares it answers a malformed value with 404, and a route outside the prefixes takes any', async (t) => {
+    const fastify = await createApp(t);
+    const schema = { response: { 200: successEnvelope(createItem()) } };
+
+    assert.throws(
+      () => fastify.get('/api/v1/items/:id', { schema, security: PUBLIC }, readRow),
+      { name: 'Error', message: `Route GET /api/v1/items/:id ${undeclaredParameterMessage('id')}` },
+    );
+    assert.throws(
+      () => fastify.get('/health/checks/:name', { schema, security: PUBLIC }, readRow),
+      { name: 'Error', message: `Route GET /health/checks/:name ${undeclaredParameterMessage('name')}` },
+    );
+    assert.deepEqual(['/api/v1/items/:id', '/health/checks/:name'].map((url) => fastify.hasRoute({ method: 'GET', url })), [false, false]);
+
+    fastify.get('/api/v1/items/:id', { schema: { ...schema, params: idParam('Item id') }, security: PUBLIC }, readRow);
+    fastify.get('/items/:id', (request) => ({ id: request.params.id }));
+
+    const [found, malformed, free] = await Promise.all([`/api/v1/items/${uuidv7()}`, '/api/v1/items/1', '/items/1'].map((url) => fastify.inject(url)));
+
+    assert.deepEqual([found.statusCode, found.json().data], [200, FILTERED_ROW]);
+    assert.deepEqual([malformed.statusCode, malformed.json().code], [404, 'NOT_FOUND_ERROR']);
+    assert.deepEqual([free.statusCode, free.json()], [200, { id: '1' }]);
   });
 
   test('checks /health and the routes under it', async (t) => {

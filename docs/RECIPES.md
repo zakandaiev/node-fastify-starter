@@ -32,7 +32,7 @@ CREATE TABLE invoices (
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
-  UNIQUE KEY uq_invoices_number (number),
+  UNIQUE KEY uq_invoices_user_number (user_id, number),
   KEY idx_invoices_user (user_id, created_at),
   CONSTRAINT fk_invoices_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin COMMENT='Invoices of users';
@@ -48,7 +48,7 @@ server had to name.
 `src/schemas/entity/invoice.js` feeds validation, Swagger, filters and sorts. Copy `user.js`: `properties`
 (camelCase fields from `#schemas/common/field.js` in the order of the columns, each as long as its column:
 `text('Title', { maxLength: 200 })`), `filters` and `sort` for a list (each order ends with `id`), `unique`
-(`{ [UNIQUE_INDEX.INVOICES_NUMBER]: 'number' }`: a duplicate is `422` on `number`), `example`.
+(`{ [UNIQUE_INDEX.INVOICES_USER_NUMBER]: 'number' }`: a number the user has already is `422` on `number`), `example`.
 
 ### 3. The enums
 
@@ -92,8 +92,9 @@ never from the request.
   `diff()` of `#utils/object.js`, and write only what changed, or return the row as it is.
 - A change of users, their groups or sessions runs in `withTransaction(fn, SESSION_TRANSACTION)`: users locked first
   (`lockUsers()`, `lockAccount()`, `lockActorAndUser()`), rights judged under that lock by `assertActorHolds()`, not
-  by the token.
-- `writeAudit()` in the same transaction, its `meta` without emails or names; Redis, HTTP and mail in `afterCommit()`.
+  by the token, an API key held to its codes by `ceiling: request?.apiKey?.scopes ?? null`.
+- `writeAudit({ …, request })` in the same transaction (the `request` gives its IP and API key), its `meta` without
+  emails or names; Redis, HTTP and mail in `afterCommit()`.
 - A status that ends access is an action that revokes the sessions (`revokeAllSessions()`), not a `PATCH` field.
 
 ### 6. The routes
@@ -101,7 +102,8 @@ never from the request.
 `src/routes/v1/invoices/` serves `/api/v1/invoices`. `index.js` gives each route a schema and a `security`, or the app
 does not start: `fastify.post('/', { schema: postInvoiceSchema, security: { auth: true } }, postInvoice)`.
 `{ auth: false }` is public; `scopes: ['a', 'b']` takes either, `[['a', 'b']]` both; `apiKey: true` beside `scopes` lets
-an [API key](GUIDE.md#910-api-keys) call the route. `controller.js` holds each handler with its schema:
+an [API key](GUIDE.md#910-api-keys) call the route; the handler then passes `request` to the service. `controller.js`
+holds each handler with its schema:
 
 ```js
 export async function postInvoice(request, reply) {
@@ -123,8 +125,8 @@ export const postInvoiceSchema = createSchema(invoiceSchema)
   ([GUIDE](GUIDE.md#62-createquery)).
 - `data` filters what leaves; answer through `reply.ok`, `reply.list`, `reply.created`, `reply.noContent` only.
 - `.defaultResponses()` adds no `409`: `.response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.…] })` names yours.
-- A row of another user is `404`, as is a path id that is no UUID: `.params(['id'])` checks it. Cookies are set after
-  the commit (`deleteMe`).
+- A row of another user is `404`, as is a path id that is no UUID: `.params(['id'])` checks it, and a path parameter
+  it leaves out stops the start. Cookies are set after the commit (`deleteMe`).
 
 ### 7. The tests
 
@@ -139,8 +141,8 @@ the lists kept by hand, as the generator puts the table in them:
 - `tests/unit/enums/table.test.js`; a table a delete of `users` or `groups` reaches, also `USERS_REACH` or
   `GROUPS_REACH` of `tests/integration/core/{cache,db/helper-cache,db/query-cache}.test.js`;
 - a new enum, its test in `tests/unit/enums/`; a value of `UNIQUE_INDEX`, `SCOPE`, `AUDIT_ACTION` or `ERROR_CODE`, its
-  test there (`unique-index`, `auth`, `error-code`); a scope also `SORTED_CATALOG_CODES` of
-  `tests/integration/routes/groups.test.js`; a `unique` map also `tests/unit/core/schema/unique.test.js`.
+  test there (`unique-index`, `auth`, `error-code`); a scope also `SORTED_CATALOG_CODES` and the codes of the catalog
+  test in `tests/integration/routes/groups.test.js`; a `unique` map also `tests/unit/core/schema/unique.test.js`.
 
 ## Add a file field to a route
 
@@ -206,10 +208,11 @@ and `createdAt`. The page side: [FRONTEND](FRONTEND.md#live-updates).
 
 2. **The service** keeps the sockets of its process by room, in a `Map`. `enterRoom({ socket, roomId })` reads the last
    messages of a room the user is in (`user_id` in the `WHERE`, `404` otherwise) and adds the socket;
-   `addRoomMessage({ userId, roomId, text })` inserts the row and, in `afterCommit()`, pushes it to the sockets of the
-   room: `socket.send(ROOM_EVENT.MESSAGE, message)`; `leaveRooms(socket)` drops the socket. That reaches one process:
-   with replicas, publish the room id after the commit on a channel of the module, and let each process read the new
-   rows and push them, as `wakeStreams()` of `src/core/realtime/bus.js` does for the streams.
+   `addRoomMessage({ userId, roomId, text })` checks the room the same way, inserts the row and, in `afterCommit()`,
+   pushes it to the sockets of the room: `socket.send(ROOM_EVENT.MESSAGE, message)`; `leaveRooms(socket)` drops the
+   socket. That reaches one process: with replicas, publish the room id after the commit on a channel of the module,
+   and let each process read the new rows and push them, as `wakeStreams()` of `src/core/realtime/bus.js` does for the
+   streams.
 3. **`controller.js`** holds each handler with its schema right below, then the socket:
 
    ```js
@@ -266,11 +269,12 @@ and `createdAt`. The page side: [FRONTEND](FRONTEND.md#live-updates).
    ```
 
    It needs `auth: true` and a limit of its own. `scopes` and a schema of `params`, `query` or `headers` are checked at
-   the upgrade; a body or response schema stops the start.
+   the upgrade; a body or response schema, or a `:name` of the path its params schema leaves out, stops the start.
 5. **The tests** declare the route on the built app before `listen()` and talk to it through `openSocket()` and
    `upgradeRaw()` of `tests/helper/websocket.js`: copy `tests/unit/core/realtime/socket.test.js`, and
    `tests/integration/realtime/socket.test.js` for a handler that writes. Prove an answer cut by its `200`, the push to
-   another socket of the room, an error frame for invalid `data`, and `404` for a room the user is not in.
+   another socket of the room, an error frame for invalid `data`, and `404` for a room the user is not in, on
+   `room.join` and on `room.say`.
 
 ## Deprecate a route
 
@@ -402,12 +406,14 @@ through the worker ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)
 3. **The event** calls `notify()` inside its `withTransaction()`; `payload.secret` reaches the send alone:
 
    ```js
+   const PAID_KEY_PREFIX = 'invoice-paid:';
+
    await notify({
      to: { userId },
      type: NOTIFICATION_TYPE.INVOICE_PAID,
      payload: { number, amount, secret: { downloadToken } },
      channels: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
-     dedupKey: `invoice-paid:${invoiceId}`,
+     dedupKey: `${PAID_KEY_PREFIX}${invoiceId}`,
    });
    ```
 
@@ -415,8 +421,9 @@ through the worker ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)
    `outbox.stuck_check` reports them.
 4. **The tests**: `tests/unit/core/notification/render.test.js` renders each locale, the example and an empty payload
    (a type without `web`, or with a `null` email, needs a case of its own); the type joins
-   `tests/unit/enums/notification.test.js`; the event writes its rows, none when it fails (`account.test.js`). Dev mode
-   shows the email at `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk`.
+   `tests/unit/enums/notification.test.js`, and with `isMutable: true` the silenced types of
+   `tests/unit/core/notification/recipient.test.js`; the event writes its rows, none when it fails (`account.test.js`).
+   Dev mode shows the email at `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk`.
 
 ## Add a language
 
@@ -504,9 +511,9 @@ gives back.
    ends) and `cancelReason` are fields of the core. The key is unique across every type and stays taken until
    `task.cleanup` deletes the row, 30 days after it ends: each type gets a prefix of its own, as `PICTURE_KEY_PREFIX`
    of `src/core/auth/account.js`. A task of a user goes with the user; `userId: null` for one of nobody.
-4. **The handler**, in the service, takes the payload and the row of its task. Of the repository, `findInvoice(id)`
-   reads `number`, `title` and `accountingId` without `.cache()`, as a worker never reads a cached table, and
-   `lockInvoice(id)` reads `accountingId` `FOR UPDATE`, each `null` for a gone invoice;
+4. **The handler**, in the service, takes the payload and the row of its task. Of the repository,
+   `findInvoiceToExport(id)` reads `number`, `title` and `accountingId` without `.cache()`, as a worker never reads a
+   cached table, and `lockInvoice(id)` reads `accountingId` `FOR UPDATE`, each `null` for a gone invoice;
    `setAccountingId(id, accountingId)` writes it by `updateReturning()`. `OUTBOX_OUTCOME` comes from
    `#core/outbox/drain.js`, `enqueueTask()` and `isTaskClaimed()` from `#core/task/index.js`, `fetchJson()`,
    `findUpstreamError()` and `UpstreamError` from `#core/http/index.js`.
@@ -559,7 +566,7 @@ gives back.
 
    export async function runInvoiceExportTask({ invoiceId }, task) {
      const { accounting } = getContext().config.invoices;
-     const invoice = accounting && await findInvoice(invoiceId);
+     const invoice = accounting && await findInvoiceToExport(invoiceId);
 
      if (!invoice) {
        return { status: OUTBOX_OUTCOME.CANCELLED, reason: accounting ? REASON.INVOICE_GONE : REASON.ACCOUNTING_OFF };
@@ -857,7 +864,7 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   task goes back to `findEnabledProvider()`), `src/core/telegram/init-data.js`, the route of `src/routes/v1/auth/` with
   `MINI_APP_PATH`, `postMiniApp` and its schema, `readMiniAppLimitKey()`, the Mini App of the start lines,
   `signInitData()` of `tests/helper/telegram.js` and the tests that name them. `bodyKey` of `security.rateLimit` stays,
-  and `parseFormText()` while SMS uses it.
+  and `parseFormText()` for `#core/schema/form.js`.
 - **Email notifications** are off while `APP_SMTP_*` is empty: web, SMS, Telegram and push rows only. Gone: `channels/email.js` and
   `email.js` of `src/core/notification/`, the `email` of each template, `EMAIL` of `NOTIFICATION_CHANNEL` and what
   names it (`NOTIFICATION_CHANNELS`, `MESSAGE_FIELDS`, `ACCOUNT_CHANNELS`, your `notify()` calls), the email previews of
@@ -868,24 +875,26 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `user.email_undeliverable`, the link `email` of the config and `isEmailMuted`.
 - **SMS** are off while no `APP_SMS_*` provider is set: the phone code routes are `404`, `DELETE /api/v1/users/me/phone`
   stays. A provider goes with its record, its settings and its id in `failover`. All of SMS goes with
-  `src/core/notification/{sms,report}.js`, `channels/sms.js`, `providers/`, `src/routes/v1/webhooks/`, `SMS` of
-  `NOTIFICATION_CHANNEL` and what names it, `src/enums/notification-provider.js`, `src/core/http/access-token.js`, the
-  template `user.verify_phone`, `PHONE` of `CONTACT_TYPE`, the phone functions of the users service and their routes,
-  `sms`, `tokenRefreshMargin` and `defaultTokenLife` of the config, `typeDailyLimits`, `parseFormText()` once the Mini
-  App sign-in is gone too, `isSmsMuted`; a migration drops `users.phone`, `phone_verified_at` and `is_sms_muted`, and
-  the four delivery columns of `notifications` once Telegram is gone too. While Telegram is there, `providers/` without
-  `twilio.js` and `kyivstar.js`, `src/enums/notification-provider.js` and `src/routes/v1/webhooks/` stay, rid of the
-  SMS providers: the outbox records each Telegram send in `provider` and `provider_message_id`. While push is there,
-  `providers/` without them, `src/enums/notification-provider.js`, `src/core/http/access-token.js`, `tokenRefreshMargin`
-  and `defaultTokenLife` stay.
+  `src/core/notification/{sms,report}.js`, `channels/sms.js`, `providers/`, `src/routes/v1/webhooks/`, `RAW_BODY` and
+  `isRawKept` of `src/core/schema/form.js`, `SMS` of `NOTIFICATION_CHANNEL` and what names it,
+  `src/enums/notification-provider.js`, `src/core/http/access-token.js`, the template `user.verify_phone`, `PHONE` of
+  `CONTACT_TYPE`, the phone functions of the users service and their routes, `sms`, `tokenRefreshMargin` and
+  `defaultTokenLife` of the config, `typeDailyLimits`, `isSmsMuted`; a migration drops `users.phone`,
+  `phone_verified_at` and `is_sms_muted`, and the four delivery columns of `notifications` once Telegram is gone too.
+  While Telegram is there, `providers/` without `twilio.js` and `kyivstar.js`, `src/enums/notification-provider.js` and
+  `src/routes/v1/webhooks/` stay, rid of the SMS providers and their form parser: the outbox records each Telegram send
+  in `provider` and `provider_message_id`. While push is there, `providers/` without them,
+  `src/enums/notification-provider.js`, `src/core/http/access-token.js`, `tokenRefreshMargin` and `defaultTokenLife`
+  stay.
 - **Telegram** is off while `APP_TELEGRAM_BOT_*` is empty: the link route, the webhook and the Mini App sign-in are
   `404`, `DELETE /api/v1/users/me/telegram` stays. The Mini App sign-in goes first. Gone:
   `src/core/notification/telegram.js`, `channels/telegram.js` and `providers/telegram.js`, the `telegram` of each
   template with `user.telegram_linked`, `user.telegram_unlinked` and `user.telegram_undeliverable`, `TELEGRAM` of
   `NOTIFICATION_CHANNEL` and `NOTIFICATION_PROVIDER` and what names it, `src/modules/users/telegram.service.js` with its
-  routes and the webhook's, `scripts/telegram-webhook.js`, `telegram` and the link `telegram` of
-  `src/config/notification.js`, `isTelegramMuted`; a migration drops the `telegram_*` columns and `is_telegram_muted` of
-  `users`. `src/core/telegram/bot-api.js` stays while the alert channel uses it.
+  routes and the webhook's, `scripts/telegram-webhook.js` with `telegram:webhook` of `package.json` and README,
+  `telegram` and the link `telegram` of `src/config/notification.js`, `isTelegramMuted`; a migration drops the
+  `telegram_*` columns and `is_telegram_muted` of `users`. `src/core/telegram/bot-api.js` stays while the alert channel
+  uses it.
 - **Push** is off while `APP_PUSH_*` is empty: no push rows, and its routes but `DELETE /api/v1/notifications/push` are
   `404`. A provider goes with its record, its settings and its routes. All of push goes with
   `channels/{push,fan-out}.js`, `providers/{fcm,web-push,push}.js` and `push-subscription.js` of
@@ -947,9 +956,9 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `assertCodesKept()`, the presets `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration
   drops `verification_codes`.
 - **The worker** sends the email, the SMS, the Telegram messages and the pushes, runs the tasks (the copy of a
-  provider's picture) and the jobs; the inbox needs none. Without it: take `worker` out of `docker-compose.yml` and the
-  stop step of `.github/workflows/ci.yml`; write no row only a worker takes (email, SMS, Telegram and push off, no
-  `claims.picture`), or it stays `pending`; run
+  provider's picture, the revocation of a deleted user's grant) and the jobs; the inbox needs none. Without it: take
+  `worker` out of `docker-compose.yml` and the stop step of `.github/workflows/ci.yml`; write no row only a worker takes
+  (email, SMS, Telegram and push off, no `claims.picture`, no `revocationUrl`), or it stays `pending`; run
   `npm run job -- --name=<job>` from the scheduler of the host, as `src/config/schedule.js` times them. A run records
   itself in `job_runs`, alerts when it fails, and exits with `1` when it failed, was refused or was stopped.
 

@@ -12,7 +12,8 @@ an event that rolled back.
 ## Decision
 
 - Background work is a row written in the transaction of its event: `notify()` writes `notifications`, `enqueueTask()`
-  writes `tasks`, both throw outside a transaction, and a `dedup_key` makes a repeated event write nothing.
+  writes `tasks`, both throw outside a transaction, and a `dedup_key` makes a repeated event write nothing while its
+  rows are kept.
 - Redis only wakes the worker after the commit; the worker also polls every 15 s (`config.worker.pollInterval`). An
   inbox row wakes the user's streams the same way, which read it from the table.
 - The worker (`npm run start:worker`) loads no Fastify. It claims up to 10 rows with `FOR UPDATE SKIP LOCKED` for a

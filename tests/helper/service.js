@@ -11,7 +11,7 @@ const SERVICE_ENV_KEYS = Object.freeze({
   redis: { host: 'APP_REDIS_HOST', port: 'APP_REDIS_PORT' },
 });
 
-// No setting of the app names it: the wdt module, CI and docker-compose.yml all publish MinIO here.
+// No setting of the app names it: CI and docker-compose.yml both publish MinIO here.
 const FIXED_ADDRESSES = Object.freeze({
   minio: Object.freeze({ host: '127.0.0.1', port: 9000 }),
 });

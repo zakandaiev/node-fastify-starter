@@ -83,7 +83,7 @@ describe('getServiceAddress', () => {
     assert.deepEqual(getServiceAddress('redis', env), { host: HOST, port: env.APP_REDIS_PORT });
   });
 
-  test('gives MinIO the address the wdt module, CI and docker-compose.yml publish it at, whatever env says', async (t) => {
+  test('gives MinIO the address CI and docker-compose.yml publish it at, whatever env says', async (t) => {
     const env = await createEnv(t);
 
     assert.deepEqual(getServiceAddress('minio', env), { host: HOST, port: 9000 });

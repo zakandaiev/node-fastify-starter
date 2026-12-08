@@ -26,7 +26,7 @@ export const BUCKET_PREFIX = 'nfs-test-';
 // Calls of a helper at once: a bucket of the tests may hold more objects than one process should open sockets for.
 const CALLS_AT_ONCE = 32;
 
-// The root account of every MinIO of the tests: the wdt module, CI and docker-compose.yml. No test reads APP_S3_*, so the
+// The root account of every MinIO of the tests: CI and docker-compose.yml. No test reads APP_S3_*, so the
 // store a developer's .env names is never reached.
 const MINIO_ACCOUNT = Object.freeze({ accessKeyId: 'minioadmin', secretAccessKey: 'minioadmin' });
 const MINIO_REGION = 'us-east-1';

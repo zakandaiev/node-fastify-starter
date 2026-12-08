@@ -17,6 +17,7 @@ npm-debug.log*
 *.cert
 *.pem
 *.key
+*.p8
 
 # Misc
 __MACOSX

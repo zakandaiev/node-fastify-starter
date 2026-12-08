@@ -33,7 +33,7 @@ import {
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { buildDownApp, REVOKED_MARK } from '#root/tests/helper/session.js';
-import { idParam } from '#schemas/common/request.js';
+import { idParam, pathParams } from '#schemas/common/request.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
 import { pick } from '#utils/object.js';
@@ -58,6 +58,7 @@ const ITEM_BODY = Object.freeze({
   required: ['name'],
   properties: { name: { type: 'string', maxLength: 20 } },
 });
+const ITEM_SCHEMA = Object.freeze({ ...DONE_SCHEMA, params: pathParams({ id: { type: 'string' } }) });
 
 const OWN_POLICY = 'private, max-age=60';
 
@@ -214,11 +215,11 @@ describe('auth plugin: what the guard covers', () => {
 
     await fastify.register(async (scope) => {
       scope.get('/', { schema: DONE_SCHEMA, security: GUARDED }, handler);
-      scope.delete('/:id', { schema: DONE_SCHEMA, security: GUARDED }, handler);
+      scope.delete('/:id', { schema: ITEM_SCHEMA, security: GUARDED }, handler);
       scope.route({
         method: ['PUT', 'PATCH'],
         url: '/:id',
-        schema: DONE_SCHEMA,
+        schema: ITEM_SCHEMA,
         security: GUARDED,
         handler,
       });

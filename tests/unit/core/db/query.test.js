@@ -1001,7 +1001,7 @@ describe('createQuery: a page read by a cursor', () => {
     }));
 
     t.after(() => fastify.close());
-    fastify.get('/api/v1/query-probe/feed/:page', { schema, security: PUBLIC }, (request, reply) => reply.list(pages[Number(request.params.page)]));
+    pages.forEach((page, index) => fastify.get(`/api/v1/query-probe/feed/${index}`, { schema, security: PUBLIC }, (request, reply) => reply.list(page)));
 
     const [first, last] = await Promise.all([0, 1].map((page) => fastify.inject(`/api/v1/query-probe/feed/${page}`)));
 

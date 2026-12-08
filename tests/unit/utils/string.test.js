@@ -1016,7 +1016,7 @@ describe('convertStringToBytes', () => {
   });
 
   test('takes the units exactly as formatBytes() writes them, and nothing around the number and the unit', () => {
-    assertSizeRefused(['5mb', '5Mb', '5kB', '5kb', '5K', '5KiB', '5PB', '5', 'MB', '5 MB ', ' 5MB', '5  MB', '5\tMB', '5 MB', '5 M B']);
+    assertSizeRefused(['5mb', '5Mb', '5kB', '5kb', '5K', '5KiB', '5PB', '5', 'MB', '5 MB ', ' 5MB', '5  MB', '5\tMB', '5\u{A0}MB', '5 M B']);
   });
 
   test('takes a non-negative decimal number only', () => {

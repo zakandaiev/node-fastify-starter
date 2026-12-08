@@ -26,8 +26,9 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
 - **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
   as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
 - **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request and closes
-  the session's streams and sockets at once; Redis and the database both down give `503`. Block and delete through the
-  API: SQL by hand leaves sessions alive up to 10 minutes.
+  the session's streams and sockets at once (in other processes within 10 minutes, if Redis did not take it); Redis
+  and the database both down give `503`. Block and delete through the API: SQL by hand leaves sessions alive up to 10
+  minutes.
 - **[Sign-in](GUIDE.md#96-oidc):** OIDC with PKCE (S256), or the nonce of the flow for Apple, which has no PKCE; no
   passwords; the flow is bound to its browser, a provider link to its session, the landing page to this site. Apple's
   cross-site POST to its callback, taken from `appleid.apple.com` alone, reads no cookie and only sends the browser on
@@ -46,11 +47,11 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
   [stream](GUIDE.md#live-updates) trusts the session, checked before every read, not the token. A socket trusts the
   session, checked at each message and at the beat after a push; its scopes are those of its upgrade.
 - **[Rate limits](GUIDE.md#12-rate-limit)** (`src/config/rate-limit.js`), before auth, by the user of a checked token
-  or the guest's address: a guest 100 a minute, a user 300, a sign-in or refresh route 10 (the Mini App sign-in by the
-  Telegram user of a checked `initData` and the address, the refresh of a native app by the user of the checked token
-  of its body and the address, once the body is parsed), `POST /api/v1/log/error` 20, an
-  open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes count their attempts and caps
-  in the database. A process holds 10 streams and sockets a user and 5,000 in all.
+  or the guest's address: a guest 100 a minute, a user 300, a route that signs in, refreshes, exchanges a code or makes
+  an API key 10 (the Mini App sign-in by the Telegram user of a checked `initData` and the address, the refresh of a
+  native app by the user of the checked token of its body and the address, once the body is parsed),
+  `POST /api/v1/log/error` 20, an open of a stream or a socket 30; past 30 over, a ban with an alert. One-time codes
+  count their attempts and caps in the database. A process holds 10 streams and sockets a user and 5,000 in all.
 - **[Captcha](GUIDE.md#11-guards-in-one-line):** with `APP_RECAPTCHA_SECRET`, a route with `security.captcha` takes a
   request only with an unused reCAPTCHA v3 token of its action, solved on a host of the allowed origins; it is checked
   after the limiter, auth and scopes, before the body. `POST /api/v1/users/me/phone/code` has one.
@@ -69,8 +70,9 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
   no redirect followed; it moves to another session only with the `auth` secret it was made with.
 - **[Input and output](GUIDE.md#7-schemas-one-source-of-truth):** an `/api` or `/health` route without `security` or a
   typed response schema stops the start; JSON is not coerced, unknown keys drop, a body takes 16 KB by default,
-  `pattern` and `format` need `maxLength`; the response schema filters what leaves, the `200` of each message and event
-  what a socket sends; a `5xx` in production hides its error.
+  `pattern` and `format` need `maxLength` (a schema shared by `addSchema()` and the keys of `patternProperties` escape
+  the check); the response schema filters what leaves, the `200` of each message and event what a socket sends; a `5xx`
+  in production hides its error.
 - **[SQL](GUIDE.md#63-the-lexer-and-the-operations-on-sql):** values bind by name, columns come from code; no `?`,
   executable comments, second statement or `LOAD DATA LOCAL`; an unsafe `sql_mode` stops the start.
 - **[Outbound calls](GUIDE.md#13-http-in-and-out):** a URL from outside goes through `fetchExternal()`: allowed hosts,
@@ -216,9 +218,9 @@ at most. **Do:** if abused, put the session id into the key.
 
 ### Unknown paths, preflights, foreign writes, unparsed bodies, files and webhooks are not limited
 
-A `404`, an `OPTIONS`, a write from a foreign `Origin` and a Mini App sign-in whose body fails as `400`, `413` or `415`
-(that route counts once the body is parsed) are answered before the limiter; `GET /upload/<key>` and
-`POST /api/v1/webhooks/*` skip it. **Do:** limit them at the [proxy](#what-it-must-do).
+A `404`, an `OPTIONS`, a write from a foreign `Origin` and a Mini App sign-in or a native refresh whose body fails as
+`400`, `413` or `415` (those routes count once the body is parsed) are answered before the limiter;
+`GET /upload/<key>` and `POST /api/v1/webhooks/*` skip it. **Do:** limit them at the [proxy](#what-it-must-do).
 
 ### The image decoder runs in the process
 
@@ -300,10 +302,12 @@ The API speaks plain HTTP on `127.0.0.1:4173` (`0.0.0.0` in the image); nginx ex
 ## Secrets
 
 Only `APP_*` variables, read by `initEnv()` of `src/config/env.js` from the process and `.env`. `.env`, `*.pem`,
-`*.key` and `*.cert` stay out of git and of the image. A wrong variable stops the start, named without its value.
+`*.key`, `*.p8` and `*.cert` stay out of git and of the image. A wrong variable stops the start, named without its
+value.
 
 Secrets: `APP_JWT_*` (tokens the app accepts), `APP_DATABASE_PASSWORD`, `APP_REDIS_PASSWORD`,
-`APP_CACHE_REDIS_PASSWORD`, `APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_OAUTH_APPLE_PRIVATE_KEY` (signs as the site and every
+`APP_CACHE_REDIS_PASSWORD`, `APP_S3_SECRET_ACCESS_KEY` (reads, writes and deletes every stored file),
+`APP_OAUTH_<ID>_CLIENT_SECRET`, `APP_OAUTH_APPLE_PRIVATE_KEY` (signs as the site and every
 app of its team: revoke the key in the Apple Developer account after a leak, make a new one and set it with its
 `_KEY_ID`), `APP_SMTP_PASSWORD`, `APP_SMS_TWILIO_AUTH_TOKEN` (sends
 SMS on the account's bill and signs its reports: a rotated token changes both, so promote Twilio's secondary token and

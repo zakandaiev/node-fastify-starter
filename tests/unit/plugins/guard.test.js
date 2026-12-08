@@ -22,7 +22,7 @@ import {
   withoutUser,
 } from '#root/tests/helper/guard.js';
 import { buildDownApp, REVOKED_MARK } from '#root/tests/helper/session.js';
-import { idParam } from '#schemas/common/request.js';
+import { idParam, pathParams } from '#schemas/common/request.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
 import fp from 'fastify-plugin';
@@ -49,6 +49,7 @@ const ITEM_BODY = Object.freeze({
   required: ['name'],
   properties: { name: { type: 'string', maxLength: 20 } },
 });
+const ITEM_SCHEMA = Object.freeze({ ...DONE_SCHEMA, params: pathParams({ id: { type: 'string' } }) });
 
 const OUT_OF_REACH = 'has security.scopes and is out of reach of the guard plugin, which guards what is declared after it, in scopes opened after it';
 const AUTH_OUT_OF_REACH = 'has security: { auth: true } and is out of reach of the auth plugin, which guards what is declared after it, in scopes opened after it';
@@ -254,11 +255,11 @@ describe('guard plugin: a route with scopes', () => {
 
     await fastify.register(async (scope) => {
       scope.get('/', { schema: DONE_SCHEMA, security: READ }, handler);
-      scope.delete('/:id', { schema: DONE_SCHEMA, security: READ }, handler);
+      scope.delete('/:id', { schema: ITEM_SCHEMA, security: READ }, handler);
       scope.route({
         method: ['PUT', 'PATCH'],
         url: '/:id',
-        schema: DONE_SCHEMA,
+        schema: ITEM_SCHEMA,
         security: READ,
         handler,
       });

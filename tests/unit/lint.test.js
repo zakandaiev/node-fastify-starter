@@ -14,6 +14,7 @@ const eslint = new ESLint({
 
 const USE = 'export const used = value;';
 const ENV_IMPORT = `import { env as value } from 'node:process';\n\n${USE}`;
+const RANDOM = 'export const value = Math.random();';
 
 const GUARD_RULES = [
   'no-restricted-syntax',
@@ -96,6 +97,30 @@ describe('eslint: process.env', () => {
     assert.deepEqual(await lint('src/config/env.js', 'export const mode = process.env.APP_MODE;'), []);
     assert.deepEqual(await lint('src/config/env.js', ENV_IMPORT), []);
     assert.deepEqual(await lint('src/core/sample.js', `import { argv as value } from 'node:process';\n\n${USE}`), []);
+  });
+});
+
+describe('eslint: Math.random()', () => {
+  test('is forbidden in every form', async () => {
+    const codes = [
+      RANDOM,
+      'export const value = Math[\'random\']();',
+      'export const value = globalThis.Math.random();',
+      'const { random } = Math;\n\nexport const value = random();',
+      'const { random } = globalThis.Math;\n\nexport const value = random();',
+      'export function read({ random } = Math) {\n  return random();\n}',
+      'export function read(source) {\n  let random = source;\n\n  ({ random } = Math);\n\n  return random();\n}',
+    ];
+    const results = await Promise.all(codes.map((code) => lint('src/core/sample.js', code)));
+
+    assert.deepEqual(results, codes.map(() => ['no-restricted-syntax']));
+  });
+
+  test('is forbidden in every block of the config and in src/config/env.js, while the other members of Math are not', async () => {
+    const files = [...BLOCK_FILES, 'src/config/env.js'];
+
+    assert.deepEqual(await lintAll(files, RANDOM), files.map(() => ['no-restricted-syntax']));
+    assert.deepEqual(await lintAll(files, 'export const value = Math.max(1, 2);'), files.map(() => []));
   });
 });
 

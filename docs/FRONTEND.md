@@ -55,7 +55,8 @@ The paged lists (users, groups, members) take `limit`, `offset`, `sort` and filt
 4. `GET /api/v1/auth/me` gives the state: `id` and `scopes`.
 
 `redirect` is a path of the site: one leading `/`, printable ASCII without spaces or `\`, no `.` or `..` segments,
-outside `/auth`. Another lands on `/`; one over 512 characters fails with `VALIDATION_ERROR`.
+outside `/auth`. Another lands on `/`; one over 512 characters fails with `VALIDATION_ERROR`. `/`, `/auth/login` and
+`/auth` are `successPath`, `failurePath` and `signInSection` of `config.oauth`.
 
 `authError` codes:
 
@@ -73,8 +74,9 @@ expired or of another session (refresh and start again).
 
 ## The session
 
-Both tokens are httpOnly cookies. Two readable markers without secrets tell the page what is there: `hasSession` lives
-as the refresh token (30 days, sliding, 90 days at most), `hasAccess` as the access token (10 minutes).
+Both tokens are httpOnly cookies. Two readable markers without secrets, on the path `/`, tell the page what is there:
+`hasSession` lives as the refresh token (30 days, sliding, 90 days at most), `hasAccess` as the access token (10
+minutes).
 
 - **No `hasSession`**: a guest; call neither `/auth/me` nor `/auth/refresh`. SSR redirects a guest by the markers alone.
 - **`hasSession` without `hasAccess`**: refresh before the first request.
@@ -213,8 +215,9 @@ system browser:
 2. On success, `POST /api/v1/auth/apple/native` with `{ "bundleId", "authorizationCode", "firstName", "lastName" }`:
    the bundle id of the app, the `authorizationCode` of the credential as a UTF-8 string, and the `givenName` and
    `familyName` of its `fullName`, which the sheet gives at the first consent alone (send them then, or leave them out).
-   The answer and its errors are those of step 4 of [Native apps](#native-apps): keep the pair and refresh it the same
-   way. A `401` means the code was spent or is over 5 minutes old: show the sheet again.
+   The answer and its errors are those of step 4 of [Native apps](#native-apps), plus `409 CONTACT_TAKEN` and
+   `502 UPSTREAM_ERROR` as in [Signing in](#signing-in): keep the pair and refresh it the same way. A `401` means the
+   code was spent or is over 5 minutes old: show the sheet again.
 3. The person is one for the site and the app: a sign-in with Apple on either reaches the same account.
 
 Deleting the account (`DELETE /api/v1/users/me`) also revokes the grant at Apple, as the App Store asks: the next
@@ -282,7 +285,7 @@ phone works the same way under `/api/v1/users/me/phone` with `{ "phone" }` while
 - `emailUndeliverableAt` of the user is set when the mail server refused the email for good, with a notice in the inbox:
   mail still goes there and a delivery clears it. Show a banner that asks to confirm the address again or to change it.
 
-**A phone** goes in E.164 with its `+` (`+380671234567`; spaces, dots, hyphens and brackets are taken) and comes back
+**A phone** goes in E.164 with its `+` (`+380001234567`; spaces, dots, hyphens and brackets are taken) and comes back
 as `phone`, with `phoneVerifiedAt`; `DELETE /api/v1/users/me/phone` removes it at any time (`204`).
 
 - `delivery` adds `delivered`: the provider reported the SMS reached the phone. `sent` may stay for good, as some
@@ -393,9 +396,10 @@ socket.addEventListener('message', (event) => takeFrame(JSON.parse(event.data)))
 socket.addEventListener('close', (event) => reopenLater(event)); // by the codes below
 ```
 
-- A message is `{ "type", "id", "data" }`. An `id` of 1 to 36 printable ASCII characters (a UUID fits) asks for an
-  answer: one frame with that `id`, `{ "type", "id", "status": "success", "data" }` or an error. Without an `id` only a
-  failure is answered. A push is `{ "type", "status": "success", "data" }`. Answers come in the order of the messages.
+- A message is `{ "type", "id", "data" }`. An `id` of 1 to 36 printable ASCII characters without spaces (a UUID fits)
+  asks for an answer: one frame with that `id`, `{ "type", "id", "status": "success", "data" }` or an error. Without an
+  `id` only a failure is answered. A push is `{ "type", "status": "success", "data" }`. Answers come in the order of
+  the messages.
 - An error frame is `{ "type": "error", "id", … }` with the body of an HTTP error ([Answers](#answers)), and the socket
   stays: show it by `code`. `NOT_FOUND_ERROR` is a type the server does not know yet; `SERVICE_UNAVAILABLE_ERROR`: send
   again later.

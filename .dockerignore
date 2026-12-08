@@ -19,3 +19,4 @@ scripts/templates/
 **/*.cert
 **/*.pem
 **/*.key
+**/*.p8

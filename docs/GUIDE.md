@@ -2,7 +2,7 @@
 
 How the core works: its concepts, conventions and defaults, and how to run it in production. The
 [README](../README.md) runs the starter, [RECIPES](RECIPES.md) makes common changes step by step,
-[FRONTEND](FRONTEND.md) is the browser contract, [SECURITY](SECURITY.md) the threat model, [CORE-API](CORE-API.md)
+[FRONTEND](FRONTEND.md) is the client contract, [SECURITY](SECURITY.md) the threat model, [CORE-API](CORE-API.md)
 lists every export of `src/core` and `src/utils`, and [adr/](adr/README.md) holds the reasons.
 
 ## 1. Philosophy
@@ -15,7 +15,8 @@ lists every export of `src/core` and `src/utils`, and [adr/](adr/README.md) hold
 5. **Fail fast**: a bad `.env`, a weak secret, a database that is unreachable, old or not migrated, a route without a
    response schema or `security` stop the start.
 6. **Every outbound call has a timeout and an alert**; retries belong to the task or job.
-7. **Redis speeds up; the database holds the truth**: without Redis the app is slower, never different.
+7. **Redis speeds up; the database holds the truth**: without Redis the app runs on, slower, with rate limits and the
+   dedupe of alerts per process ([ADR 11](adr/0011-redis-as-an-accelerator.md)).
 8. **The core holds what production apps need**; the rest is an optional module ([§25]).
 9. **What varies is a registry entry** (a sign-in provider, an alert or notification channel, a storage), on when its
    settings exist; the start log lists what is on.
@@ -36,7 +37,9 @@ The tree is in the [README](../README.md).
 
 - **Aliases** (`imports` of `package.json`; never `../`): `#config/`, `#core/`, `#enums/`, `#modules/`, `#schemas/`,
   `#utils/`; `#root/` in `scripts/` and `tests/` only. A new alias goes into `imports`, `paths` of `jsconfig.json` and
-  `ALIAS_MAP` of `eslint.config.js`. Imports end in `.js`; built-ins use `node:`.
+  `ALIAS_MAP` of `eslint.config.js`. Imports end in `.js`; built-ins use `node:`. A `./` import comes after the others:
+  ESLint 10 crashes on that breach of `import/order` (`TypeError: sourceCode.getTokenOrCommentBefore is not a
+  function`) instead of reporting it, and `lint:fix` cannot fix it.
 - **Layers**, enforced by ESLint: `utils` ← `core` ← `modules` ← `routes`, `plugins` with `routes`. `utils` imports
   only `utils`; `config` and `enums` import neither `core` nor `modules`; `schemas` sit between them and `core`.
 - **Names**: files `kebab-case.js`, functions `camelCase`, constants `SCREAMING_SNAKE`, columns `snake_case`, API
@@ -166,12 +169,12 @@ routes of the core.
 
 - A folder holds `index.js` (paths, `security`, limits) and `controller.js` (each handler with its schema right
   below: `patchUser`, `patchUserSchema`).
-- **Every `/api` and `/health` route declares `security` ([§11]) and a response schema whose 2xx (but 204) types
-  `data`, or the start fails.** Typed means `fast-json-stringify` can filter it at every depth: objects list
-  `properties`, arrays type `items`, scalars name a `type`; `{}`, `additionalProperties: true`, an untyped `enum`,
-  `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and stream answers are exempt: they declare
-  `.response(200, { mediaType })`. A socket route declares none: each message has its own
-  ([§15](#live-updates)).
+- **Every `/api` and `/health` route declares `security` ([§11]), each `:name` of its path in its params schema, and
+  a response schema whose 2xx (but 204) types `data`, or the start fails.** Typed means `fast-json-stringify` can
+  filter it at every depth: objects list `properties`, arrays type `items`, scalars name a `type`; `{}`,
+  `additionalProperties: true`, an untyped `enum`, `$ref` and untyped `anyOf`/`oneOf`/`allOf` branches fail. File and
+  stream answers are exempt: they declare `.response(200, { mediaType })`. A socket route declares none: each message
+  has its own ([§15](#live-updates)).
 - Versions are not inherited: `routes/v2/` holds only the endpoints that change, and the old one announces its sunset
   ([RECIPES](RECIPES.md#deprecate-a-route)).
 
@@ -188,17 +191,20 @@ routes of the core.
 - **Overload is `503` with `Retry-After`, never `500`**: a statement timeout, a full pool (10 connections, 50 queued),
   a server out of connections.
 - `affectedRows` of an `UPDATE` counts matched rows. Errors become a `DbError` (no SQL, values masked) of `kind`
-  `unique`, `deadlock`, `timeout` or `overload`.
+  `unique`, `deadlock`, `timeout` or `overload`; the last two are thrown as the `cause` of a
+  `503 SERVICE_UNAVAILABLE_ERROR`, and `findDbError()` finds it in either form.
 - Helpers take camelCase and bump their table's cache version: `upsert`, `insertReturning`, `updateReturning`,
   `deleteByIds`.
 
 **Transactions**:
 
 - `withTransaction(fn, { isolation, retry })` keeps its connection in the context, so repositories join without
-  passing it; a nested call is a savepoint.
+  passing it; a nested call is a savepoint that runs as one statement of the `fn` around it: never await inside it
+  work that `fn` started and has not finished, or both wait until the 30 s cap.
 - **Inside `fn`, only statements of this database**, one at a time. Await side-by-side work together (`Promise.all`),
   never one by one: a rejection nobody holds kills the process. Redis, HTTP, mail and alerts go to `afterCommit(fn)`,
-  which never runs after a rollback.
+  which never runs after a rollback, runs at once outside a transaction and logs a failure without throwing it: work
+  that must not be lost goes to a `notify()` or `enqueueTask()` row inside the transaction.
 - After a lock conflict or a lost connection every later statement fails, even if `fn` caught the error.
 - `retry: true` reruns once after a deadlock or a lock wait timeout. The cap is 30 s: past it nothing commits.
 - Take locks in one order (`users`, then `sessions`) and read a row under its lock before writing it.
@@ -311,8 +317,8 @@ would write what the client never sent.
   and related rows need the id before the insert.
 - **Time: `DATETIME(3)` in UTC**, with `created_at` and `updated_at` on every table; an order by time ends with `id`.
 - Money is `DECIMAL`; a closed list is a `VARCHAR` with a `CHECK`, not an `ENUM`, whose change rebuilds the table.
-- **Name every index, foreign key and table `CHECK`** (`uq_invoices_number`, `fk_invoices_user`): `verify` fails on a
-  name the server numbered; a column `CHECK` takes its column's name.
+- **Name every index, foreign key and table `CHECK`** (`uq_invoices_user_number`, `fk_invoices_user`): `verify` fails
+  on a name the server numbered; a column `CHECK` takes its column's name.
 - Users are deleted for real (their rows cascade; `audit_logs.actor_id` has no foreign key); only a block keeps a
   person out.
 - **Collations**: `utf8mb4` only. Tables default to `utf8mb4_bin`, for machine strings and contacts (codes, statuses,
@@ -323,8 +329,9 @@ would write what the client never sent.
 
 `users`, `user_identities` (an account at a provider), `provider_tokens` (a refresh token to revoke, [§9.11]), `groups`,
 `group_scopes` (codes of `src/enums/scope.js`), `user_groups`, `audit_logs`, `sessions`, `notifications`, `tasks`,
-`job_runs`, `verification_codes`, `push_subscriptions` (the device of a session, [§15](#push)). The seed makes the
-system group `admin`, with full access.
+`job_runs`, `verification_codes`, `sign_in_codes` (the code of a native sign-in, [§9.9]), `api_keys` and
+`api_key_scopes` ([§9.10]), `push_subscriptions` (the device of a session, [§15](#push)). The seed makes the system
+group `admin`, with full access.
 
 ## 7. Schemas: one source of truth
 
@@ -350,12 +357,13 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
 - A list read by a cursor takes `#schemas/common/cursor-pagination.js` for `pagination.js` and `'cursor'` for
   `'offset'`; `build()` fails when a column of a cursor is no field of the list's `data`, since a client reads a cursor
   in the clear, and when the query takes `'cursor'` without such a list.
-- `.params(['id'])` validates the path: an id that is no UUID is `404`; without it the handler gets any string.
+- `.params(['id'])` validates the path ([§5](#routes)): an id that is no UUID is `404`.
 - `.body(keys, { required, isPatch })`; `.defaultResponses()` adds 400, 401, 403, 404, 413, 415, 422, 429, 500 and
   503, and a route declares its own 200 and 409. A step given twice or an unknown field fails at load.
-- Field factories (`#schemas/common/field.js`): `uuid` (lower case only, so an object has one address), `email`,
-  `dateTimeUtc`, `isoDate`, `timeZone`, `url`, `text` (`minLength: 1`, so a field is cleared with `null`),
-  `personName`, `enumOf`, `json` (free JSON, as a named field only), `nullable`, `pickFields`, `omitFields`.
+- Field factories (`#schemas/common/field.js`): `uuid` (lower case only, so an object has one address), `token`,
+  `email`, `phone` (as typed, stored in E.164), `dateTimeUtc`, `isoDate`, `timeZone`, `url`, `text` (`minLength: 1`,
+  so a field is cleared with `null`), `personName`, `enumOf`, `json` (free JSON, as a named field only), `nullable`,
+  `pickFields`, `omitFields`.
 
 **The validator**:
 
@@ -365,7 +373,8 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
   `phone`, `date-time-utc` ([§19]), `person-name`, `time-zone`, `web-push-key` and `web-push-auth` ([§15](#push)).
 - Every number gets a `finite` guard: with coercion `1e400` would pass a `maximum`.
 - `pattern`, `format` and `uniqueItems` run only within `maxLength` or `maxItems`; without them in a request schema the
-  start fails.
+  start fails. A shared schema of `fastify.addSchema()` without them is left ungated, as is the regexp of a
+  `patternProperties` key: give a shared schema its limits, keep a key regexp linear.
 
 **Swagger** (dev mode only): OpenAPI 3.1 at `/docs`, the spec at `/docs/json`, with each route's `security`.
 
@@ -425,7 +434,8 @@ session with two tokens. The client side is in [FRONTEND](FRONTEND.md).
   both in its own storage ([§9.9]); a service uses an API key ([§9.10]).
 - Cookies keep tokens from XSS. `SameSite=Lax`, since a provider returns by a cross-site navigation; the Origin check
   covers the gap ([§11]). `Secure` follows `APP_PROTOCOL=https`. A route sets and clears cookies as its last step, so
-  a 5xx never carries them.
+  a 5xx never carries them. `request.cookies` is `null`, as the plugin runs without its hook: `readCookie()` of
+  `#utils/header.js` reads one.
 - Keys rotate through `APP_JWT_*_SECRET_PREVIOUS`, which only verifies ([SECURITY](SECURITY.md#secrets)).
 
 ### 9.2 Marker cookies
@@ -572,7 +582,9 @@ curl -H "Authorization: Bearer nfs_7Qm…" https://<host>/api/v1/groups
   routes of groups and users have it. Everywhere else, the account (`/me`), `/auth`, `/sessions`, streams, sockets and
   the key routes themselves, a key is the `401` of an unusable token: a key never makes keys or acts as the person.
 - **Scopes**: action codes of the catalog only, no wildcard or `*`, fixed at creation. A request holds those of them the
-  owner's groups grant now, and a write of groups or users is judged by them as its ceiling ([§10]).
+  owner's groups grant now. It has `request.apiKey` (`{ id, scopes }`) and no session (`request.session` is `null`):
+  a write judged by the database, as those of groups and users are ([§10]), passes
+  `ceiling: request?.apiKey?.scopes ?? null` to `assertActorHolds()`, and `writeAudit()` takes the key from `request`.
 - **Checks**: each process keeps a checked key and lets it in for 2 s (`config.auth.registryMemoryTtl`), then reads its
   row and the owner's scopes again. Deleting a key refuses it at once in that process and within 2 s in the others.
   `lastUsedAt` moves at most once an hour (`config.apiKey.touchInterval`).
@@ -662,13 +674,13 @@ fastify.patch('/:id', {
   passes. Both refusals and low scores alert as `warning`.
 - `idempotency: true` (with `auth: true`, on a write under a limit, without `files`) takes an optional
   `Idempotency-Key`: 1 to 255 printable ASCII characters without spaces, one per user action. The first run claims the
-  key of its user; a retry with the same key and request (method, route, params, query, body) gets the first answer for
-  `config.idempotency.ttl` (1 h), a 2xx or a 4xx but 401 and 429. A 5xx, a 3xx, an answer that is no envelope (a
-  stream, a file) or is over `answerMaxBytes` (16 KiB), and one sent past `onSend` (`reply.hijack()`) free the key. A
-  retry while the first runs is
-  `409 REQUEST_IN_PROGRESS` with `Retry-After`, another request under the key `409 IDEMPOTENCY_KEY_REUSED`, a
-  malformed key `400`. The records live in the main Redis, and each process keeps its own in memory too, for the time
-  Redis is away. Not for an answer with a countdown or a one-time link.
+  key of its user; a retry with the same key and request (method, route, params, query, body) gets the first answer
+  (its status and body: headers the handler set are not kept) for `config.idempotency.ttl` (1 h), a 2xx or a 4xx but
+  401 and 429. A 5xx, a 3xx, an answer that is no envelope (a stream, a file) or is over `answerMaxBytes` (16 KiB), and
+  one sent past `onSend` (`reply.hijack()`) free the key. A retry while the first runs is `409 REQUEST_IN_PROGRESS`
+  with `Retry-After`, another request under the key `409 IDEMPOTENCY_KEY_REUSED`, a malformed key `400`. The records
+  live in the main Redis, and each process keeps its own in memory too, for the time Redis is away. Not for an answer
+  with a countdown or a one-time link.
 - `websocket: true` makes a socket route ([§15](#live-updates)): a `GET` whose handler `defineSocket()` builds (no
   other route takes one), with `auth: true` and a `rateLimit` of its own (`config.rateLimit.routes.stream` fits),
   without a body or response schema or `wsHandler`. `scopes` and the schemas of params, query and headers are checked
@@ -690,10 +702,9 @@ request with neither passes: CSRF needs a browser, and browsers send `Origin`. N
 shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
 minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
-minute: sign-in, the Mini App sign-in, refresh, the native exchange and refresh, dev sign-in), `publicRead` (600, no
-ban: a module's
-cached public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a
-stream or a socket, [§15](#live-updates)).
+minute: every sign-in, refresh and code exchange, and a new API key), `publicRead` (600, no ban: a module's cached
+public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a stream or a
+socket, [§15](#live-updates)).
 
 - The user comes from a verified token, so a forged one cannot spend another's quota; a refresh, by cookie or body,
   counts by user and IP, the Mini App sign-in by the Telegram user of a verified `initData`, its id hashed, and IP (by
@@ -772,7 +783,7 @@ await notify({
   type: NOTIFICATION_TYPE.USER_WELCOME,
   payload: { firstName: 'John' },
   channels: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
-  dedupKey: `welcome:${userId}`,
+  dedupKey: `${WELCOME_KEY_PREFIX}${userId}`,
 });
 ```
 
@@ -781,7 +792,9 @@ await notify({
   email; `sms` rows only when an SMS provider is set and the user has a confirmed phone the app texts ([below](#sms-providers-and-failover));
   `telegram` rows only when the bot is set and the user has a linked chat that has not blocked it ([below](#telegram));
   `push` rows only when the user has a live device of a provider that is on ([below](#push)). A rollback leaves
-  nothing; `dedupKey` makes a repeat a no-op.
+  nothing; `dedupKey` makes a repeat a no-op while its rows live ([§18]).
+- `notify()` locks the row of its user: an event that notifies another user locks that user with its other `users`
+  rows first, in key order ([§9.5]).
 - After the commit `outbox:wake` wakes the worker, which also polls every 15 s, and `realtime:wake` the user's
   streams ([below](#live-updates)).
 - **Templates** (`src/core/notification/templates/`, one file per type): an `example` payload and a function per
@@ -791,7 +804,7 @@ await notify({
   HTML, at most 4,096 characters (`composeTelegram()`); a push `{ title, body, url }`, its JSON at most 2,048 bytes.
   Dev mode previews them at `GET /api/v1/dev/notifications/:type`; [RECIPES](RECIPES.md#add-a-notification-type) adds
   a type and [a language](RECIPES.md#add-a-language).
-- Secrets go under `payload.secret`: web rows never keep it, email rows drop it when done.
+- Secrets go under `payload.secret`: web rows never keep it, other rows drop it when done.
 - A template with `isAddressable` may go to an address of its own, `to: { userId, email }`, `{ userId, phone }` or
   `{ userId, telegramChatId }`, kept in `payload.secret`: a code to the address it confirms, a notice to the address or
   the chat a change left. Another type goes to the confirmed contact; `secret.recipient` is the key of `notify()` alone.
@@ -801,7 +814,7 @@ await notify({
   obeys: it is not written to a muted channel, and a row muted before its send is cancelled (`muted`). Security notices
   and codes always go; the security notices go by push too.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
-  handler of `TASK_HANDLERS` or of a module's map, which `src/worker.js` merges with it
+  handler of `TASK_HANDLERS` or of a module's map, which you merge with it in `src/worker.js`
   ([RECIPES](RECIPES.md#add-a-background-task)); the worker does not start while a type has no handler.
 
 ### The worker
@@ -836,7 +849,6 @@ its env is set ([RECIPES](RECIPES.md#add-an-sms-provider) adds one); `config.not
   parameter; another body is `415`, a form without the signature `401`. A report must name the provider and the message
   the row recorded, if any; the first final one sets `delivered_at` or `undelivered_at`, and a failure of the app
   (filtered text, suspended account) alerts. A row reported delivered before its retry is recorded sent, not sent again.
-- No undeliverable mark for a phone yet: only codes are texted, to the number they confirm.
 
 ### Telegram
 
@@ -944,6 +956,9 @@ whose data is the item of the list.
   down, a publisher that died after its commit); a publish Redis refuses still wakes the streams of its own process.
 - Per process: 10 streams a user (`429`), 5,000 in all (`503`), the reads on 2 connections of the pool, a comment
   every 25 s, a client that does not read cut past 256 KiB. A close ends each stream with its own `retry` of 3–13 s.
+- **A feed of a module** is a route with the options of `GET /api/v1/notifications/stream`: its handler returns
+  `openEventStream()` with a feed shaped as `notificationFeed`, and the writes of the module call `wakeStreams(userId)`
+  in `afterCommit()`.
 
 **WebSocket**: a module adds a route of messages both ways with `defineSocket()` of `src/core/realtime/socket.js`
 ([RECIPES](RECIPES.md#add-a-websocket-route)); the core has none. An event a page must not miss goes through a feed
@@ -989,12 +1004,12 @@ await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`,
 ```
 
 - It never throws. `isDetached: true` returns once dedupe and throttle decided, for callers that must not wait.
-- A message carries the app, the path, the cleaned error and the request's method, ip, user and id; never headers,
-  bodies or queries.
+- A message carries the app, the path, the cleaned error and, given `request`, its method, ip, user and id; never
+  headers, bodies or queries.
 - **Dedupe**: one alert per `dedupeKey` an hour; the key names the place and the cause, never an id or a time.
 - **Throttle**: one message a minute per space (`internal`, `public` for page reports) and class (`failure`,
   `warning`, `silent`); the rest are counted into the next. `warning` is what anyone can cause (limits, pressure,
-  overload), so it never mutes a `failure`.
+  overload), so it never mutes a `failure`: such an alert passes `throttleClass: THROTTLE_CLASS.WARNING`.
 - State lives in Redis, in process memory while Redis is down. No quiet hours: mute the chat.
 - Channels, each on when its settings exist ([RECIPES](RECIPES.md#add-an-alert-channel)): `telegram`, `webhook`
   (JSON), `slack`, `discord`. A failed delivery logs `Alert not delivered` with a reason, never the text or a token.
@@ -1003,7 +1018,8 @@ The core alerts on a 5xx (not 503), a failed upstream, database trouble, a fatal
 Redis that holds the cache, limits and bans, pressure, a refresh replay, a dev sign-in, a failed migration or job,
 outbox trouble, refusals of mail, SMS, Telegram and push providers, a failover, a push device refused for good or
 missed, a provider's report of a failure of the app, a webhook without a valid signature, the daily cap of SMS codes,
-captcha refusals and low scores, and frontend reports.
+captcha refusals and low scores, and frontend reports. With a cache Redis of its own, an outage of the main one sends
+no alert: `/health/redis` and the log show it.
 
 **Frontend errors**: `POST /api/v1/log/error` takes page reports from an allowed `Origin`, or, with no `Origin`, with
 `Authorization: Bearer <APP_LOG_API_KEY>`. The answer is always `200` and never waits for the channels, so a page
@@ -1022,7 +1038,7 @@ GET /health/<check>   one check: mariadb, redis, migration, cache-redis (with AP
 
 - **Critical**: `mariadb` and `migration` (every migration of this build applied). A failure is `unhealthy`, `503`.
 - **Not critical**: `redis`, `cache-redis`, `scheduler` give `degraded` and `200`, since a `503` would drop every
-  instance from the balancer at once.
+  instance from the balancer at once. Asked alone, any check that fails is `503`.
 - A check has 2 s; the reason of a failure goes only to the log, as it may name a service's address. The Redis checks
   warn when the eviction policy does not fit ([§26]).
 - The worker's health server listens on `APP_HEALTH_PORT` or `--port`, at `127.0.0.1` unless `--host`.
@@ -1153,39 +1169,42 @@ another starts MinIO);
 
 Beyond the packages of [§2], on purpose: no passwords ([§9]); no GraphQL; no exported `fastify` singleton or
 inherited API versions ([§5]); no retries in the HTTP client ([§13]); no upload route ([§14]); no refresh grace window
-([§9.4]); no session fingerprinting or per-request activity updates; no service tokens; no table of limit violations
-([§12]); no quiet hours ([§16]); no cron ([§18]); no `:own` or `:any` scopes and no group checks in routes ([§10]).
+([§9.4]); no session fingerprinting or per-request activity updates; no service accounts: a service acts for a
+person by an API key ([§9.10]); no table of limit violations ([§12]); no quiet hours ([§16]); no cron ([§18]); no
+`:own` or `:any` scopes and no group checks in routes ([§10]).
 
 ## 25. Optional modules
 
-Outside the core, in any order; the number names a module in a request to build it.
+Each is built in, on when its settings exist or a route asks for it, unless the table marks it a recipe or a script.
+[RECIPES](RECIPES.md#remove-a-feature-you-do-not-need) removes one you do not need.
 
-| No. | Module | Notes |
-|---|---|---|
-| 20 | Realtime: SSE, WebSocket | built: [§15](#live-updates) |
-| 21 | One-time codes, contact verification | built: [§15](#confirming-an-email-or-a-phone) |
-| 22 | SMS and Telegram channels, failover | built: [§15](#sms-providers-and-failover), [Telegram](#telegram) |
-| 23 | reCAPTCHA | built: [§11](#11-guards-in-one-line) |
-| 24 | `Idempotency-Key` | built: [§11](#11-guards-in-one-line) |
-| 25 | S3 storage | built: [§14](#14-files) |
-| 28 | `Deprecation` and `Sunset` headers | a recipe: [RECIPES](RECIPES.md#deprecate-a-route) |
-| 29 | Cursor pagination | built: [§6.2] |
-| 31 | Background tasks | a recipe on `enqueueTask()`: [RECIPES](RECIPES.md#add-a-background-task) |
-| 34 | `npm run make:module <name>` | built: [§22] |
-| 35 | A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
-| 36 | Clients without a browser | built: native apps [§9.9], API keys [§9.10] |
-| 37 | Telegram Mini App sign-in | built: [§9.8] |
-| 38 | Push: FCM, Web Push | built: [§15](#push) |
-| 39 | Sign in with Apple | built: [§9.11] |
+| Module | Notes |
+|---|---|
+| Realtime: SSE, WebSocket | [§15](#live-updates) |
+| One-time codes, contact verification | [§15](#confirming-an-email-or-a-phone) |
+| SMS and Telegram channels, failover | [§15](#sms-providers-and-failover), [Telegram](#telegram) |
+| reCAPTCHA | [§11](#11-guards-in-one-line) |
+| `Idempotency-Key` | [§11](#11-guards-in-one-line) |
+| S3 storage | [§14](#14-files) |
+| `Deprecation` and `Sunset` headers | a recipe: [RECIPES](RECIPES.md#deprecate-a-route) |
+| Cursor pagination | [§6.2] |
+| Background tasks | a recipe on `enqueueTask()`: [RECIPES](RECIPES.md#add-a-background-task) |
+| `npm run make:module <name>` | a script: [§22] |
+| A new language of the notifications | a recipe: [RECIPES](RECIPES.md#add-a-language) |
+| Clients without a browser | native apps [§9.9], API keys [§9.10] |
+| Telegram Mini App sign-in | [§9.8] |
+| Push: FCM, Web Push | [§15](#push) |
+| Sign in with Apple | [§9.11] |
 
 ## 26. Running in production
 
 ### Processes
 
 - API: `node src/server.js`. Worker: `node src/worker.js` with `APP_HEALTH_PORT` (and `--host=0.0.0.0` when probed
-  from outside its container). Migrations first: `node scripts/migrate.js --direction=up`, then
-  `--type=seed --direction=up`.
+  from outside its container) and the rest of the API's env: it sends the notifications, copies provider pictures and
+  revokes Apple grants. Migrations first: `node scripts/migrate.js --direction=up`, then `--type=seed --direction=up`.
 - `APP_MODE=prod` is the default; dev mode never runs on a public network.
+- Set an alert channel ([§16]): without one, failures reach only the log.
 - Replicas and several workers are fine. Each process opens up to 10 connections: all pools plus the migrator stay
   below the server's `max_connections`.
 - The API and the worker share `upload/` (`/app/upload` in the image). Never share it between deployments: each one's
@@ -1234,8 +1253,9 @@ ACL SETUSER app on ><password> ~<prefix>* &<prefix>* -@all +get +set +mget +getd
 ### Eviction
 
 - The main Redis runs `noeviction`: it holds session marks, limiter counters, alert state, idempotency records and,
-  without a cache Redis, the table versions. An idempotency record lives `config.idempotency.ttl` (1 h) and takes up to
-  `answerMaxBytes` (16 KiB); a user makes as many as the limiter lets through.
+  without a cache Redis, the cache with its table versions, so it needs memory to spare. An idempotency record lives
+  `config.idempotency.ttl` (1 h) and takes up to `answerMaxBytes` (16 KiB); a user makes as many as the limiter lets
+  through.
 - A cache Redis of its own runs a `volatile-*` policy: versions have no TTL, so only entries go. `allkeys-*` would
   evict the versions; `noeviction` would refuse writes when full.
 
@@ -1312,16 +1332,16 @@ Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-a
 | `fastify`, `fastify-plugin`, `@fastify/autoload` | 5.12.8, 6.0.1, 6.6.0 | the framework; plugins that reach every route; loading plugins and routes by name |
 | `pino`, `pino-pretty` | 10.4.0, 13.2.0 | logs; pretty in dev mode, which the image may run |
 | `ajv`, `ajv-formats` | 8.20.0, 3.0.1 | env validation before Fastify starts; route validators |
-| `mysql2` | 3.26.0 | the MariaDB driver |
+| `mysql2` | 3.26.1 | the MariaDB driver |
 | `ioredis` | 6.1.1 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
 | `@fastify/swagger`, `@fastify/swagger-ui` | 9.9.5, 6.1.5 | OpenAPI 3.1 and its UI, dev mode only |
 | `@fastify/cookie`, `@fastify/jwt` | 11.1.5, 10.2.9 | `Set-Cookie` with `SameSite`; HS256 with a pinned algorithm |
-| `@fastify/helmet`, `@fastify/cors` | 13.2.0, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
+| `@fastify/helmet`, `@fastify/cors` | 13.2.1, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
 | `@fastify/compress`, `@fastify/rate-limit` | 9.3.1, 11.3.0 | br, gzip, deflate; an atomic Redis script with a memory fallback |
 | `@fastify/multipart`, `@fastify/static` | 10.1.9, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
 | `@fastify/websocket`, `ws` through it | 11.3.8, 8.23.1 | Node has no WebSocket server; the upgrade runs through Fastify's hooks; `ws` 8.23.0 or newer for the ping-flood fix |
 | `sharp` | 0.35.6 | JPEG, PNG and WebP under a pixel cap |
-| `nodemailer` | 10.6.3 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
+| `nodemailer` | 10.6.4 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
 | `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.16.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
 | `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.15.0 | import rules, the `#…` aliases, Node globals (dev) |
 
@@ -1334,8 +1354,9 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - A database that went silent without closing the socket holds `BEGIN`, `COMMIT` and `ROLLBACK` forever.
 - One transaction per context: a second database's transaction inside hides the first.
 - An empty list in `DELETE … RETURNING`, `UPDATE … ORDER BY … LIMIT` or `IN` under `OR`/`NOT` still reads and locks
-  every row: skip such a statement in code.
-- A statement over `max_allowed_packet` may get no answer: cut bulk inserts to it.
+  every row, and so does one in any `IN` on a server with `semijoin=off` in `optimizer_switch`: skip such a statement
+  in code.
+- A statement or a migration file over `max_allowed_packet` may get no answer: cut bulk inserts and seeds to it.
 - A migration checksum covers every character: editing a comment in an applied file stops `up`.
 - `migrate:verify` repeats a file's effects outside its database (`GRANT`, `SET GLOBAL`, other databases) and does not
   compare triggers, procedures, events, sequences or partitions.
@@ -1360,8 +1381,9 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - An SMS provider takes no idempotency key: a deadline after it took the message makes the retry send it again, unless
   its delivery report came first.
 - A delivery report is posted once: one lost (the app or its database down, a refused signature) leaves the state
-  `sent`, as does Kyivstar, whose reports the app does not take. A phone has no undeliverable mark, and a recycled
-  number keeps getting the SMS of the account that confirmed it.
+  `sent`, as does Kyivstar, whose reports the app does not take. A phone has no undeliverable mark: the core texts only
+  codes, each to the number it confirms, but a type you add that texts the confirmed phone keeps texting a recycled
+  number.
 - No send rate per channel: a provider's `429` passes the message to the next provider, and a `429` of the last one
   leaves the row to its backoff, which ignores `Retry-After`. The Bot API takes about 30 messages a second.
 - A push device that failed for now while another device of the user took the push misses it: a row keeps no state
@@ -1379,14 +1401,13 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - The captcha goes through Google's legacy `siteverify` with the legacy secret of a v3 key; a token longer than a
   header line nginx takes by default (8 KB) is refused at the proxy.
 - A stream gets a notification Redis did not announce at the next catch-up, within about 30 s; a revocation Redis did
-  not take lets the streams of other processes deliver until the session's mark ends (up to 10 minutes), as it does
-  for requests, and leaves them open, sending nothing new, until their next read.
+  not take lets the streams and sockets of other processes deliver until the session's mark ends (up to 10 minutes),
+  as it does for requests, and leaves them open until their next check.
 - The caps of streams and sockets count per process, not per cluster; a bulk `notify()` publishes once per call; a dead
   TCP client of a stream lives until a heartbeat fills its buffer or the socket fails.
 - A socket keeps the scopes of its upgrade for its life: a handler judges rights by the database. At a shutdown a
   message still running has 1 s (`realtime.closeTimeout`), not the 5 s of a request, before the pool may close.
-- An API key deleted, or whose owner is blocked or demoted, still works up to 2 s in the processes that did not make
-  the change; a key has no expiry.
+- An API key deleted, or whose owner is blocked, demoted or deleted, still works up to 2 s; a key has no expiry.
 - A native app links no second provider: the system browser holds no session of the app. An exchange whose answer is
   lost after its commit leaves a session nobody holds, counted among the user's 5 until it is the idlest one or ends;
   the retry of its code is a `401`.
@@ -1403,6 +1424,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§8]: #8-the-format-of-answers
 [§9]: #9-authentication
 [§9.4]: #94-refresh-theft-and-races
+[§9.5]: #95-sessions-and-devices
 [§9.6]: #96-oidc
 [§9.7]: #97-dev-sign-in
 [§9.8]: #98-telegram-mini-app

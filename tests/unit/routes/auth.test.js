@@ -604,12 +604,13 @@ describe('routes of auth and sessions: what they say', () => {
     assert.deepEqual([named, unnamed].map(({ response }) => Object.keys(response)), [CALLBACK_RESPONSE_CODES, CALLBACK_RESPONSE_CODES]);
   });
 
-  test('the sign-in of an app of Apple takes the bundle id of an app the config lists, the code of its sheet and the name it gave, and answers the pair of a native app', () => {
+  test('the sign-in of an app of Apple takes the bundle id of an app the config lists, the code of its sheet and the name it gave, answers the pair of a native app, and documents a taken email and a failure of Apple', () => {
     const bundleIds = [BUNDLE_ID, OTHER_BUNDLE_ID];
     const { body, response } = readAppleNativeSchema({ provider: APPLE_RECORD, bundleIds });
 
     assert.deepEqual([readKeys(body), body.required, body.properties.bundleId.enum], [APPLE_NATIVE_KEYS, ['bundleId', 'authorizationCode'], bundleIds]);
     assert.deepEqual(readKeys(response[200].properties.data), TOKEN_KEYS);
+    assert.deepEqual([response[409].description, response[502].description], ['Conflict: CONTACT_TAKEN', 'Bad Gateway: UPSTREAM_ERROR']);
   });
 
   test('the sign-in of an app of Apple answers a body its schema refuses with 422 before any call to Apple: a bundle id the config does not list, the listed one in upper case, none, no code, an empty one, one that is no text, a name longer than its field; a body it takes goes on to Apple', async (t) => {

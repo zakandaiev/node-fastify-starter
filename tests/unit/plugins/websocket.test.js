@@ -73,6 +73,7 @@ const FILLER = 'x';
 const DONE = Object.freeze({ isDone: true });
 
 const ID_SCHEMA = createSchema({ properties: { id: { type: 'integer' } } }).response(HTTP_STATUS.OK, { data: ['id'] }).build();
+const ROOM_SCHEMA = Object.freeze({ params: { type: 'object', properties: { room: { type: 'string' } } } });
 
 // What a gate and the guards of a route let by, and AJV refuses once it compiles the body, at the first open.
 const BROKEN_BODY = Object.freeze({
@@ -402,7 +403,7 @@ describe('websocket plugin: refusals before the 101', () => {
   // The router answers them before any hook, so the onResponse hook of the plugin, which ends the socket of a refusal,
   // never runs for them.
   test('ends with a FIN an upgrade the router answers before any hook, a URL it cannot read and a param past maxParamLength: the server holds none of their connections, and its close waits for none', async (t) => {
-    const app = await openProbeApp(t, { routes: (fastify) => declareSocket(fastify, `${ROOMS_URL}/:room`) });
+    const app = await openProbeApp(t, { routes: (fastify) => declareSocket(fastify, `${ROOMS_URL}/:room`, { schema: ROOM_SCHEMA }) });
     const longParam = FILLER.repeat(app.fastify.config.app.maxParamLength + 1);
 
     trackServerSockets(app);

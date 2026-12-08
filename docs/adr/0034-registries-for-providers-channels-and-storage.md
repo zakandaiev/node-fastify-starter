@@ -22,7 +22,7 @@ these must not change the code that uses them.
 
 ## Consequences
 
-- A new provider is a record and two variables (a push provider also the route its devices register by), an alert
+- A new provider is a record and its variables (a push provider also the route its devices register by), an alert
   channel a record with its `render()` and its settings, a storage an adapter with `put`, `get`, `delete`, `exists`,
   `list` and `url`.
 - What a record needs beyond the contract lives in the record, not in the shared code, except for push.

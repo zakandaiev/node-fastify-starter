@@ -83,12 +83,12 @@ const confirmedUser = freezeDeep({
 // The confirmation of a phone by a code: the number is typed as people write it, with its "+", and stored in E.164.
 const phoneCode = freezeDeep({
   properties: {
-    phone: phone('An international number with its "+", such as +380671234567; spaces, dots, hyphens and brackets are taken. A user carries it in E.164, as it is stored'),
+    phone: phone('An international number with its "+", such as +380001234567; spaces, dots, hyphens and brackets are taken. A user carries it in E.164, as it is stored'),
     ...codeProperties('phone'),
     delivery: enumOf(Object.values(DELIVERY_STATE), 'The SMS of the code: pending, sent (a provider took it), delivered (the provider reported it reached the phone) or undeliverable (refused, or reported not delivered: check the number)'),
   },
   example: {
-    phone: '+380671234567',
+    phone: '+380001234567',
     ...CODE_EXAMPLE,
     delivery: DELIVERY_STATE.DELIVERED,
   },

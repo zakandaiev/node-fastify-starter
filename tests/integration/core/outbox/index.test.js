@@ -101,6 +101,10 @@ const ENDED_SECONDS = Math.ceil(convertStringToSeconds(clockSkew)) + 1;
 // Below clockSkew: about as far as the clock of a database was seen to step back.
 const CLOCK_STEP_SECONDS = 2;
 
+// A moment the database dates may come before one it gave earlier, as its clock steps back: by the step and a second of
+// slack, still below clockSkew, so a row due now is told from one due clockSkew ago.
+const CLOCK_TOLERANCE_MS = convertStringToMs(`${CLOCK_STEP_SECONDS + 1}s`);
+
 // One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each.
 const SHORT_DEDUPE = '0.001s';
 
@@ -213,7 +217,10 @@ function openAlerting(t, receiver, sections = {}) {
 }
 
 function assertBetween(moment, from, to, what) {
-  assert.ok(moment >= from && moment <= to, `${what}: ${moment?.toISOString()} is outside ${from.toISOString()}..${to.toISOString()}`);
+  const earliest = new Date(from.getTime() - CLOCK_TOLERANCE_MS);
+  const latest = new Date(to.getTime() + CLOCK_TOLERANCE_MS);
+
+  assert.ok(moment >= earliest && moment <= latest, `${what}: ${moment?.toISOString()} is outside ${earliest.toISOString()}..${latest.toISOString()}`);
 }
 
 function assertWithin(moment, [from, to], [minMs, maxMs], what) {

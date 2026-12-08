@@ -15,8 +15,8 @@ the sake of one. A limit per user needs a key nobody can forge.
   from a verified access token, `api-key:<id>` for an API key the process has checked (in the tier of a user), or
   `ip:<address>` for a guest, an IPv6 address cut to its `/64`.
 - `src/config/rate-limit.js` allows a guest 100 requests a minute and a user 300, and bans past 30 over the limit in one
-  window. A route with `security.rateLimit` counts apart: the sign-in, the Mini App sign-in, the refresh, the code
-  exchange and refresh of a native app and the dev sign-in take `routes.auth`, 10 a minute.
+  window. A route with `security.rateLimit` counts apart: every sign-in, refresh and code exchange, and the creation
+  of an API key, take `routes.auth`, 10 a minute.
 - The limiter runs in `onRequest`, before the guard, or in `preValidation` for a route keyed by its body (`bodyKey`),
   once the body is parsed: the Mini App sign-in counts by the Telegram user of a verified `initData` and the address,
   the refresh of a native app by the user of the verified token of its body and the address. A `429 RATE_LIMIT_ERROR`
