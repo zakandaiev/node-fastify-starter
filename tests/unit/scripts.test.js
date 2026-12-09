@@ -1,10 +1,8 @@
 import { parseEnv, parseWebPushPrivateKey } from '#config/env.js';
-import { resolvePath } from '#config/path.js';
 import { assertOauthConfig, findEnabledProvider } from '#core/auth/oauth/provider.js';
 import { deriveWebhookSecret } from '#core/telegram/bot-api.js';
 import { JOB } from '#enums/job.js';
 import { runAlertTest } from '#root/scripts/alert-test.js';
-import { renderApiIndex } from '#root/scripts/api-index.js';
 import { runJob } from '#root/scripts/job.js';
 import { runKeygen } from '#root/scripts/keygen.js';
 import { runMigrate } from '#root/scripts/migrate.js';
@@ -31,24 +29,10 @@ import { decodeBase64Url } from '#utils/encoding.js';
 import { decodeSigningKey, JWT_ALGORITHM } from '#utils/jwt.js';
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
 import { parseEnv as parseEnvText } from 'node:util';
-
-const FIXTURE_SOURCES = [{ alias: '#fixture', directory: resolvePath('tests/fixture/api-index') }];
-
-const FIXTURE_SECTION = [
-  '## #fixture/sample.js',
-  '',
-  '- `LIMIT`',
-  '- `class Sample`',
-  '- `format(value, { prefix = \'(\', suffix = \')\' } = {})`',
-  '- `async load({ id, isActive = true } = {}, ...rest)`',
-  '- `async *stream(source)`',
-  '- `*walk(items)`',
-  '',
-].join('\n');
 
 const ALERT_TEST = 'scripts/alert-test.js';
 const ALERT_TEST_MESSAGE = 'A manual test (npm run alert:test): this process reaches the channels of alerts';
@@ -262,27 +246,6 @@ describe('keygen', () => {
     assert.equal(lines[0], `${FCM_KEY}=${FCM_TEST_ENV[FCM_KEY]}`);
     assert.ok(lines[1].startsWith(`${WEB_PUSH_KEY}=`), lines[1]);
     assert.deepEqual(lines.slice(3), APPLE_LINES);
-  });
-});
-
-describe('api-index', () => {
-  test('lists the exports of core with their signatures', async () => {
-    const index = await renderApiIndex();
-
-    assert.match(index, /^# Core API\n/);
-    assert.ok(index.includes('## #core/context/index.js\n\n- `createContext({ config, log, db = null, redis = null, cacheRedis = null, jwt = null, storage = null, realtime = null, requestId = null, transaction = null } = {})`\n- `findContext()`\n- `getContext()`\n- `runInContext(context, fn)`\n- `runOutsideContext(fn)`\n'));
-    assert.ok(index.includes('## #core/logger/index.js\n\n- `createLogger({ level, isPretty = false, stream } = {})`\n- `serializeError(error)`\n'));
-  });
-
-  test('describes constants, classes, async functions and generators, and skips a module without exports', async () => {
-    const index = await renderApiIndex(FIXTURE_SOURCES);
-
-    assert.ok(index.endsWith(`\n\n${FIXTURE_SECTION}`));
-    assert.equal(index.includes('#fixture/empty.js'), false);
-  });
-
-  test('matches docs/CORE-API.md: run "npm run api:index" after changing an export', async () => {
-    assert.equal(await renderApiIndex(), await readFile(resolvePath('docs/CORE-API.md'), 'utf8'));
   });
 });
 

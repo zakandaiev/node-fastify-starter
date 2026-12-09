@@ -1,8 +1,7 @@
 # Recipes
 
-Steps for the common changes; the reasons are in [GUIDE.md](GUIDE.md), the functions to reuse in
-[CORE-API.md](CORE-API.md). Each recipe ends with `npm run lint && npm test`, plus `npm run api:index` after an export
-of `src/core` or `src/utils` is added, changed or removed.
+Steps for the common changes; the reasons are in [GUIDE.md](GUIDE.md). Each recipe ends with
+`npm run lint && npm test`.
 
 ## Add a module
 

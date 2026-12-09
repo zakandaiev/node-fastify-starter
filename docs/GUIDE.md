@@ -1,25 +1,26 @@
 # Guide
 
-How the core works: its concepts, conventions and defaults, and how to run it in production. The
+How the core works: its concepts, conventions and defaults with their reasons, and how to run it in production. The
 [README](../README.md) runs the starter, [RECIPES](RECIPES.md) makes common changes step by step,
-[FRONTEND](FRONTEND.md) is the client contract, [SECURITY](SECURITY.md) the threat model, [CORE-API](CORE-API.md)
-lists every export of `src/core` and `src/utils`, and [adr/](adr/README.md) holds the reasons.
+[FRONTEND](FRONTEND.md) is the client contract, and [SECURITY](SECURITY.md) the threat model.
 
 ## 1. Philosophy
 
-1. **Native first**: a package only when Node (`fetch`, `node:crypto`, `node:test`) has nothing as good ([§27]).
+1. **Native first**: a package is code to audit, update and ship, so one comes only when Node (`fetch`, `node:crypto`,
+   `node:test`) has nothing as good ([§27]).
 2. **One source of truth**: an entity schema feeds validation, Swagger, filters, sort and examples; a tunable value
    lives once, in `src/config/`.
-3. **SQL by hand, no ORM**: one chain, `createQuery()`, adds filters, sort, pages and cache.
+3. **SQL by hand, no ORM**: the SQL that runs is the SQL you read, explain and tune; one chain, `createQuery()`, adds
+   filters, sort, pages and cache.
 4. **Composition**: a service is a flat module of functions.
 5. **Fail fast**: a bad `.env`, a weak secret, a database that is unreachable, old or not migrated, a route without a
    response schema or `security` stop the start.
 6. **Every outbound call has a timeout and an alert**; retries belong to the task or job.
-7. **Redis speeds up; the database holds the truth**: without Redis the app runs on, slower, with rate limits and the
-   dedupe of alerts per process ([ADR 11](adr/0011-redis-as-an-accelerator.md)).
+7. **Redis speeds up; the database holds the truth**, since Redis may restart, evict keys or fail over to a replica
+   that lags: without Redis the app runs on, slower, with rate limits and the dedupe of alerts per process.
 8. **The core holds what production apps need**; the rest is an optional module ([§25]).
-9. **What varies is a registry entry** (a sign-in provider, an alert or notification channel, a storage), on when its
-   settings exist; the start log lists what is on.
+9. **What varies is a registry entry** (a sign-in provider, an alert or notification channel, a storage), so adding
+   one changes no code that uses it; an entry is on when its settings exist, and the start log lists what is on.
 
 ## 2. Stack
 
@@ -27,9 +28,14 @@ Node.js 26 (`>=26.13`), ESM, no build step · Fastify 5 · MariaDB 12.3+ through
 MySQL and PostgreSQL are not supported) · Redis 8 through `ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 ·
 pino · ESLint 10 with `airbnb-base` · `node:test`. Packages and reasons: [§27].
 
+One database: the core leans on what MariaDB has (a native `UUID`, `INSERT … RETURNING`, `SKIP LOCKED`, a time limit
+per statement, a collation that ignores case and accents), and a second dialect would double its SQL, migrations and
+tests.
+
 Not used: ORMs, query builders, `axios`, `lodash`, `moment`, `dayjs`, `uuid` (`uuidv7()`), `dotenv` (`initEnv()`),
 `minimist`, `nodemon` (`node --watch`), `bcrypt` (no passwords), `body-parser`, TypeBox, zod, joi, cron libraries,
-TypeScript, `checkJs`, JSDoc types. `jsconfig.json` holds `paths` only.
+TypeScript, `checkJs`, JSDoc types. Node runs the files of `src/` as they are, and exact names, schemas, an early
+`TypeError` and tests do the work of types; `jsconfig.json` holds `paths` only.
 
 ## 3. Folders and aliases
 
@@ -40,8 +46,9 @@ The tree is in the [README](../README.md).
   `ALIAS_MAP` of `eslint.config.js`. Imports end in `.js`; built-ins use `node:`. A `./` import comes after the others:
   ESLint 10 crashes on that breach of `import/order` (`TypeError: sourceCode.getTokenOrCommentBefore is not a
   function`) instead of reporting it, and `lint:fix` cannot fix it.
-- **Layers**, enforced by ESLint: `utils` ← `core` ← `modules` ← `routes`, `plugins` with `routes`. `utils` imports
-  only `utils`; `config` and `enums` import neither `core` nor `modules`; `schemas` sit between them and `core`.
+- **Layers**, enforced by ESLint so the core never depends on a module: `utils` ← `core` ← `modules` ← `routes`,
+  `plugins` with `routes`. `utils` imports only `utils`; `config` and `enums` import neither `core` nor `modules`;
+  `schemas` sit between them and `core`.
 - **Names**: files `kebab-case.js`, functions `camelCase`, constants `SCREAMING_SNAKE`, columns `snake_case`, API
   fields `camelCase`, booleans `is…`. Named exports; `export default` only for a Fastify plugin (a route file is one)
   and a notification template.
@@ -51,7 +58,8 @@ The tree is in the [README](../README.md).
   lists in `src/enums/`, durations as strings with `s`, `m`, `h`, `d` or `w` (`'10m'`).
 - **Env and logs**: `process.env` only in `src/config/env.js`. `console.log` only in `scripts/`; `request.log` in a
   request, `#core/logger` elsewhere, errors as `log.error({ err }, 'message')`.
-- **Reuse**: search [CORE-API](CORE-API.md), `src/utils/` and `src/core/` before writing a function; extend, never copy.
+- **Reuse**: search the exports of `src/utils/` and `src/core/` (`grep -rn "^export" src/utils src/core`) before writing
+  a function; extend, never copy.
 - **CPU-heavy work** runs off the event loop, in a bounded `worker_threads` pool of the module: a full queue answers
   `503`, a timeout `504` with a code the module adds (a 5xx without a catalog code, `503` aside, goes out as `500`).
 
@@ -59,8 +67,10 @@ The tree is in the [README](../README.md).
 
 ### 4.1 Env
 
-Variables start with `APP_` and hold secrets and the description of the environment only. No `*_ENABLE` switches: a
-feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists all, with defaults safe for production.
+Variables start with `APP_` and hold secrets and the description of the environment only, so a release behaves the
+same on every deployment. No `*_ENABLE` switches: a feature is on when its settings exist, or by `APP_MODE`, and half
+of its settings stops the start rather than turning it off unseen. `.env.example` lists all, with defaults safe for
+production.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -139,7 +149,8 @@ without waiting (a script waits with `whenReady()`).
 ### The context
 
 Core functions (`createQuery()`, `withTransaction()`, `notify()`, `alert()`) take their dependencies from an
-`AsyncLocalStorage` context (`#core/context`), not from singletons.
+`AsyncLocalStorage` context (`#core/context`), not from singletons: they run in the API, the worker, scripts and tests,
+and tests run apps of different configs side by side.
 
 - `createContext({ config, log, db, redis, cacheRedis, jwt, storage, realtime, requestId, transaction })` is frozen; a
   plugin that adds a service sets `fastify.context = createContext({ ...fastify.context, db })`.
@@ -161,7 +172,8 @@ client and holds the close.
   got, `onReady` and `preClose` nothing. Fastify takes any returned value for a body or an error: `return false` there
   is a bug.
 - **Fatal errors**: `handleFatalErrors()` turns an uncaught exception or unhandled rejection into a `fatal` log, the
-  alert `Process failed` and a graceful exit with code 1, forced after 15 s.
+  alert `Process failed` and a graceful exit with code 1, forced after 15 s: the process is then in a state nobody
+  knows (a transaction half done, a connection in doubt), and the orchestrator starts a clean one.
 - **Closing**: from `preClose`, requests get `503` with `Retry-After` and `Connection: close`; open streams and sockets
   end at once ([§15](#live-updates)); running handlers get 5 s; then the database and Redis close.
 - The worker loads no plugins: it builds its context from the same factories.
@@ -236,6 +248,8 @@ return reply.list(query.getAll()); // { data, filters, sort, pagination }
   ([§6.3]) is wrapped, so its `ORDER BY`, sort and filter columns name result columns only.
 - Reserved binding names: `filter_*`, `pagination_limit`, `pagination_offset`, `pagination_cursor_*`. In a transaction
   a query skips the cache.
+- `.paginate()` reads `limit` and `offset`, bounded by `PAGINATION`: the page numbers and total an admin panel shows,
+  at the cost of the database reading every row an offset skips.
 - **A feed pages by cursor**: `.paginate(payload, { isCursor: true })` reads `limit` and `cursor`, not `offset`, so a
   deep page skips no rows. It needs `.sort()` with an `isDefault` entry, and each `orderBy` of the entity lists bare
   columns of the result, `ASC` or `DESC` at most, each a field that is a string and never `null` (text or a moment),
@@ -245,7 +259,8 @@ return reply.list(query.getAll()); // { data, filters, sort, pagination }
   `{ total, limit, nextCursor, canLoadMore }`, the total counted on every page. A cursor of another order, or one that
   does not decode, is `422 VALIDATION_ERROR`; a page with a cursor skips the cache. The inbox pages so; its route takes
   `#schemas/common/cursor-pagination.js` ([§7]).
-- Chains exist only in `createQuery()` and `createSchema()`; everything else is a plain call.
+- Chains exist only in `createQuery()` and `createSchema()`, whose steps are optional and free of order; everything else
+  is a plain call with an object of options.
 
 ### 6.3 The lexer and the operations on SQL
 
@@ -261,7 +276,7 @@ schema.
 
 | Type | Value | Range (`operator: 'range'`) |
 |---|---|---|
-| `text` | `LIKE '%…%'`, escaped; `isExact: true` gives `=` | |
+| `text` | `LIKE '%…%'`, escaped, case-sensitive on a `_bin` column; `isExact: true` gives `=` | |
 | `boolean` | `=` | |
 | `number`, `datetime` | `=` | `>= from`, `<= to` |
 | `date` | the whole day | `>= from`, `< to + 1 day` |
@@ -324,11 +339,13 @@ would write what the client never sent.
 - Money is `DECIMAL`; a closed list is a `VARCHAR` with a `CHECK`, not an `ENUM`, whose change rebuilds the table.
 - **Name every index, foreign key and table `CHECK`** (`uq_invoices_user_number`, `fk_invoices_user`): `verify` fails
   on a name the server numbered; a column `CHECK` takes its column's name.
-- Users are deleted for real (their rows cascade; `audit_logs.actor_id` has no foreign key); only a block keeps a
-  person out.
-- **Collations**: `utf8mb4` only. Tables default to `utf8mb4_bin`, for machine strings and contacts (codes, statuses,
-  emails), normalized in code; text for people (names, titles) names `utf8mb4_uca1400_ai_ci`. Uniqueness and exact
-  search rely on `_bin` (under `ai_ci`, `josé@` finds `jose@`). `CHECK … IN` needs `COLLATE utf8mb4_nopad_bin`.
+- Users are deleted for real, as a person who deletes an account expects their data gone: their rows cascade, and
+  `audit_logs.actor_id` has no foreign key, so the record of who did what outlives them. Only a block keeps a person
+  out.
+- **Collations**: `utf8mb4` only, as columns of two charsets fail `=` with `Illegal mix of collations`. Tables default
+  to `utf8mb4_bin`, the collation of machine strings and contacts (codes, statuses, emails), normalized in code, so a
+  forgotten collation is the strict one; text for people (names, titles) names `utf8mb4_uca1400_ai_ci`. Uniqueness and
+  exact search rely on `_bin` (under `ai_ci`, `josé@` finds `jose@`). `CHECK … IN` needs `COLLATE utf8mb4_nopad_bin`.
 
 ### 6.9 The tables of the core
 
@@ -381,7 +398,8 @@ export const getUsersSchema = createSchema(userSchema, paginationSchema)
   start fails. A shared schema of `fastify.addSchema()` without them is left ungated, as is the regexp of a
   `patternProperties` key: give a shared schema its limits, keep a key regexp linear.
 
-**Swagger** (dev mode only): OpenAPI 3.1 at `/docs`, the spec at `/docs/json`, with each route's `security`.
+**Swagger** (dev mode only: in production it would map every route for any visitor, and its UI runs scripts the CSP
+forbids): OpenAPI 3.1 at `/docs`, the spec at `/docs/json`, with each route's `security`.
 
 ## 8. The format of answers
 
@@ -426,9 +444,10 @@ mode a 5xx but 503 carries `meta.stack`.
 
 ## 9. Authentication
 
-No passwords: a person signs in through an OIDC provider ([§9.6]), a Telegram Mini App ([§9.8]), or the dev sign-in
-in dev mode ([§9.7]); a native app goes through the same providers in the system browser ([§9.9]). A sign-in makes a
-session with two tokens. The client side is in [FRONTEND](FRONTEND.md).
+No passwords, as providers already guard people's credentials and, Telegram aside, confirm their email: a person signs
+in through an OIDC provider ([§9.6]), a Telegram Mini App ([§9.8]), or the dev sign-in in dev mode ([§9.7]); a native
+app goes through the same providers in the system browser ([§9.9]). A sign-in makes a session with two tokens. The
+client side is in [FRONTEND](FRONTEND.md).
 
 ### 9.1 Tokens and their transport
 
@@ -457,10 +476,11 @@ Safari user idle for 7 days signs in again.
 
 ### 9.3 Revocation at once
 
-A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth: revoked is
-`401 SESSION_REVOKED`, no answer from Redis or the database is `503`, never 401. A revocation writes `revoked_at`,
-marks Redis and tells every instance, which closes the session's streams and sockets at once. A change of groups
-reaches a person at their next refresh (within 10 minutes), or at once by revoking their sessions.
+A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth, so a
+revocation takes hold at once without a read of the database on every request: revoked is `401 SESSION_REVOKED`, no
+answer from Redis or the database is `503`, never 401. A revocation writes `revoked_at`, marks Redis and tells every
+instance, which closes the session's streams and sockets at once. A change of groups reaches a person at their next
+refresh (within 10 minutes), or at once by revoking their sessions.
 
 ### 9.4 Refresh: theft and races
 
@@ -470,8 +490,8 @@ rules ([§9.9]).
 - **Rotation is atomic**: one `UPDATE … WHERE refresh_token_hash = :presented` must touch one row.
 - **A replaced token used again is theft**: the session is revoked, with an alert and an audit record. A lost race (a
   current hash, no row touched) is a quiet `401 AUTHENTICATION_ERROR`.
-- **No grace window** ([ADR 24](adr/0024-refresh-without-a-grace-window.md)): a lost answer and a retry with the old
-  cookie read as theft. A frontend refreshes under a Web Lock, and no proxy may repeat the request.
+- **No grace window**, since a replaced token that worked again would hide a thief's copy: a lost answer and a retry
+  with the old cookie read as theft. A frontend refreshes under a Web Lock, and no proxy may repeat the request.
 - A failure before the `UPDATE` is `503` (nothing rotated); a connection lost during it is `500`.
 
 ### 9.5 Sessions and devices
@@ -634,7 +654,7 @@ The record `apple` signs in on the web like any provider, and an iOS app signs i
 - **A scope** is `resource:action` (`users:read`, `users:manage`, `groups:read`, `groups:manage`); `<resource>:*`
   grants every action of its resource, later ones too, and `*` everything.
 - **A group** is a set of scopes; `is_superadmin` gives `*`. Effective scopes, the union of a user's groups, ride in
-  the access token from the sign-in or the last refresh.
+  the access token from the sign-in or the last refresh, so a request checks them without reading the database.
 - **The catalog is code**: `SCOPE_CATALOG` of `src/enums/scope.js`, served at `GET /api/v1/groups/scopes`. A code
   removed from it leaves `group_scopes` by a migration.
 - **Ownership** is `/me` routes and `user_id` in the `WHERE`. **Another user's object answers 404, not 403.**
@@ -710,8 +730,8 @@ request with neither passes: CSRF needs a browser, and browsers send `Origin`. N
 ## 12. Rate limit
 
 `@fastify/rate-limit` counts in Redis; **the key is the user, not the address**, since an office or a mobile NAT
-shares one ([ADR 26](adr/0026-rate-limits-keyed-by-user.md)). `src/config/rate-limit.js` gives a guest 100 requests a
-minute by address (IPv6 by its /64) and a user 300 by id; past `max` + `ban` (30) in a window comes a ban. Presets for
+shares one. `src/config/rate-limit.js` gives a guest 100 requests a minute by address (IPv6 by its /64) and a user 300
+by id; past `max` + `ban` (30) in a window comes a ban. Presets for
 `security.rateLimit`: `contactCode` and `contactCheck` (3 and 5 a minute: a code sent and typed, [§15]), `auth` (10 a
 minute: every sign-in, refresh and code exchange, and a new API key), `publicRead` (600, no ban: a module's cached
 public `GET`), `report` (20, or 100 with the key: `POST /api/v1/log/error`) and `stream` (30: an open of a stream or a
@@ -745,8 +765,9 @@ preflight.
   also rejects a non-2xx or non-JSON answer.
 - A redirect is an answer, never followed (`fetch()` would turn a `POST` into a `GET`).
 - The log line has no body or headers and masks query values and the `secrets` you name.
-- No retries or circuit breaker: the task or job retries ([ADR 29](adr/0029-no-retries-in-the-http-client.md)). An
-  uncaught `UPSTREAM_ERROR` answers `502` and alerts. A provider's token is a cache of its own
+- No retries or circuit breaker, as a user's request waits for every call and a call whose answer was lost may have
+  taken effect: the task or job retries. An uncaught `UPSTREAM_ERROR` answers `502` and alerts. A provider's token is
+  a cache of its own
   (`createAccessTokenCache()`, `withAccessToken()`: an answer that refuses the token, a `401` by default, gets a fresh
   one and one more call).
 
@@ -758,8 +779,9 @@ alone.
 
 ## 14. Files
 
-A file comes in the body of the route that writes its row ([ADR 20](adr/0020-files-travel-in-the-form.md)): no upload
-route, no table of files. The row keeps the storage key (`users.avatar_key`); the API gives the address (`avatarUrl`).
+A file comes in the body of the route that writes its row, as the two change together and a file no row names is
+waste: no upload route, no table of files. The row keeps the storage key (`users.avatar_key`); the API gives the
+address (`avatarUrl`).
 [RECIPES](RECIPES.md#add-a-file-field-to-a-route) adds a field, [FRONTEND](FRONTEND.md#files) sends one.
 
 - A route with the `files` option takes the same schema as JSON or `multipart/form-data`; in JSON a file field takes
@@ -785,8 +807,8 @@ route, no table of files. The row keeps the storage key (`users.avatar_key`); th
 
 ## 15. Notifications, the outbox and the worker
 
-`notify()` writes one `notifications` row per channel inside the event's transaction
-([ADR 27](adr/0027-outbox-in-the-database.md)):
+`notify()` writes one `notifications` row per channel inside the event's transaction, so a message outlives the death
+of a process and never goes out for an event that rolled back:
 
 ```js
 await notify({
@@ -1021,7 +1043,8 @@ await alert({ title: 'Payment provider failed', dedupeKey: `payments:${reason}`,
 - **Throttle**: one message a minute per space (`internal`, `public` for page reports) and class (`failure`,
   `warning`, `silent`); the rest are counted into the next. `warning` is what anyone can cause (limits, pressure,
   overload), so it never mutes a `failure`: such an alert passes `throttleClass: THROTTLE_CLASS.WARNING`.
-- State lives in Redis, in process memory while Redis is down. No quiet hours: mute the chat.
+- State lives in Redis, in process memory while Redis is down. No quiet hours, as an alert held till morning is a
+  failure nobody fixes at night: whoever wants a quiet night mutes the chat.
 - Channels, each on when its settings exist ([RECIPES](RECIPES.md#add-an-alert-channel)): `telegram`, `webhook`
   (JSON), `slack`, `discord`. A failed delivery logs `Alert not delivered` with a reason, never the text or a token.
 
@@ -1067,8 +1090,7 @@ GET /health/<check>   one check: mariadb, redis, migration, cache-redis (with AP
 
 ## 18. The scheduler and cleanups
 
-The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job once by the same path
-([ADR 28](adr/0028-scheduler-in-the-worker-without-cron.md)).
+The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job once by the same path.
 
 - **No cron**: `{ every: '15m', offset: '7m' }` or `{ dailyAt: '03:10' }`, in UTC.
 - `src/config/schedule.js` holds each job's schedule, `timeout` and settings, `JOB_HANDLERS` its code, joined with a
@@ -1102,6 +1124,8 @@ that has ended never lives again.
 - The process runs with `TZ=UTC`, every database session at `+00:00`.
 - A moment comes in as ISO 8601 with `Z` or `+00:00` (no zone is `422`), goes out as `YYYY-MM-DDTHH:mm:ss.sssZ` and is
   stored as `DATETIME(3)`.
+- A time several processes share (a lease, a backoff, a slot) comes from the database clock, `CURRENT_TIMESTAMP(3)` in
+  SQL or `now()` of `#core/db/index.js`, since the clocks of hosts and containers differ.
 - A user's time zone (`users.timezone`) only shapes notification texts.
 - Code uses `Date` in UTC and `Intl` through `#utils/date.js`; never `new Date(string)` without a zone.
 
@@ -1122,7 +1146,7 @@ that has ended never lives again.
 ## 21. Utilities
 
 `src/utils/` holds pure functions with tests that import only other utilities; a helper two modules could use goes
-here. [CORE-API](CORE-API.md) lists them by file.
+here.
 
 ## 22. npm scripts and tests
 
@@ -1144,8 +1168,9 @@ The [README](../README.md) lists the scripts.
   read what a new table joins: a template that falls behind a convention, or such a test that a new table breaks, fails
   `npm test`.
 
-**Tests**: `node:test` and `fastify.inject()`; no mocks of what runs locally. Each utility and public core function has
-a test; a route, its happy path and main refusal.
+**Tests**: `node:test` and `fastify.inject()`; no mocks of what runs locally, as most breakage lives between the code
+and its services, and a mock of a database proves the mock. Each utility and public core function has a test; a
+route, its happy path and main refusal.
 
 - `tests/unit/` needs no service. `tests/integration/` runs on real MariaDB and Redis: each file gets its own database
   (`createTestDb()`) and Redis key prefix; nothing runs `FLUSH`. The S3 tests take MinIO on `127.0.0.1:9000`
@@ -1341,8 +1366,8 @@ Signal handlers are set only after a successful start; a normal stop never calls
 
 ## 27. Dependencies
 
-Each package is here because Node has nothing as good ([ADR 2](adr/0002-native-apis-before-libraries.md));
-`package-lock.json` pins what `npm ci` installs.
+Each package is here because Node has nothing as good ([§1](#1-philosophy)); `package-lock.json` pins what `npm ci`
+installs.
 
 | Package | Version | Why |
 |---|---|---|

@@ -143,7 +143,6 @@ read [SECURITY.md](docs/SECURITY.md) and [GUIDE.md](docs/GUIDE.md).
 | `seed:down` | **Destroys data.** Rolls back the last batch of seeds |
 | `job` | Runs a scheduled job once: `--name=session.cleanup` |
 | `keygen` | Prints a random key for a JWT secret, a push key (`--fcm=<file>`, a service-account JSON; `--vapid`) or the key of Sign in with Apple (`--apple=<.p8 file>`) |
-| `api:index` | Regenerates `docs/CORE-API.md` |
 | `make:module` | Writes a module of rows each user owns, with its tests: `npm run make:module invoices`; `--dry-run`, `--singular=invoice` |
 | `alert:test` | **Sends for real.** A test message to every configured alert channel |
 | `telegram:webhook` | **Changes the bot for real.** Gives Telegram the address and the secret of this app's webhook |
@@ -164,7 +163,7 @@ src/
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)
 migrations/             # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds
 public/                 # served at / in dev mode only
-scripts/                # migrate, job, keygen, api-index, make-module, alert-test, telegram-webhook; templates/
+scripts/                # migrate, job, keygen, make-module, alert-test, telegram-webhook; templates/
 tests/                  # unit/ without services, integration/ on MariaDB and Redis
 ```
 
@@ -179,8 +178,6 @@ how to grow it.
   backup.
 - [SECURITY.md](docs/SECURITY.md): what is protected, what is not, what the proxy in front must do.
 - [FRONTEND.md](docs/FRONTEND.md): the contract for a browser frontend and native apps.
-- [CORE-API.md](docs/CORE-API.md): the exports of `src/core` and `src/utils`.
-- [adr/](docs/adr/): the decisions, each with its reason.
 
 ## License
 
