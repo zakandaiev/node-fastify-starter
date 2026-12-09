@@ -11,7 +11,8 @@ import { SCOPE } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { TASK_TYPE } from '#enums/task-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
-import { removeOwnAccount, removeUser } from '#modules/users/users.service.js';
+import { removeOwnAccount } from '#modules/users/profile.service.js';
+import { removeUser } from '#modules/users/users.service.js';
 import {
   accept,
   createAlertReceiver,

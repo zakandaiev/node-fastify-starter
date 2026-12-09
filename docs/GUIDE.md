@@ -185,7 +185,7 @@ and `_`-prefixed names are skipped; `routes/v1/dev/` loads in dev mode only. [FR
 routes of the core.
 
 - A folder holds `index.js` (paths, `security`, limits) and `controller.js` (each handler with its schema right
-  below: `patchUser`, `patchUserSchema`).
+  below: `patchUser`, `patchUserSchema`), which `index.js` imports as `import * as controller from './controller.js'`.
 - **Every `/api` and `/health` route declares `security` ([§11]), each `:name` of its path in its params schema, and
   a response schema whose 2xx (but 204) types `data`, or the start fails.** Typed means `fast-json-stringify` can
   filter it at every depth: objects list `properties`, arrays type `items`, scalars name a `type`; `{}`,
@@ -679,13 +679,13 @@ confirmed. Every write runs in `SESSION_TRANSACTION` with an audit record ([§20
 
 ```js
 fastify.patch('/:id', {
-  schema: patchUserSchema,
+  schema: controller.patchUserSchema,
   security: {
     auth: true,                           // false: a public route, said out loud
     scopes: [SCOPE.USERS_MANAGE],         // ['a', 'b']: either; [['a', 'b']]: both
     rateLimit: { max: 20, window: '1m' }, // a counter of its own; false: none
   },
-}, patchUser);
+}, controller.patchUser);
 ```
 
 - **`security` is required**, with `auth`, `scopes`, `rateLimit`, `captcha`, `idempotency`, `apiKey` and

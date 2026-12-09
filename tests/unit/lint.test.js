@@ -23,6 +23,7 @@ const GUARD_RULES = [
   'no-await-in-loop',
   'no-undef',
   'import/enforce-node-protocol-usage',
+  'import/namespace',
 ];
 
 // One file for each block of eslint.config.js: a block replaces the options of the blocks before it.
@@ -220,6 +221,14 @@ describe('eslint: style guards', () => {
       [['import/enforce-node-protocol-usage'], ['import/enforce-node-protocol-usage'], ['import/enforce-node-protocol-usage']],
     );
     assert.deepEqual(await lint('src/core/sample.js', importFrom('node:fs/promises')), []);
+  });
+
+  test('a name a controller does not export is refused in the routes that import it as a namespace: Fastify drops an undefined hook in silence', async () => {
+    const file = 'src/routes/v1/log/index.js';
+    const code = 'import * as controller from \'./controller.js\';\n\nexport const preParsing = controller.checkSource;';
+
+    assert.deepEqual(await lint(file, code), []);
+    assert.deepEqual(await lint(file, code.replace('checkSource', 'checkSourc')), ['import/namespace']);
   });
 
   test('CommonJS globals are undefined: every file is an ES module', async () => {

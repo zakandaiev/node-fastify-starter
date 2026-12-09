@@ -20,8 +20,8 @@ import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { TABLE } from '#enums/table.js';
 import { USER_STATUS } from '#enums/user-status.js';
+import { removeContactOf } from '#modules/users/contacts.service.js';
 import { findTelegramChatOwner, findTelegramLink, updateUserFields } from '#modules/users/users.repository.js';
-import { removeContactOf } from '#modules/users/users.service.js';
 import {
   addToDate,
   convertStringToWholeSeconds,

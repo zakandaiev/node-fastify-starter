@@ -24,7 +24,7 @@ import {
   markAllRead,
   markRead,
 } from '#modules/notifications/notifications.repository.js';
-import { readOwnProfile } from '#modules/users/users.service.js';
+import { readOwnProfile } from '#modules/users/profile.service.js';
 import { mapSeries } from '#utils/async.js';
 import { assertUuid } from '#utils/id.js';
 import { isWebPushEndpoint, toVapidKeyHash } from '#utils/web-push.js';

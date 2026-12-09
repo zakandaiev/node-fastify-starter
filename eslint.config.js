@@ -162,6 +162,7 @@ export default [
       'no-use-before-define': 0,
 
       'import/enforce-node-protocol-usage': ['error', 'always'],
+      'import/namespace': 'error',
       'no-console': 'error',
       ...restrictImports(),
     },

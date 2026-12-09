@@ -1,25 +1,18 @@
-import {
-  deleteSession,
-  deleteSessions,
-  deleteSessionSchema,
-  deleteSessionsSchema,
-  getSessions,
-  getSessionsSchema,
-} from './controller.js';
+import * as controller from './controller.js';
 
 export default async function useSessionRoutes(fastify) {
   fastify.get('/', {
-    schema: getSessionsSchema,
+    schema: controller.getSessionsSchema,
     security: { auth: true },
-  }, getSessions);
+  }, controller.getSessions);
 
   fastify.delete('/', {
-    schema: deleteSessionsSchema,
+    schema: controller.deleteSessionsSchema,
     security: { auth: true },
-  }, deleteSessions);
+  }, controller.deleteSessions);
 
   fastify.delete('/:id', {
-    schema: deleteSessionSchema,
+    schema: controller.deleteSessionSchema,
     security: { auth: true },
-  }, deleteSession);
+  }, controller.deleteSession);
 }

@@ -6,24 +6,24 @@ import { commitUploadedFiles } from '#core/upload/index.js';
 import { DELIVERY_STATE } from '#enums/delivery-state.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
+import {
+  confirmEmail,
+  confirmPhone,
+  readEmailCode,
+  readPhoneCode,
+  removePhone,
+  sendEmailCode,
+  sendPhoneCode,
+} from '#modules/users/contacts.service.js';
+import { readOwnProfile, removeOwnAccount, updateOwnProfile } from '#modules/users/profile.service.js';
 import { createTelegramLink, removeTelegram } from '#modules/users/telegram.service.js';
 import { USER_FIELDS, USER_LIST_FIELDS } from '#modules/users/users.repository.js';
 import {
   blockUser,
-  confirmEmail,
-  confirmPhone,
   listUsers,
-  readEmailCode,
-  readOwnProfile,
-  readPhoneCode,
   readUser,
-  removeOwnAccount,
-  removePhone,
   removeUser,
-  sendEmailCode,
-  sendPhoneCode,
   unblockUser,
-  updateOwnProfile,
   updateUser,
 } from '#modules/users/users.service.js';
 import {

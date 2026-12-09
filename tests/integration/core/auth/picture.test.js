@@ -14,7 +14,7 @@ import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TABLE } from '#enums/table.js';
 import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
-import { updateOwnProfile } from '#modules/users/users.service.js';
+import { updateOwnProfile } from '#modules/users/profile.service.js';
 import { timeIt } from '#root/tests/helper/async.js';
 import {
   createTestDb,

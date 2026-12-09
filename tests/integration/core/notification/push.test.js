@@ -13,8 +13,8 @@ import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { SCOPE } from '#enums/scope.js';
+import { confirmEmail, sendEmailCode } from '#modules/users/contacts.service.js';
 import { createTelegramLink, removeTelegram, takeTelegramUpdate } from '#modules/users/telegram.service.js';
-import { confirmEmail, sendEmailCode } from '#modules/users/users.service.js';
 import {
   accept,
   createAlertReceiver,

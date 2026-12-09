@@ -17,18 +17,16 @@ import { TASK_TYPE } from '#enums/task-type.js';
 import { UNIQUE_INDEX } from '#enums/unique-index.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { listMembers } from '#modules/groups/groups.service.js';
+import { removeContactOf, removePhone } from '#modules/users/contacts.service.js';
+import { readOwnProfile, removeOwnAccount, updateOwnProfile } from '#modules/users/profile.service.js';
 import { USER_FIELDS, USER_LIST_FIELDS } from '#modules/users/users.repository.js';
 import {
   blockUser,
   listUsers,
-  readOwnProfile,
   readUser,
-  removeContactOf,
-  removeOwnAccount,
-  removePhone,
+  removeLockedUser,
   removeUser,
   unblockUser,
-  updateOwnProfile,
   updateUser,
 } from '#modules/users/users.service.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
@@ -120,6 +118,7 @@ const SIGNATURE = Object.freeze({
   BLOCK_USER: 'blockUser({ id, actorId, request })',
   UNBLOCK_USER: 'unblockUser({ id, actorId, request })',
   REMOVE_USER: 'removeUser({ id, actorId, request })',
+  REMOVE_LOCKED: 'removeLockedUser(user, { actorId, request })',
   UPDATE_PROFILE: 'updateOwnProfile({ userId, input, avatar })',
   REMOVE_ACCOUNT: 'removeOwnAccount({ userId, request })',
   REMOVE_PHONE: 'removePhone({ userId, request })',
@@ -130,12 +129,14 @@ const AVATAR_FILE_REFUSAL = `${SIGNATURE.UPDATE_PROFILE} requires avatar to be a
 const CONTACT_USER_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the locked row of a user`;
 const CONTACT_OPTIONS_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the type of the contact, the fields that clear it and isHeld(user), whether the user holds it`;
 const CONTACT_TRANSACTION_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} runs inside withTransaction(), under the lock of the user`;
+const LOCKED_TRANSACTION_REFUSAL = `${SIGNATURE.REMOVE_LOCKED} runs inside withTransaction(), under the lock of the user`;
 
 const AVATAR_EXTENSION = 'webp';
 const AVATAR_MIME = 'image/webp';
 const AVATAR_BYTES = Buffer.from('the bytes of an encoded avatar');
 
 const A_USER = 'a user';
+const THE_LOCKED_ROW = 'the locked row of a user';
 const THE_ACTOR = 'the actor';
 const A_NAME = 'a name of a person';
 const AN_EMAIL = 'an email';
@@ -406,6 +407,7 @@ function listWrongIdCalls({ userId, actorId }) {
     [() => blockUser(), idRefusal(SIGNATURE.BLOCK_USER, A_USER)],
     [() => unblockUser(), idRefusal(SIGNATURE.UNBLOCK_USER, A_USER)],
     [() => removeUser(), idRefusal(SIGNATURE.REMOVE_USER, A_USER)],
+    [() => removeLockedUser(), idRefusal(SIGNATURE.REMOVE_LOCKED, THE_LOCKED_ROW)],
     [() => updateOwnProfile(), idRefusal(SIGNATURE.UPDATE_PROFILE, A_USER)],
     [() => removeOwnAccount(), idRefusal(SIGNATURE.REMOVE_ACCOUNT, A_USER)],
     [() => removePhone(), idRefusal(SIGNATURE.REMOVE_PHONE, A_USER)],
@@ -420,6 +422,7 @@ function listWrongIdCalls({ userId, actorId }) {
       [() => unblockUser({ id: userId, actorId: wrong }), idRefusal(SIGNATURE.UNBLOCK_USER, THE_ACTOR)],
       [() => removeUser({ id: wrong, actorId }), idRefusal(SIGNATURE.REMOVE_USER, A_USER)],
       [() => removeUser({ id: userId, actorId: wrong }), idRefusal(SIGNATURE.REMOVE_USER, THE_ACTOR)],
+      [() => removeLockedUser({ id: wrong }, { actorId }), idRefusal(SIGNATURE.REMOVE_LOCKED, THE_LOCKED_ROW)],
       [() => updateOwnProfile({ userId: wrong, input }), idRefusal(SIGNATURE.UPDATE_PROFILE, A_USER)],
       [() => removeOwnAccount({ userId: wrong }), idRefusal(SIGNATURE.REMOVE_ACCOUNT, A_USER)],
       [() => removePhone({ userId: wrong }), idRefusal(SIGNATURE.REMOVE_PHONE, A_USER)],
@@ -1167,6 +1170,17 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       assert.deepEqual(await mapSeries(sids, (sid) => isAliveIn(fastify, sid)), [true, true, true]);
       assert.deepEqual(await readRegistryMarks(testRedis, sids), [ALIVE_MARK, ALIVE_MARK, ALIVE_MARK]);
       assert.deepEqual(await mapSeries(files, (file) => hasFile(file)), [true, true, true]);
+    });
+
+    test('removeLockedUser refuses to run outside a transaction, before any statement: the user stays, and so does their session', async () => {
+      const userId = await insertUser(testDb, { firstName: 'Anna' });
+      const { sid } = await signIn(fastify, { userId });
+      const stateBefore = await readState(testDb, STATE_TABLES);
+      const error = await rejectionOf(runInApp(fastify, () => removeLockedUser({ id: userId, avatarKey: null }, { actorId: userId, request: TEST_REQUEST })));
+
+      assert.equal(error.message, LOCKED_TRANSACTION_REFUSAL, inspect(error));
+      assert.deepEqual(await readState(testDb, STATE_TABLES), stateBefore);
+      assert.equal(await isAliveIn(fastify, sid), true);
     });
   });
 

@@ -99,10 +99,10 @@ never from the request.
 ### 6. The routes
 
 `src/routes/v1/invoices/` serves `/api/v1/invoices`. `index.js` gives each route a schema and a `security`, or the app
-does not start: `fastify.post('/', { schema: postInvoiceSchema, security: { auth: true } }, postInvoice)`.
-`{ auth: false }` is public; `scopes: ['a', 'b']` takes either, `[['a', 'b']]` both; `apiKey: true` beside `scopes` lets
-an [API key](GUIDE.md#910-api-keys) call the route; the handler then passes `request` to the service. `controller.js`
-holds each handler with its schema:
+does not start: `fastify.post('/', { schema: controller.postInvoiceSchema, security: { auth: true } },
+controller.postInvoice)`. `{ auth: false }` is public; `scopes: ['a', 'b']` takes either, `[['a', 'b']]` both;
+`apiKey: true` beside `scopes` lets an [API key](GUIDE.md#910-api-keys) call the route; the handler then passes
+`request` to the service. `controller.js` holds each handler with its schema:
 
 ```js
 export async function postInvoice(request, reply) {
@@ -265,7 +265,7 @@ and `createdAt`. The page side: [FRONTEND](FRONTEND.md#live-updates).
      fastify.get('/socket', {
        websocket: true,
        security: { auth: true, rateLimit: fastify.config.rateLimit.routes.stream },
-     }, roomSocket);
+     }, controller.roomSocket);
    }
    ```
 
@@ -350,10 +350,10 @@ to SMS providers and to Telegram name `/api/v1`.
    const { apiPrefix } = fastify.config.app;
 
    fastify.get('/', {
-     schema: getInvoicesSchema,
+     schema: controller.getInvoicesSchema,
      security: { auth: true },
      onSend: createDeprecationHook({ ...ROUTE_DEPRECATIONS.getInvoices, apiPrefix }),
-   }, getInvoices);
+   }, controller.getInvoices);
    ```
 
    On that route alone: `fastify.addHook()` would also mark the routes of the folder that have no successor. `onSend`
@@ -870,7 +870,7 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `src/core/notification/{sms,report}.js`, `channels/sms.js`, `providers/`, `src/routes/v1/webhooks/`, `RAW_BODY` and
   `isRawKept` of `src/core/schema/form.js`, `SMS` of `NOTIFICATION_CHANNEL` and what names it,
   `src/enums/notification-provider.js`, `src/core/http/access-token.js`, the template `user.verify_phone`, `PHONE` of
-  `CONTACT_TYPE`, the phone functions of the users service and their routes, `sms`, `tokenRefreshMargin` and
+  `CONTACT_TYPE`, the phone functions of the contacts service and their routes, `sms`, `tokenRefreshMargin` and
   `defaultTokenLife` of the config, `typeDailyLimits`, `isSmsMuted`; a migration drops `users.phone`,
   `phone_verified_at` and `is_sms_muted`, and the four delivery columns of `notifications` once Telegram is gone too.
   While Telegram is there, `providers/` without `twilio.js` and `kyivstar.js`, `src/enums/notification-provider.js` and
@@ -942,7 +942,7 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
   `SEC_WEBSOCKET_PROTOCOL`, `@fastify/websocket`, `tests/helper/websocket.js` and the tests that name them.
 - **The email confirmation** is off with the email channel: its routes are `404`. Gone: `EMAIL` of `CONTACT_TYPE` with
   its record in `CONTACT_TYPES`, the email code routes of `src/routes/v1/users/` with `sendEmailCode`, `readEmailCode`
-  and `confirmEmail` of the users service, the templates `user.verify_email` and `user.email_changed`. Once the phone
+  and `confirmEmail` of the contacts service, the templates `user.verify_email` and `user.email_changed`. Once the phone
   confirmation is gone too: `src/core/verification/`, `src/config/verification.js`,
   `src/enums/{contact-type,delivery-state}.js`, the job `verification_code.cleanup` with its settings and
   `assertCodesKept()`, the presets `contactCode` and `contactCheck`, `CODE_INVALID` and `CODE_EXPIRED`; a migration

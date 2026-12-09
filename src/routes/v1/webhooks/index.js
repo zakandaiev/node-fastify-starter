@@ -6,24 +6,17 @@ import {
 } from '#core/notification/providers/index.js';
 import { useFormParser } from '#core/schema/form.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
-import {
-  postTelegramUpdate,
-  postTelegramUpdateSchema,
-  readTelegramCheck,
-  readWebhookCheck,
-  readWebhookHandler,
-  readWebhookSchema,
-} from './controller.js';
+import * as controller from './controller.js';
 
 const UNLIMITED_PUBLIC = Object.freeze({ auth: false, rateLimit: false });
 
 function useTelegramRoute(fastify, settings) {
   fastify.post(`/${NOTIFICATION_PROVIDER.TELEGRAM}`, {
-    schema: postTelegramUpdateSchema,
+    schema: controller.postTelegramUpdateSchema,
     security: UNLIMITED_PUBLIC,
     bodyLimit: fastify.config.notification.telegram.webhookBodyLimit,
-    onRequest: readTelegramCheck(settings),
-  }, postTelegramUpdate);
+    onRequest: controller.readTelegramCheck(settings),
+  }, controller.postTelegramUpdate);
 }
 
 // The form parser of this folder, which autoload keeps a scope of its own, keeps the text the signature covers. No
@@ -36,10 +29,10 @@ export default async function useWebhookRoutes(fastify) {
 
   listWebhookProviders(config).forEach((provider) => {
     fastify.post(`/${provider.id}`, {
-      schema: readWebhookSchema(provider),
+      schema: controller.readWebhookSchema(provider),
       security: UNLIMITED_PUBLIC,
-      preValidation: readWebhookCheck(provider, readProviderSettings(config, provider)),
-    }, readWebhookHandler(provider));
+      preValidation: controller.readWebhookCheck(provider, readProviderSettings(config, provider)),
+    }, controller.readWebhookHandler(provider));
   });
 
   const bot = readProviderSettings(config, findNotificationProvider(NOTIFICATION_PROVIDER.TELEGRAM));
