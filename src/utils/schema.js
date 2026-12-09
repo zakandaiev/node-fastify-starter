@@ -22,7 +22,6 @@ const SUBSCHEMA_KEYWORDS = Object.freeze([
   'then',
 ]);
 
-// The value is a map of a name to a subschema: its keys are names given by the author, not keywords.
 export const SUBSCHEMA_MAP_KEYWORDS = Object.freeze(['$defs', 'definitions', 'dependencies', 'patternProperties', 'properties']);
 
 const NUMERIC_TYPES = Object.freeze(['number', 'integer']);
@@ -39,7 +38,6 @@ export function readSchemaTypes(schema) {
   return [schema.type ?? []].flat();
 }
 
-// A schema that names no type takes any value: it is not limited to the list.
 export function hasOnlyTypes(schema, types) {
   if (!isNonEmptyArray(types) || !types.every((type) => isString(type))) {
     throw new TypeError('hasOnlyTypes(schema, types) requires a list of type names');
@@ -60,8 +58,7 @@ export function isNumericSchema(schema, { isOnly = false } = {}) {
     : readSchemaTypes(schema).some(isNumericType);
 }
 
-// Null among its types, as its const or in its enum: what nullable() gives a field, and { const: null } a file field of a
-// form. What is no schema names no null.
+// nullable() puts null among the types of a field, and a file field of a form is { const: null }.
 export function isNullableSchema(schema) {
   if (!isObject(schema)) {
     return false;
@@ -101,9 +98,8 @@ function walkSchema(schema, visit, path) {
   return visit({ ...schema, ...Object.fromEntries([...subschemas, ...maps]) }, path);
 }
 
-// A JSON Schema, bottom up, into a copy: visit(schema, path) gets every subschema with its own subschemas
-// already replaced and returns what stands in its place. The input is never written to: a schema is shared
-// by the parts of a route, by its HEAD twin and by other routes, and it may be frozen. A $ref is not followed.
+// The input is never written to: a schema is shared by the parts of a route, by its HEAD twin and by other routes, and
+// it may be frozen. A $ref is not followed.
 export function mapSchema(schema, visit) {
   if (!isFunction(visit)) {
     throw new TypeError('mapSchema(schema, visit) requires a function that returns the schema to put in place');

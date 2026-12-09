@@ -46,7 +46,6 @@ const TASK_PUBLIC_PAYLOAD = Object.freeze({ pictureUrl: 'https://example.com/a.p
 const CANCEL_REASON = 'replaced';
 const RETRY_ERROR = '451 try again later';
 
-// The provider that took a message and the id it gave it, as a success of the notifications carries them.
 const DELIVERY = Object.freeze({ provider: 'twilio', providerMessageId: `SM${'0123456789abcdef'.repeat(2)}` });
 
 const WORKER = Object.freeze({
@@ -58,7 +57,6 @@ const WORKER = Object.freeze({
 });
 const FIRST_STEP_MS = convertStringToMs(WORKER.backoff[0]);
 
-// One row in hand outlasts the part of the lease the drain takes rows up in, by more than a timer may be late.
 const SHORT_LEASE = '1s';
 const SHORT_LEASE_MS = convertStringToMs(SHORT_LEASE);
 const TIMER_SLACK_MS = 100;
@@ -138,7 +136,6 @@ function readRows(queue, ids) {
   return Promise.all(ids.map((id) => readRow(queue, id)));
 }
 
-// The oldest row first: due the more seconds ago the earlier it comes.
 function staggerDue(queue, ids) {
   return Promise.all(ids.map((id, index) => testDb.readRows(
     `UPDATE ${queue.table} SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :seconds SECOND WHERE id = :id`,
@@ -150,7 +147,6 @@ function createDrain(processRow, { queue = NOTIFICATIONS, filter = FILTER } = {}
   return createOutboxDrain(queue, { readFilter: () => filter, processRow });
 }
 
-// processRow by the row: the outcome of the function the id of the row maps to.
 function byRow(outcomes) {
   return async (row) => outcomes.get(row.id)(row);
 }

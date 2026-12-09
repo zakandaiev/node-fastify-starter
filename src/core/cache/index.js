@@ -44,12 +44,10 @@ const CALLBACK_FAILED_MESSAGE = 'A cache outage callback failed';
 
 const MISS = Symbol('cache miss');
 
-// What the cache keeps for each client: two apps of one process keep theirs apart. A table whose bump failed is
-// not read from the cache until a retry makes it: a process must not serve what it has just written over.
 const states = new WeakMap();
 
-// One retry at a time, started by the next read of versions, by "ready" or by a timer of a process that never reads,
-// and awaited by neither of the first two: a read must not pay a second commandTimeout to a Redis that has just failed one.
+// Not awaited by a read of versions or by "ready": a read must not pay a second commandTimeout to a Redis that has
+// just failed one.
 function retryPendingBumps(redis, state) {
   if (!state.pendingTables.size) {
     return false;
@@ -109,15 +107,13 @@ export function assertCacheTables(tables, signature) {
   }
 }
 
-// Sorted and without repeats: ['users', 'groups'] and ['groups', 'users', 'users'] name one set of versions.
 function readTables(tables, signature) {
   assertCacheTables(tables, signature);
 
   return unique(tables).sort();
 }
 
-// The release and the format of the text are in the name of an entry: during a deploy two releases do not read
-// each other's entries, whose shape may differ. Versions are not: the writes of one release invalidate the other.
+// The release is in the name of an entry, not of a version: the writes of one release invalidate the entries of the other.
 function toEntryKey(context, key) {
   return [CACHE_NAMESPACE, context.config.app.version, SERIALIZED_FORMAT, key].join(KEY_SEPARATOR);
 }
@@ -130,8 +126,6 @@ function startVersion() {
   return String(nowUtc().getTime() * VERSION_PER_MS);
 }
 
-// Inside a transaction the cache is not read: an entry may predate what the transaction has written, and what
-// the transaction reads must not be cached before it commits. Without a cache Redis that is up, it is off.
 function findUsableRedis(context) {
   const redis = context.cacheRedis;
 
@@ -140,8 +134,6 @@ function findUsableRedis(context) {
     : null;
 }
 
-// Writes, deletes and bumps wait for the commit of the transaction they are made in, and are dropped with its
-// rollback; outside a transaction they happen at once.
 async function afterCommitOrNow(context, operation) {
   if (context.transaction) {
     await afterCommit(operation, { isFirst: true });
@@ -165,7 +157,6 @@ function isReadable(text, key, log) {
   }
 }
 
-// The text of the entry, MISS when there is none that can be read, or REDIS_FAILURE when Redis did not answer.
 async function readText(redis, key, log) {
   const text = await runRedisSafely((client) => client.get(key), READ_FAILED_MESSAGE, { redis });
 
@@ -188,8 +179,6 @@ async function writeText(redis, key, text, ttlMs) {
   return result !== REDIS_FAILURE;
 }
 
-// A plain key is not tied to tables: no write to the database invalidates it, only deleteCache() and its TTL.
-// It holds what may be one TTL old; what is read from tables is cached with wrapCache(key, fn, { tables }).
 export async function readCache(key) {
   assertKey(key, 'readCache(key)');
 
@@ -249,7 +238,6 @@ export async function deleteCache(keys) {
   return afterCommitOrNow(context, () => unlinkKeys(context.cacheRedis, entryKeys));
 }
 
-// A version that was never there starts from the clock, in the same step as its first bump.
 function bumpVersion(redis, table) {
   const key = toVersionKey(table);
 
@@ -288,20 +276,34 @@ async function bumpVersions(redis, state, tables) {
   return results.every(Boolean);
 }
 
-// Whichever statement it is: a write may delete rows, and the server changes with them those its foreign keys reach.
-function addDependents(tables, reached = new Set()) {
+function addDependents(tables, dependents, reached) {
   tables
     .filter((table) => !reached.has(table))
     .forEach((table) => {
       reached.add(table);
-      addDependents(Object.hasOwn(TABLE_DEPENDENTS, table) ? TABLE_DEPENDENTS[table] : [], reached);
+      addDependents(Object.hasOwn(dependents, table) ? dependents[table] : [], dependents, reached);
     });
 
-  return [...reached];
+  return reached;
 }
 
-// For a process that writes cached tables and never reads them, such as the worker: nothing else would retry its bumps
-// that failed. Resolves true once every table that waited has its bump; false at once when none waits.
+function isDependentsMap(dependents) {
+  return isObject(dependents)
+    && Object.values(dependents).every((tables) => isArray(tables) && tables.every((table) => isNonEmptyString(table)));
+}
+
+export function listReachedTables(tables, dependents = TABLE_DEPENDENTS) {
+  const signature = 'listReachedTables(tables, dependents)';
+
+  assertCacheTables(tables, signature);
+
+  if (!isDependentsMap(dependents)) {
+    throw new TypeError(`${signature} requires dependents: an object of table names, each with the list of tables its foreign keys reach`);
+  }
+
+  return [...addDependents(tables, dependents, new Set())].sort();
+}
+
 export function retryPendingCacheBumps(redis = getContext().cacheRedis) {
   const state = states.get(redis);
 
@@ -315,7 +317,7 @@ export async function invalidateCacheTables(tables) {
 
   assertCacheTables(tables, signature);
 
-  const names = addDependents(tables).sort();
+  const names = listReachedTables(tables);
   const context = getContext();
   const redis = context.cacheRedis;
 
@@ -361,7 +363,7 @@ async function startVersions(redis, tables) {
 }
 
 // The versions are read before fn runs: a value fn computes before a write commits lands under the versions
-// that write bumps, where no one reads it again. Null sends the read to the database.
+// that write bumps, where no one reads it again.
 async function readVersions(redis, state, tables) {
   retryPendingBumps(redis, state);
 
@@ -572,9 +574,6 @@ function markOutageUp(watch) {
   return outage.isReported;
 }
 
-// One report for each time the cache Redis stays away longer than "after", and one when it is back after one:
-// the reconnects in between are not counted, and a client that was never told to connect is not down.
-// onOutage that resolves false (an alert that was not sent) is called again "after" later.
 export function watchCacheOutage(redis, {
   after,
   log,

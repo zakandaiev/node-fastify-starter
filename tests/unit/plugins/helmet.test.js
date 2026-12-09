@@ -36,7 +36,6 @@ const SHARED_HEADERS = Object.freeze({
 const PROD_HEADERS = Object.freeze({ [CONTENT_SECURITY_POLICY]: API_POLICY, ...SHARED_HEADERS });
 const HEADER_NAMES = Object.freeze(Object.keys(PROD_HEADERS));
 
-// Any work of the event loop is pressure: the check refuses every request a sample or two after the start.
 const PRESSURE_OF_ANY_WORK = Object.freeze({
   maxEventLoopDelay: '1s',
   maxEventLoopUtilization: Number.MIN_VALUE,

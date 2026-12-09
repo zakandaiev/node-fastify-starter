@@ -115,7 +115,6 @@ function postReport(fastify, { headers = { origin: ALLOWED_ORIGIN }, payload = R
   });
 }
 
-// A report, its repeat and another report, one after the other: the flags of the three answers.
 async function postRepeats(fastify) {
   const first = await postReport(fastify);
   const repeat = await postReport(fastify);
@@ -124,7 +123,6 @@ async function postRepeats(fastify) {
   return [first, repeat, other].map((response) => response.json().data);
 }
 
-// The route answers before the channels do: an alert reaches the receiver a moment after the answer.
 async function waitForAlerts(receiver, count) {
   await waitFor(() => receiver.requests.length >= count, `${count} alert(s) at the receiver`);
 

@@ -67,7 +67,6 @@ const FILE_HEADER_NAMES = Object.freeze([
   'accept-ranges',
 ]);
 
-// What a browser does with each kind of stored file: an image the app encodes is shown, the rest is saved.
 const ANSWERS_BY_EXTENSION = Object.freeze({
   jpg: ['image/jpeg', 'inline'],
   png: ['image/png', 'inline'],
@@ -76,8 +75,6 @@ const ANSWERS_BY_EXTENSION = Object.freeze({
   pdf: ['application/pdf', 'attachment'],
 });
 
-// Names a file on the disk may have that no key has: the case of a UUID and of an extension, no extension, a type the
-// app never stores, a dot file.
 const FOREIGN_NAMES = Object.freeze([
   `${uuidv7().toUpperCase()}.webp`,
   `${uuidv7()}.WEBP`,
@@ -91,7 +88,6 @@ const FOREIGN_NAMES = Object.freeze([
 const SUBFOLDER = 'folder';
 const SUBFOLDER_KEY = toStorageKey('webp');
 
-// Paths to a file that is there, out of the root or in a folder of it, in spellings a router decodes into one parameter.
 const PATHS = Object.freeze([
   `..%2f${OUTSIDE_FILE}`,
   `%2e%2e%2f${OUTSIDE_FILE}`,

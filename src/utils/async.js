@@ -44,7 +44,6 @@ export function assertSignal(signal, signature) {
   return true;
 }
 
-// The error a deadline aborts with: isTimeoutError() tells it from an abort of a caller, and so does the http client.
 // Its stack starts at the caller: V8 keeps ten frames, and the two that build it would push out who set the deadline.
 export function createTimeoutError(message) {
   const error = new DOMException(message, TIMEOUT_ERROR_NAME);
@@ -199,8 +198,7 @@ async function mapFrom(items, fn, index, results) {
   return mapFrom(items, fn, index + 1, results);
 }
 
-// Every promise settles first: a failure leaves none of the others running unheld. The first failure in the order of the
-// list is what rejects; otherwise the values, in that order.
+// Every promise settles first: a failure leaves none of the others running unheld.
 export async function settleAll(promises) {
   if (!isArray(promises)) {
     throw new TypeError('settleAll(promises) requires a list of promises or values');
@@ -216,8 +214,6 @@ export async function settleAll(promises) {
   return outcomes.map((outcome) => outcome.value);
 }
 
-// One item at a time, in the order of the list: the first failure ends the series, and fn is not called
-// for what follows it.
 export async function mapSeries(items, fn) {
   if (!isArray(items)) {
     throw new TypeError('mapSeries(items, fn) requires an array');
@@ -252,7 +248,6 @@ async function runBatchFrom(runBatch, options, progress) {
     : runBatchFrom(runBatch, options, next);
 }
 
-// A batch that comes back short ends the work. The signal is read before each batch only: one under way ends and counts.
 export async function runBatches(runBatch, { batchSize, maxBatches, signal } = {}) {
   assertFunction(runBatch, BATCHES_SIGNATURE);
 
@@ -366,7 +361,7 @@ export function singleFlight() {
     }
   }
 
-  // fn is given the list of those who wait for it, in the order they came: a caller may join until it has settled.
+  // The list of callers fn is given grows while it runs: a caller may join until it has settled.
   function run(key, fn, caller) {
     if (key === undefined || key === null || !isFunction(fn)) {
       return Promise.reject(new TypeError('run(key, fn, caller) requires a key and a function'));
@@ -391,9 +386,8 @@ export function singleFlight() {
   return run;
 }
 
-// What a wait races against to end early, as a stream that closes. Each race waits on a promise of its own, dropped
-// once the race settles: a race against one long-lived promise would leave a reaction on it for every wait until the
-// end. The promise raced stays handled after the end too, so a late rejection of it stops nothing.
+// Each race waits on a promise of its own: a race against one long-lived promise would leave a reaction on it for every
+// wait until the end. The promise raced stays handled after the end too, so a late rejection of it stops nothing.
 export function createEndGate(endValue) {
   const waiters = new Set();
   let isEnded = false;

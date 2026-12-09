@@ -29,7 +29,6 @@ const MOMENT_HIGH_DIGITS = 8;
 
 const PREFIX_REGEXP = /^nfs-test:[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}:$/;
 
-// A UUIDv7 that says it was made "minutes" ago.
 function createAgedId(minutes) {
   const moment = (Date.now() - minutes * MS_IN_MINUTE).toString(HEX_RADIX).padStart(MOMENT_DIGITS, '0');
   const id = uuidv7();

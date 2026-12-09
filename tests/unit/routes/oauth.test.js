@@ -5,7 +5,7 @@ import { HEADER } from '#enums/header.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { getProvidersSchema } from '#root/src/routes/v1/auth/controller.js';
 import { buildTestApp, errorBody, successBody } from '#root/tests/helper/app.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { DEV_ENV } from '#root/tests/helper/guard.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
@@ -39,10 +39,10 @@ const APPLE_START_URL = '/api/v1/auth/apple';
 const APPLE_CALLBACK_URL = `${APPLE_START_URL}/callback`;
 const APPLE_NATIVE_URL = `${APPLE_START_URL}/native`;
 
-// APP_HOST of the tests is "app.test", and the protocol is https unless a test names another.
 const APP_URL = 'https://app.test';
 const HTTP_APP_URL = 'http://app.test';
 const FAILURE_LOCATION = `${APP_URL}/auth/login?authError=AUTHENTICATION_ERROR`;
+const SITE_URL = 'https://www.app.test';
 
 const BUNDLE_ID = 'com.example.app';
 
@@ -50,7 +50,6 @@ const HTTP_ENV = Object.freeze({ APP_PROTOCOL: 'http' });
 const GOOGLE_ENV = Object.freeze({ APP_OAUTH_GOOGLE_CLIENT_ID: 'google-client-id', APP_OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret' });
 const NATIVE_ENV = Object.freeze({ APP_NATIVE_REDIRECT_URIS: 'com.example.app:/oauth' });
 
-// The key that signs the client secret of Apple: with the client id it signs in on the web, with bundle ids the apps.
 const APPLE_KEY_ENV = Object.freeze({
   APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
   APP_OAUTH_APPLE_KEY_ID: APPLE_SIGNING.keyId,
@@ -68,7 +67,7 @@ const FOREIGN_IP = '203.0.113.7';
 const FOREIGN_ORIGIN = 'https://evil.test';
 const PLAIN_TEXT = 'text/plain';
 
-// What Apple posts for a sign-in the user cancelled, and the name it posts at the first consent.
+// What Apple posts for a sign-in the user cancelled.
 const CANCELLED = 'user_cancelled_authorize';
 const NAME = Object.freeze({ firstName: 'Anna', lastName: 'Kovalenko' });
 
@@ -77,7 +76,6 @@ const NOBODY_MESSAGE = 'Nobody can sign in: no provider has its credentials (APP
 
 const PROXY_HEADERS = Object.freeze(CLIENT_ADDRESS_HEADERS.filter((name) => name !== HEADER.X_FORWARDED_FOR));
 
-// The attributes of a flow cookie over https.
 const FLOW_ATTRIBUTES = Object.freeze({
   path: CALLBACK_URL,
   httpOnly: true,
@@ -94,8 +92,6 @@ const CLEARED = Object.freeze({
 const APPLE_SET = Object.freeze({ ...SET, path: APPLE_CALLBACK_URL });
 const APPLE_CLEARED = Object.freeze({ ...CLEARED, path: APPLE_CALLBACK_URL });
 
-// The mock is one more provider of the config, after those of the repository, which have credentials only when env gives
-// them; the mock of Apple takes the place of the record of Apple.
 async function buildApp(t, { mock = null, env = {}, ...sections } = {}) {
   const { providers } = createTestConfig({ env }).oauth;
 
@@ -154,7 +150,6 @@ function readProviderOrigin(mock) {
   return new URL(mock.record.authorizationUrl).origin;
 }
 
-// The page of the provider posts its form cross-site, with the Origin of that page; null leaves a header out.
 function postCallback(fastify, mock, {
   payload,
   contentType = MEDIA_TYPE.FORM_URLENCODED,
@@ -172,15 +167,12 @@ function toNameCookie(state, name) {
   return { name: COOKIE.OAUTH_USER, value: `${state}.${encodeBase64Url(JSON.stringify(name))}`, ...APPLE_SET };
 }
 
-// The parts of the state cookie of a start, which the test cannot read from anywhere else: the verifier is the
-// browser's alone.
 function readStateCookie(response) {
   const [state, verifier, mode] = findCookie(response, COOKIE.OAUTH_STATE).value.split('.');
 
   return { state, verifier, mode };
 }
 
-// The one info line of the start, with nothing on but what a run names.
 function describeSignIn(fields) {
   return [[LOG_LEVEL.INFO, {
     providers: [],
@@ -375,6 +367,34 @@ describe('GET /api/v1/auth/<id>: the start of a sign-in', () => {
     assert.deepEqual(mock.requests, []);
   });
 
+  test('beside the frontend of APP_SITE_HOST names a callback on the host of the API, and sets the flow cookies for that host alone: the provider sends the browser back there', async (t) => {
+    const mock = await createMockProvider(t);
+    const fastify = await buildApp(t, { mock, env: SITE_TEST_ENV });
+    const response = await fastify.inject(`${START_URL}?redirect=/profile`);
+    const { state, verifier } = readStateCookie(response);
+
+    assert.equal(new URL(response.headers[HEADER.LOCATION]).searchParams.get('redirect_uri'), `${APP_URL}${CALLBACK_URL}`);
+    assert.deepEqual(readCookies(response), [
+      { name: COOKIE.OAUTH_STATE, value: `${state}.${verifier}.login`, ...SET },
+      { name: COOKIE.OAUTH_REDIRECT, value: encodeBase64Url('/profile'), ...SET },
+    ]);
+  });
+
+  test('beside the frontend of APP_SITE_HOST fails a link asked for without a usable access token, and a query its schema refuses, to the pages of that frontend', async (t) => {
+    const mock = await createMockProvider(t);
+    const fastify = await buildApp(t, { mock, env: SITE_TEST_ENV });
+    const responses = await Promise.all([
+      fastify.inject(`${START_URL}?link=true&redirect=/settings`),
+      fastify.inject({ url: START_URL, query: { link: 'perhaps' } }),
+    ]);
+
+    assert.deepEqual(responses.map((response) => describeRedirect(response)), [
+      redirectTo(`${SITE_URL}/settings?authError=AUTHENTICATION_ERROR`),
+      redirectTo(`${SITE_URL}/auth/login?authError=VALIDATION_ERROR`),
+    ]);
+    assert.deepEqual(mock.requests, []);
+  });
+
   test('answers a query its schema refuses with a redirect too, never with JSON', async (t) => {
     const mock = await createMockProvider(t);
     const fastify = await buildApp(t, { mock });
@@ -436,6 +456,23 @@ describe('POST /api/v1/auth/<id>/callback: the answer a provider posts', () => {
       redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?state=${state}&error=${CANCELLED}`, 303),
     ]);
     assert.deepEqual(responses.map((response) => response.headers[HEADER.SET_COOKIE]), [undefined, undefined]);
+    assert.deepEqual(mock.requests, []);
+  });
+
+  test('beside the frontend of APP_SITE_HOST sends the browser on to the GET on the host of the API, where the flow cookies ride, with 303 for a form it takes and 302 for one from another origin; that GET ends a cancelled sign-in on the sign-in page of the frontend', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const fastify = await buildApp(t, { mock, env: SITE_TEST_ENV });
+    const [walk, foreign] = await Promise.all([
+      signInThroughProvider(fastify, mock, { error: CANCELLED }),
+      postCallback(fastify, mock, { payload: toForm({ code: randomToken(), state: randomToken() }), origin: FOREIGN_ORIGIN }),
+    ]);
+    const { state } = readStateCookie(walk.start);
+
+    assert.equal(walk.authorization.location, `${APP_URL}${APPLE_CALLBACK_URL}`);
+    assert.deepEqual(describeRedirect(walk.post), redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?state=${state}&error=${CANCELLED}`, 303));
+    assert.deepEqual(describeRedirect(foreign), redirectTo(`${APP_URL}${APPLE_CALLBACK_URL}?error=ORIGIN_ERROR`));
+    assert.deepEqual(describeRedirect(walk.callback), redirectTo(`${SITE_URL}/auth/login?authError=AUTHENTICATION_ERROR`));
+    assert.deepEqual(readCookies(walk.callback), clearedAppleCookies([COOKIE.OAUTH_STATE, COOKIE.OAUTH_REDIRECT]));
     assert.deepEqual(mock.requests, []);
   });
 
@@ -573,7 +610,6 @@ describe('POST /api/v1/auth/login-dev without a database', () => {
     assert.deepEqual([empty.statusCode, empty.json().code], [422, 'VALIDATION_ERROR']);
     assert.deepEqual(empty.json().validation.map(({ column, operator }) => [column, operator]), [['email', 'required']]);
     assert.deepEqual([tooLarge.statusCode, tooLarge.json().code], [413, 'PAYLOAD_TOO_LARGE_ERROR']);
-    // The 500 of the database that is down: the handler has been reached.
     assert.deepEqual([proxied, direct].map((response) => [response.statusCode, response.json().code]), [[500, 'SERVER_ERROR'], [500, 'SERVER_ERROR']]);
   });
 });

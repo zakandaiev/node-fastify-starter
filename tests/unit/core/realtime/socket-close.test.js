@@ -71,7 +71,6 @@ const LARGE_MESSAGE_BYTES = 64 * 1024;
 const BLOB_BYTES = 64 * 1024;
 const MAX_PUSHES = 1024;
 
-// A session the registry has found alive is asked again at the next check: a mark the test changes is read there.
 const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.001s' });
 const SHORT_MEMORY_MS = convertStringToMs(SHORT_MEMORY.registryMemoryTtl);
 
@@ -87,15 +86,12 @@ const SHORT_CLOSE_MS = convertStringToMs(SHORT_CLOSE_TIMEOUT);
 const EARLY_MS = 20;
 const LATE_MS = 1500;
 
-// Long enough that a raw peer of a test outlives what the test waits for.
 const PEER_TIMEOUT_MS = 10000;
 
 const MAX_MESSAGES = 3;
 
-// A window no test outlives: the count of messages closes the socket, never the clock.
 const WIDE_WINDOW_SOCKET = Object.freeze({ ...createRealtimeConfig().socket, maxMessages: MAX_MESSAGES, messageWindow: '1m' });
 
-// A window the test waits out between messages: only those still waiting or running can close the socket.
 const NARROW_WINDOW_SOCKET = Object.freeze({ ...createRealtimeConfig().socket, maxMessages: MAX_MESSAGES, messageWindow: '0.05s' });
 const NARROW_WINDOW_MS = convertStringToMs(NARROW_WINDOW_SOCKET.messageWindow);
 
@@ -135,8 +131,6 @@ function trackPeers(t) {
   return cleanups;
 }
 
-// Redis says every session is alive unless "marks" says otherwise, and the database is down. "onAppClose" joins the
-// onClose hooks of the app.
 async function openSocketApp(t, definition, { onAppClose, ...sections } = {}) {
   const cleanups = trackPeers(t);
   const sink = createLogSink();
@@ -183,7 +177,6 @@ async function connectForgotten(app, device) {
   return client;
 }
 
-// A peer that answers nothing by itself: no pong, no close.
 async function connectRaw(app, device = createDevice()) {
   const peer = await upgradeRaw(app.port, {
     path: SOCKET_URL,
@@ -197,7 +190,7 @@ async function connectRaw(app, device = createDevice()) {
   return peer;
 }
 
-// The socket on the side of the server: a listener a test puts on it runs after those of the kit.
+// A listener a test puts on this socket runs after those of the kit.
 function findServerSocket(fastify) {
   return waitFor(() => [...fastify.websocketServer.clients].at(-1), 'the socket on the side of the server');
 }
@@ -251,7 +244,6 @@ function replyOf(id) {
   };
 }
 
-// A mark of the fake Redis that counts the checks of the session that read it, and that a test changes on the way.
 function createCountedMark(sid) {
   const mark = { value: ALIVE_MARK, readCount: 0, marks: {} };
 
@@ -281,7 +273,6 @@ function pushNote(handle) {
   return handle.send(NOTE_SAVED, { id: NOTE_ID, title: 'pushed' });
 }
 
-// The reads of the mark from a push on, counted once two beats have followed the first one.
 async function countPushReads(mark, pongs, handle) {
   const { readCount } = mark;
 
@@ -295,7 +286,6 @@ async function countPushReads(mark, pongs, handle) {
   return mark.readCount - readCount;
 }
 
-// One text message cut into frames: the first carries its type, the others continue it, and the last one ends it.
 function toFragments(count) {
   return Buffer.concat(Array.from({ length: count }, (_, index) => encodeClientFrame(FILLER, {
     opcode: index === 0 ? OPCODE.TEXT : OPCODE.CONTINUATION,
@@ -336,8 +326,6 @@ async function recordWhenSettled(events, name, promise) {
   return true;
 }
 
-// The message of the socket waits for the test, which follows the close of the app through "events": the handler,
-// onClose with whether the server still listens, the onClose hooks of the app and the end of its close.
 async function openHeldApp(t, events) {
   const latch = Promise.withResolvers();
 
@@ -363,8 +351,6 @@ async function openHeldApp(t, events) {
   return { app, latch };
 }
 
-// The message is let go once the close of the hub has lasted a turn of the loop: one that did not wait for the socket
-// ends within that turn, and the race tells which.
 async function closeWhileHeld(app, latch, events) {
   const closing = recordWhenSettled(events, APP_CLOSED, app.fastify.close());
 
@@ -409,7 +395,6 @@ describe('defineSocket: what closes a socket', () => {
     assert.deepEqual(calls, [PING]);
   });
 
-  // The JSON body parser of a route refuses them: a handler may copy the data of a message as it would copy a body.
   test('a frame with a key that names a prototype closes it with 1008 BAD_REQUEST_ERROR, at any depth and in either spelling: "__proto__", and "constructor" with "prototype"; a "constructor" without one is answered', async (t) => {
     const calls = [];
     const app = await openSocketApp(t, { messages: { [PING]: recordedPing(calls) } });
@@ -582,7 +567,6 @@ describe('defineSocket: the session of a socket', () => {
     assert.deepEqual([calls, client.frames, app.fastify.realtime.countConnections()], [[], [], 0]);
   });
 
-  // A stream checks its session before each event; a socket that only listens is asked at the beat after it was sent one.
   test('the beat after a push asks for the session, and no beat before it: a socket that was sent nothing stays open past beats with its session marked revoked, and one push closes it with 4401 at the next beat', async (t) => {
     const handles = [];
     const device = createDevice();
@@ -639,8 +623,8 @@ describe('defineSocket: the session of a socket', () => {
     assert.deepEqual([findLogLines(app.sink, PUSH_CHECK_FAILED_MESSAGE), app.fastify.realtime.countConnections()], [[], 1]);
   });
 
-  // The peer keeps its side open after the FIN of the server: the socket stays closing, and in the hub, until ws cuts it
-  // at closeTimeout. The end of the hub sends nothing then, and only its mark drops the message that waits.
+  // The peer keeps its side open after the FIN of the server: the socket stays closing, and in the hub, until ws cuts
+  // it at closeTimeout.
   test('a revocation that reaches a socket whose peer has begun its close drops the message that waits: the one under way ends, and onClose runs', async (t) => {
     const calls = [];
     const latch = Promise.withResolvers();
@@ -788,7 +772,6 @@ describe('defineSocket: the close of the app', () => {
     assert.ok(durationMs >= SHORT_CLOSE_MS - EARLY_MS && durationMs < SHORT_CLOSE_MS + LATE_MS, `the close took ${durationMs} ms`);
   });
 
-  // The socket has left the hub with its close, before the close of the app: the hub still waits for what it runs.
   test('fastify.close() waits for a socket whose page closed while a message ran: the message and onClose end before the close resolves, onClose while the server still listens and before the onClose hooks of the app', async (t) => {
     const events = [];
     const { app, latch } = await openHeldApp(t, events);

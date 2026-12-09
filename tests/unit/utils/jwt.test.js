@@ -25,12 +25,10 @@ const RSA_OPTIONS = Object.freeze({ modulusLength: 2048, ...PEM_KEYS });
 const RSA = generateKeyPairSync('rsa', RSA_OPTIONS);
 const OTHER_RSA = generateKeyPairSync('rsa', RSA_OPTIONS);
 
-// Keys of other types: an EC key of P-256 signs ES256, and node:crypto pads an RSA-PSS key as PSS, which RS256 is not.
 const EC = generateKeyPairSync('ec', { namedCurve: 'P-256', ...PEM_KEYS });
 const OTHER_EC = generateKeyPairSync('ec', { namedCurve: 'P-256', ...PEM_KEYS });
 const RSA_PSS = generateKeyPairSync('rsa-pss', RSA_OPTIONS);
 
-// EC keys of other curves: P-384 signs ES384, and secp256k1 is the curve of ES256K.
 const EC_P384 = generateKeyPairSync('ec', { namedCurve: 'P-384', ...PEM_KEYS });
 const EC_SECP256K1 = generateKeyPairSync('ec', { namedCurve: 'secp256k1', ...PEM_KEYS });
 
@@ -42,7 +40,6 @@ const PART_SEPARATOR = '.';
 const PART_REGEXP = /^[A-Za-z0-9_-]+$/;
 const IEEE_P1363 = 'ieee-p1363';
 
-// Where a tool that wraps base64 breaks its lines, as PEM does.
 const PEM_LINE_LENGTH = 64;
 
 const SIGNATURE = 'signJwt(claims, { algorithm, key, keyId })';
@@ -53,7 +50,6 @@ const KEY_TYPE_REFUSAL = `${SIGNATURE} requires a private rsa key for its algori
 const EC_KEY_REFUSAL = `${SIGNATURE} requires a private ec key of P-256 for its algorithm`;
 const KEY_ID_REFUSAL = `${SIGNATURE} requires keyId to be a non-empty string or null`;
 
-// The claims of the assertion a Google service account trades for an access token.
 const CLAIMS = Object.freeze({
   iss: 'fcm-sender@nfs-test-project.iam.gserviceaccount.com',
   scope: 'https://www.googleapis.com/auth/firebase.messaging',
@@ -66,7 +62,6 @@ const KEY_ID = '0123456789abcdef0123456789abcdef01234567';
 const RS256 = Object.freeze({ algorithm: JWT_ALGORITHM.RS256, key: RSA.privateKey });
 const ES256 = Object.freeze({ algorithm: JWT_ALGORITHM.ES256, key: EC.privateKey });
 
-// The claims of a VAPID token of Web Push.
 const VAPID_CLAIMS = Object.freeze({ aud: 'https://fcm.googleapis.com', exp: 1764972000, sub: 'https://app.test' });
 
 // RFC 8292, section 2.4: a VAPID token and the public key k of the application server that signed it.
@@ -93,14 +88,13 @@ function isVerified(token, publicKey = RSA.publicKey) {
   return verify(DIGEST, input, publicKey, signature);
 }
 
-// The check of a push service: a signature of r and s side by side, as RFC 7518 writes ECDSA, against the public key.
+// A signature of r and s side by side, as RFC 7518 writes ECDSA.
 function isEs256Verified(token, publicKey = EC.publicKey) {
   const { input, signature } = readParts(token);
 
   return verify(DIGEST, input, { key: publicKey, dsaEncoding: IEEE_P1363 }, signature);
 }
 
-// The uncompressed point of RFC 8292 as the public key it is.
 function toPublicKey(point) {
   const bytes = decodeBase64Url(point);
   const x = encodeBase64Url(bytes.subarray(1, 1 + COORDINATE_BYTES));

@@ -36,7 +36,6 @@ const DAY_MS = convertStringToMs('1d');
 const FINISHED_ROWS = 40;
 const PENDING_ROWS = 20;
 
-// A statement that waits for the row the test holds fails in a second, not in the seconds of the tests.
 const HURRIED_DB = Object.freeze({ lockWaitTimeout: '1s' });
 
 const INSERT_SQL = Object.freeze({

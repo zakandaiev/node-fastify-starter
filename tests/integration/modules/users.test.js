@@ -41,6 +41,7 @@ import {
 import { assertAppError, assertTypeError, REFUSAL } from '#root/tests/helper/error.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { removeTestUploads } from '#root/tests/helper/multipart.js';
+import { UNKNOWN_LOCALE } from '#root/tests/helper/notification.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
 import {
   ALIVE_MARK,
@@ -88,7 +89,6 @@ const { up } = bindMigrator(testDb);
 
 after(() => removeTestUploads());
 
-// An address of its own for each user of the tests: the rows of the file stay for the tests after it.
 const ADMIN = Object.freeze({
   VERIFIED: 'verified@admin.test',
   UNVERIFIED: 'unverified@admin.test',
@@ -131,7 +131,6 @@ const CONTACT_USER_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the locked ro
 const CONTACT_OPTIONS_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} requires the type of the contact, the fields that clear it and isHeld(user), whether the user holds it`;
 const CONTACT_TRANSACTION_REFUSAL = `${SIGNATURE.REMOVE_CONTACT} runs inside withTransaction(), under the lock of the user`;
 
-// What the route stores for an avatar: the service reads the key alone, never the bytes.
 const AVATAR_EXTENSION = 'webp';
 const AVATAR_MIME = 'image/webp';
 const AVATAR_BYTES = Buffer.from('the bytes of an encoded avatar');
@@ -140,7 +139,7 @@ const A_USER = 'a user';
 const THE_ACTOR = 'the actor';
 const A_NAME = 'a name of a person';
 const AN_EMAIL = 'an email';
-const A_LOCALE = 'one of en, uk';
+const A_LOCALE = `one of ${Object.values(LOCALE).join(', ')}`;
 const A_TIME_ZONE = 'a time zone';
 const BODY_REFUSAL = 'buildPatch(body, { allowed }) requires body to be a plain object';
 const LIST_REFUSAL = 'buildFilter(schema, payload, { options, disabled }) requires payload to be a plain object, such as request.query';
@@ -160,7 +159,6 @@ const EMOJI = String.fromCodePoint(0x1F600);
 const DECOMPOSED_NAME = `Zoe${COMBINING_DIAERESIS}`;
 const COMPOSED_NAME = `Zo${SMALL_E_WITH_DIAERESIS}`;
 
-// What the schema of the routes refuses as a name and as an email.
 const WRONG_NAMES = Object.freeze([
   'Dr. X',
   'Anna Maria',
@@ -183,21 +181,17 @@ const WRONG_EMAILS = Object.freeze([
   42,
   ['anna@example.test'],
 ]);
-// What the schema of PATCH /me refuses as a language and as a time zone.
-const WRONG_LOCALES = Object.freeze(['de', 'EN', 'uk-UA', '', 42, ['uk']]);
+const WRONG_LOCALES = Object.freeze([UNKNOWN_LOCALE, 'EN', 'uk-UA', '', 42, ['uk']]);
 const WRONG_TIME_ZONES = Object.freeze(['Mars/Base', ' Europe/Kyiv', '', 'a'.repeat(TIME_ZONE_MAX_LENGTH + 1), 42, ['UTC']]);
 const WRONG_INPUTS = Object.freeze([undefined, null, 'Anna', 42, ['Anna']]);
 
-// What the schema of PATCH /me refuses as a switch of a channel: a switch is never null.
 const WRONG_FLAGS = Object.freeze([null, 'true', 1, 0, [true], {}]);
 
 const PHONE = '+380671234567';
 
-// A private chat of Telegram and the end of a link not yet used, as a deep link leaves them on a row.
 const CHAT_ID = 7100000001;
 const LINK_EXPIRES_AT = parseStrictUtc('2026-11-01T10:10:00.000Z');
 
-// What the unlink of a chat of Telegram clears, as fields of the user and as columns of its row.
 const UNLINKED_CHAT = Object.freeze({
   telegramChatId: null,
   telegramLinkedAt: null,
@@ -207,7 +201,6 @@ const UNLINKED_CHAT = Object.freeze({
 });
 const UNLINKED_CHAT_ROW = Object.freeze(toSnake(UNLINKED_CHAT));
 
-// Inputs that hold no field the call changes: a field of another kind, alone, or one left undefined.
 const NO_MANAGED_FIELDS = Object.freeze([
   {},
   { firstName: undefined },
@@ -215,7 +208,7 @@ const NO_MANAGED_FIELDS = Object.freeze([
   { emailVerifiedAt: VERIFIED_AT },
   { id: uuidv7() },
   { locale: 'uk', timezone: 'Europe/Kyiv' },
-  { locale: 'de', timezone: 'Mars/Base' },
+  { locale: UNKNOWN_LOCALE, timezone: 'Mars/Base' },
   { isEmailMuted: true, isTelegramMuted: 'yes' },
 ]);
 const NO_PROFILE_FIELDS = Object.freeze([
@@ -258,7 +251,6 @@ const LEFT_SQL = `
     (SELECT COUNT(*) FROM sessions WHERE user_id IN (:ids)) AS sessions
 `;
 
-// What the transaction around a call sees of the user once the call is done.
 const SEEN_SQL = `
   SELECT
     (SELECT status FROM users WHERE id = :userId) AS status,
@@ -266,7 +258,6 @@ const SEEN_SQL = `
     (SELECT COUNT(*) FROM audit_logs WHERE entity_id = :userId) AS records
 `;
 
-// The rows a call of the service writes.
 const STATE_TABLES = Object.freeze([TABLE.USERS, TABLE.USER_IDENTITIES, TABLE.USER_GROUPS, TABLE.SESSIONS, TABLE.AUDIT_LOGS]);
 
 let fastify = null;
@@ -330,7 +321,6 @@ function removePhoneOf(userId) {
   return runInApp(fastify, () => removePhone({ userId, request: TEST_REQUEST }));
 }
 
-// The removal of a chat of Telegram as the unlink of a chat makes it, on the user the transaction around it locks.
 function removeChatOf(userId, actorId) {
   return runInTransaction(fastify, async () => removeContactOf(await lockAccount(userId), {
     contactType: NOTIFICATION_CHANNEL.TELEGRAM,
@@ -347,7 +337,6 @@ async function readContactRow(id) {
   return row;
 }
 
-// A file in the storage, and the stored file of request.uploadedFiles that the route hands the service for it.
 async function storeAvatar() {
   const key = toStorageKey(AVATAR_EXTENSION);
 
@@ -365,7 +354,6 @@ function hasFile(file) {
   return fastify.storage.exists(file.key);
 }
 
-// A copy of the picture of a provider that the user waits for, as a new identity of theirs sets it.
 function enqueuePicture(userId) {
   return runInTransaction(fastify, () => enqueueTask({
     type: TASK_TYPE.USER_PROVIDER_PICTURE,
@@ -378,7 +366,6 @@ async function readTaskStates(userId) {
   return (await testDb.readRows(TASKS_SQL, { userId })).map((task) => [task.status, task.last_error]);
 }
 
-// The four calls of a manager on one user, outside any context: the caller runs each in the context it tests.
 function listManagedCalls(id, actorId) {
   const request = TEST_REQUEST;
 
@@ -407,8 +394,6 @@ function flagRefusal(field) {
   return `${SIGNATURE.UPDATE_PROFILE} requires ${field} to be a boolean`;
 }
 
-// Each wrong in one id of a call that is valid otherwise, with the message of its refusal. A call with no argument
-// misses its first id.
 function listWrongIdCalls({ userId, actorId }) {
   const id = uuidv7();
   const wrongIds = [undefined, null, '', 'user-1', 42, false, id.toUpperCase(), { id }, [id]];
@@ -442,7 +427,6 @@ function listWrongIdCalls({ userId, actorId }) {
   ];
 }
 
-// Each with the message of its refusal: one wrong field refuses the whole input, the right fields beside it too.
 function listWrongInputCalls({ userId, actorId }) {
   function managed(input, message) {
     return [() => updateUser({ id: userId, input, actorId }), message];
@@ -481,8 +465,6 @@ function updateRecordOf(entityId, actorId, fields) {
   return auditRecordOf(AUDIT_ACTION.USER_UPDATE, { entityId, actorId, meta: { fields } });
 }
 
-// The call inside a transaction that the test rolls back once the call is done, with what the transaction has seen of
-// the user by then.
 async function runRolledBack(call, userId) {
   let seen = null;
   const error = await rejectionOf(runInTransaction(fastify, async () => {
@@ -507,7 +489,6 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
     fastify = await testDb.buildApp({ env: ADMIN_ENV, db: SMALL_POOL });
     await connectAppRedis(fastify);
 
-    // The first read of a table whose version is not there yet starts it and goes to the database, caching nothing.
     await runInApp(fastify, () => invalidateCacheTables([TABLE.USERS, TABLE.USER_GROUPS]));
   });
 
@@ -626,7 +607,6 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
 
       const { sid } = await signIn(fastify, { userId: blockedId });
 
-      // Blocked by hand, as a session that is still alive meets it.
       await testDb.readRows(STATUS_SQL, { id: blockedId, status: USER_STATUS.BLOCKED });
 
       const stateBefore = await readState(testDb, STATE_TABLES);
@@ -1041,7 +1021,6 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
       const sids = await mapSeries(['first', 'second'], async () => (await signIn(fastify, { userId })).sid);
       const blocked = await block(userId, managerId);
 
-      // A session made around a block written outside this API.
       await testDb.readRows(STATUS_SQL, { id: userId, status: USER_STATUS.ACTIVE });
 
       const { sid: laterSid } = await signIn(fastify, { userId });
@@ -1105,7 +1084,6 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
 
       const sids = await mapSeries(userIds, async (userId) => (await signIn(fastify, { userId })).sid);
 
-      // Outside a transaction, as a read of the API runs: served from the cache while the version of users stays.
       await runInApp(fastify, () => readUser(ownId));
       await testDb.readRows(RENAME_SQL, { id: ownId, firstName: 'Olena' });
 
@@ -1289,9 +1267,7 @@ describe('the service of users', { skip: testRedis.skip || testDb.skip }, () => 
     });
   });
 
-  // APP_ADMIN_EMAILS makes such a user an admin at their next sign-in: they count as a holder of full access.
   describe('an admin candidate', () => {
-    // The app of the before() lists the address; this one, as a server before the list grew, does not.
     test('is not made by an address a manager without full access sets before it is listed: under the list the own sign-in of that account gets no full access, and the owner of the address is refused with CONTACT_TAKEN and writes nothing', async (t) => {
       const unlistedApp = await testDb.buildApp({ db: SMALL_POOL });
 

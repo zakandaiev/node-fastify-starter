@@ -63,7 +63,6 @@ const LOGOUT_URL = '/api/v1/auth/logout';
 const { FCM, WEBPUSH } = NOTIFICATION_PROVIDER;
 const { WEB, PUSH } = NOTIFICATION_CHANNEL;
 
-// Every character a registration token or a Firebase installation ID may hold.
 const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:-';
 
 const PUSH_SERVICE_HOSTS = Object.freeze(['fcm.googleapis.com', 'jmt17.google.com', 'updates.push.services.mozilla.com', 'web.push.apple.com', 'notify.windows.com']);
@@ -84,19 +83,14 @@ if (!SKIP) {
   before(() => up());
 }
 
-// A token of its own for each device: the hash of one is kept once in the whole table, and a test that took the token of
-// another would move that device to itself.
 function createToken() {
   return `${uuidv7()}:APA91b-${uuidv7()}`;
 }
 
-// An endpoint of its own for each browser, for the reason a token is.
 function createEndpoint() {
   return `https://fcm.googleapis.com/fcm/send/${uuidv7()}:APA91b-${uuidv7()}`;
 }
 
-// A subscription of a browser of its own at the push service of Chrome, as PushSubscription.toJSON() gives it, with the
-// key of the app it was made for.
 function createSubscription() {
   const { p256dh, auth } = createWebPushSubscriber();
 
@@ -136,7 +130,6 @@ function readDevices(fastify, userIds) {
   return readAppRows(fastify, DEVICES_SQL, { userIds });
 }
 
-// A device as the table keeps it, without the columns the server writes.
 function describeDevice(row) {
   return omit(row, ['id', 'created_at', 'updated_at']);
 }

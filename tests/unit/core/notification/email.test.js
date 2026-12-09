@@ -11,7 +11,8 @@ import {
   wrapEmailText,
 } from '#core/notification/email.js';
 import { LOCALE } from '#enums/locale.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
+import { UNKNOWN_REGIONAL_LOCALE } from '#root/tests/helper/notification.js';
 import { escapeHtml } from '#utils/string.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -20,18 +21,31 @@ const CONFIG = createTestConfig();
 const SITE_URL = 'https://app.test';
 const HOST = 'app.test';
 
+const FRONTEND_HOST = 'www.app.test';
+const FRONTEND_CONFIG = createTestConfig({ env: SITE_TEST_ENV });
+
 const UNSAFE_TEXT = '<b>Acme & "Co"</b> isn\'t <script>';
 const ESCAPED_TEXT = '&lt;b&gt;Acme &amp; &quot;Co&quot;&lt;/b&gt; isn&#39;t &lt;script&gt;';
 
 const CODE = '048213';
 
-const FOOTERS = Object.freeze({
-  [LOCALE.EN]: `This is an automatic email from ${HOST}, there is no need to reply to it.`,
-  [LOCALE.UK]: `Це автоматичний лист від ${HOST}, відповідати на нього не потрібно.`,
-});
+function writeFooters(host) {
+  return Object.freeze({
+    [LOCALE.EN]: `This is an automatic email from ${host}, there is no need to reply to it.`,
+    [LOCALE.UK]: `Це автоматичний лист від ${host}, відповідати на нього не потрібно.`,
+  });
+}
 
-function run(fn) {
-  return runInContext(createContext({ config: CONFIG, log: createLogger(CONFIG.logger) }), fn);
+const FOOTERS = writeFooters(HOST);
+
+const LINE_BREAK = '\n';
+
+function run(fn, config = CONFIG) {
+  return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
+}
+
+function readFooter(locale) {
+  return FOOTERS[locale] ?? wrapEmailText('', '', { locale }).split(LINE_BREAK).at(-1);
 }
 
 function countOf(text, part) {
@@ -160,20 +174,22 @@ describe('wrapEmailHtml()', () => {
     });
   });
 
-  test('has the name of the app in its header and the footer of an automatic email in the locale', () => {
+  test('has the name of the app in its header and the footer of an automatic email in the locale, those of the core word for word', () => {
     run(() => {
       Object.values(LOCALE).forEach((locale) => {
         const html = wrapEmailHtml('Welcome', '', { locale });
+        const footer = readFooter(locale);
 
         assert.equal(html.includes(`>${escapeHtml(CONFIG.app.nameFormatted)}</td>`), true, locale);
-        assert.equal(html.includes(escapeHtml(FOOTERS[locale])), true, locale);
+        assert.notEqual(footer.trim(), '', locale);
+        assert.equal(html.includes(escapeHtml(footer)), true, locale);
       });
     });
   });
 
   test('takes the default locale for one the templates are not written in', () => {
     run(() => {
-      const html = wrapEmailHtml('Welcome', '', { locale: 'de-DE' });
+      const html = wrapEmailHtml('Welcome', '', { locale: UNKNOWN_REGIONAL_LOCALE });
 
       assert.match(html, /<html lang="en">/);
       assert.equal(html.includes(FOOTERS[LOCALE.EN]), true);
@@ -198,10 +214,13 @@ describe('wrapEmailHtml()', () => {
 });
 
 describe('wrapEmailText()', () => {
-  test('puts the title first and the footer last, below the delimiter of a signature', () => {
+  test('puts the title first and the footer last, a line below the delimiter of a signature, those of the core word for word', () => {
     run(() => {
       Object.values(LOCALE).forEach((locale) => {
-        assert.equal(wrapEmailText('Welcome', 'Body of the email', { locale }), `Welcome\n\nBody of the email\n\n-- \n${FOOTERS[locale]}`);
+        const footer = readFooter(locale);
+
+        assert.notEqual(footer.trim(), '', locale);
+        assert.equal(wrapEmailText('Welcome', 'Body of the email', { locale }), `Welcome\n\nBody of the email\n\n-- \n${footer}`, locale);
       });
     });
   });
@@ -274,6 +293,17 @@ describe('composeEmail()', () => {
 
       assert.equal(email.text, `Title\n\n-- \n${FOOTERS[LOCALE.EN]}`);
     });
+  });
+
+  test('names the host of the frontend under APP_SITE_HOST in the footer of the text and of the HTML, not that of the API', () => {
+    run(() => {
+      Object.entries(writeFooters(FRONTEND_HOST)).forEach(([locale, footer]) => {
+        const email = composeEmail('Title', [], { locale });
+
+        assert.equal(email.text, `Title\n\n-- \n${footer}`, locale);
+        assert.equal(email.html.includes(escapeHtml(footer)), true, locale);
+      });
+    }, FRONTEND_CONFIG);
   });
 
   test('refuses a block of no known type and what is no list of blocks', () => {

@@ -154,7 +154,6 @@ const NOT_STRING_MOMENTS = [
   new String(MOMENT),
 ];
 
-// Milliseconds and the whole seconds they are rounded down to.
 const ROUNDED_DOWN = [
   [0, 0],
   [1, 0],
@@ -168,7 +167,6 @@ const ROUNDED_DOWN = [
   [-2000, -2],
 ];
 
-// New York is behind UTC and moves its clocks on this night, Kolkata is ahead of UTC by a half-hour offset.
 const LOCAL_MIDNIGHTS = Object.freeze({
   'America/New_York': '2026-03-08T05:00:00.000Z',
   'Asia/Kolkata': '2026-03-07T18:30:00.000Z',

@@ -189,7 +189,6 @@ describe('db helpers', { skip: testDb.skip }, () => {
       const single = testDb.open({ db: { connectionLimit: 1 }, logger: { level: 'info', stream: sink.stream } });
       const anna = await run(() => insertReturning('members', { email: 'anna@example.com' }));
 
-      // Every START TRANSACTION of the session, as the server counts them.
       async function countBegins() {
         const { rows } = await single.db.query("SELECT variable_value AS count FROM information_schema.session_status WHERE variable_name = 'COM_BEGIN'");
 

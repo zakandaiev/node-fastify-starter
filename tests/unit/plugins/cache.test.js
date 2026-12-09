@@ -30,14 +30,10 @@ const OUTAGE_TEXT = 'The cache is off and reads go to the database';
 // The millisecond clock of libuv floors the moment a timer starts at: a timer may fire a millisecond early.
 const TIMER_SLACK_MS = 5;
 
-// Shorter than outageAlertAfter: the window a try has taken is over by the next try.
 const SHORT_THROTTLE = '0.05s';
 
-// Longer than outageAlertAfter and shorter than two of it: an alert taken just before the outage holds back
-// its first report only.
 const COVERING_THROTTLE = '0.3s';
 
-// The handshake with a server that is silent ends at this, and the client tries again.
 const SHORT_DEADLINES = Object.freeze({ commandTimeout: '0.2s', socketTimeout: '0.2s' });
 
 const FAILED = Object.freeze({ status: 500 });
@@ -79,7 +75,6 @@ async function createTimedReceiver(t, answers = []) {
   return { ...receiver, receivedAt };
 }
 
-// Silent until goUp() and again after goDown(): every handshake with it times out meanwhile.
 async function createSwitchableRedis(t) {
   const switchable = { isSilent: true };
   const fake = await createFakeRedis(t, () => (switchable.isSilent ? '' : null));

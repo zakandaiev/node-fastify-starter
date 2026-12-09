@@ -13,7 +13,6 @@ const IDS_MAX_ITEMS = 20;
 const LONG_LENGTH = 100000;
 const HOSTILE_ITEMS = 50000;
 
-// A string of the whole body and an array of thousands of items: under the bodyLimit of the app they get 413 first.
 const BODY_LIMIT = 1024 * 1024;
 
 const MEDIA_JSON = 'application/json';
@@ -76,7 +75,6 @@ function postItems(fastify, payload) {
   return fastify.inject({ method: 'POST', url: '/items', payload });
 }
 
-// The value of a long string is cut in the entry: only what names the error is compared.
 function readErrors(response) {
   return response.json().validation.map(({ column, operator, operatorValue }) => ({ column, operator, operatorValue }));
 }

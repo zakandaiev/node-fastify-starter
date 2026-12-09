@@ -7,7 +7,6 @@ import { readdir, rm } from 'node:fs/promises';
 import nodePath from 'node:path';
 import sharp from 'sharp';
 
-// A body is built by hand, byte by byte: a test controls every boundary and header the parser reads.
 export const CRLF = '\r\n';
 export const BOUNDARY = 'nfs-test-boundary';
 export const FORM_TYPE = `multipart/form-data; boundary=${BOUNDARY}`;
@@ -27,7 +26,6 @@ export const REMOVE_OPTIONS = Object.freeze({
 const IMAGE_CHANNELS = 3;
 const IMAGE_COLOR = Object.freeze({ r: 30, g: 90, b: 160 });
 
-// The magic bytes the app tells a PDF by; what follows is filler.
 const PDF_SIGNATURE = Buffer.from('%PDF-1.7\n');
 const PDF_FILLER = '%';
 
@@ -47,7 +45,6 @@ export function createForm(parts) {
   return Buffer.concat([...parts, Buffer.from(CLOSING)]);
 }
 
-// The request of inject() with these parts as its body.
 export function withForm(request, parts) {
   return {
     ...request,
@@ -56,7 +53,6 @@ export function withForm(request, parts) {
   };
 }
 
-// A root nothing has been stored in yet does not exist.
 export async function listStored(root) {
   try {
     return await readdir(root);
@@ -80,13 +76,10 @@ export function createPdf(size) {
   return Buffer.concat([PDF_SIGNATURE, Buffer.alloc(size - PDF_SIGNATURE.length, PDF_FILLER)]);
 }
 
-// A root of its own for the app of a test, under the one of the process that removeTestUploads() takes whole: a test
-// that lists its root sees its own files only.
 export function createUploadSection() {
   return { storage: { ...createUploadConfig().storage, root: nodePath.join(PROCESS_UPLOAD_ROOT, uuidv7()) } };
 }
 
-// A key as toStorageKey() would have made it at that moment.
 export function toStorageKeyAt(ms, extension = 'webp') {
   return `${uuidv7At(ms)}.${extension}`;
 }

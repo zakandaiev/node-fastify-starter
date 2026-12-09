@@ -38,7 +38,6 @@ const RFC_4648_VECTORS = [
   ['foobar', 'Zm9vYmFy'],
 ];
 
-// Each text with the bytes that Buffer.from(text, 'base64url') returns for it instead of failing, as hex.
 const MALFORMED_BASE64URL = [
   ['YQ==', '61'],
   ['YQ=', '61'],
@@ -52,7 +51,6 @@ const MALFORMED_BASE64URL = [
   ['YWJjZ', '616263'],
 ];
 
-// The same for Buffer.from(text, 'hex').
 const MALFORMED_HEX = [
   ['abc', 'ab'],
   ['abzzcd', 'ab'],

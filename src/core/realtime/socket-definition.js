@@ -25,7 +25,6 @@ function assertType(type, kind) {
   }
 }
 
-// The 200 is what a reply or a push of the type sends, its "data" cut as the response schema of a route cuts it.
 function readFrameResponse(schema, label) {
   const response = isObject(schema)
     ? schema.response?.[HTTP_STATUS.OK]
@@ -130,8 +129,7 @@ function assertDefinition(definition) {
   }
 }
 
-// Checked and prepared when the module of the route loads. The types go into a Map: "__proto__" sent by a page is a type
-// nobody declared, not a key of an object.
+// The types go into a Map: "__proto__" sent by a page is a type nobody declared, not a key of an object.
 export function prepareSocketDefinition(definition) {
   assertDefinition(definition);
 

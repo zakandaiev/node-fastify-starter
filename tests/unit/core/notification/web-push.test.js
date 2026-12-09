@@ -8,7 +8,7 @@ import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import {
@@ -46,6 +46,7 @@ const MESSAGE = Object.freeze({ title: TITLE, body: BODY, url: SITE_PATH });
 const TYPE = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
 
 const SITE_URL = `https://app.test${SITE_PATH}`;
+const FRONTEND_URL = `https://www.app.test${SITE_PATH}`;
 const SUBJECT = 'https://app.test';
 
 const LOOPBACK = '127.0.0.1';
@@ -257,6 +258,19 @@ describe('webPushProvider.send(): the push', () => {
 
     assert.equal(bare.url, null);
     assert.equal(plain.url, `http://localhost:4173${SITE_PATH}`);
+  });
+
+  test('opens the page on the host of the frontend under APP_SITE_HOST, while its token keeps the address of the API as the subject', async (t) => {
+    const receiver = await createWebPushReceiver(t);
+    const send = bindSend(createConfigOf(receiver, { env: SITE_TEST_ENV }));
+    const { subscriber, subscription } = createWebPushSubscription(receiver);
+
+    await send(subscription);
+
+    const [push] = receiver.findPushes();
+
+    assert.equal(readWebPush(push, subscriber).payload.url, FRONTEND_URL);
+    assert.deepEqual(readVapidAuthorization(push, { audience: receiver.origin, subject: SUBJECT }).failed, []);
   });
 
   test('logs the push as a call of push-webpush to the site of its push service alone, never the path of the endpoint', async (t) => {

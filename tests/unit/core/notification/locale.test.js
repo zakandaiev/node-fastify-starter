@@ -8,6 +8,7 @@ import {
 } from '#core/notification/locale.js';
 import { LOCALE } from '#enums/locale.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { UNKNOWN_LOCALE, UNKNOWN_REGIONAL_LOCALE } from '#root/tests/helper/notification.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -23,7 +24,7 @@ describe('resolveLocale()', () => {
     run(() => {
       assert.equal(resolveLocale(LOCALE.UK), LOCALE.UK);
       assert.equal(resolveLocale(LOCALE.EN, LOCALE.UK), LOCALE.EN);
-      assert.equal(resolveLocale(null, 'de', LOCALE.UK, LOCALE.EN), LOCALE.UK);
+      assert.equal(resolveLocale(null, UNKNOWN_LOCALE, LOCALE.UK, LOCALE.EN), LOCALE.UK);
     });
   });
 
@@ -37,9 +38,9 @@ describe('resolveLocale()', () => {
   test('gives the default locale of the config when no candidate fits', () => {
     run(() => {
       assert.equal(resolveLocale(), LOCALE.EN);
-      assert.equal(resolveLocale('de-DE', 'ukr', 'english', '', 42, {}, null, undefined), LOCALE.EN);
+      assert.equal(resolveLocale(UNKNOWN_REGIONAL_LOCALE, 'ukr', 'english', '', 42, {}, null, undefined), LOCALE.EN);
     });
-    run(() => assert.equal(resolveLocale('de-DE'), LOCALE.UK), createTestConfig({ notification: { defaultLocale: LOCALE.UK } }));
+    run(() => assert.equal(resolveLocale(UNKNOWN_REGIONAL_LOCALE), LOCALE.UK), createTestConfig({ notification: { defaultLocale: LOCALE.UK } }));
   });
 });
 
@@ -83,10 +84,10 @@ describe('formatMinutes()', () => {
   test('reads the language of a tag, and takes the default locale of the config for one the templates are not written in', () => {
     run(() => {
       assert.equal(formatMinutes(10, { locale: 'uk-UA' }), '10 хвилин');
-      assert.equal(formatMinutes(10, { locale: 'de-DE' }), '10 minutes');
+      assert.equal(formatMinutes(10, { locale: UNKNOWN_REGIONAL_LOCALE }), '10 minutes');
       assert.equal(formatMinutes(10), '10 minutes');
     });
-    run(() => assert.equal(formatMinutes(10, { locale: 'de-DE' }), '10 хвилин'), createTestConfig({ notification: { defaultLocale: LOCALE.UK } }));
+    run(() => assert.equal(formatMinutes(10, { locale: UNKNOWN_REGIONAL_LOCALE }), '10 хвилин'), createTestConfig({ notification: { defaultLocale: LOCALE.UK } }));
   });
 
   test('gives null for what is no number of minutes: a text, a number that is not finite and one below zero', () => {
@@ -133,7 +134,7 @@ describe('formatDateTime()', () => {
 
   test('falls back to UTC and to the default locale for what it cannot read', () => {
     run(() => {
-      assert.equal(formatDateTime(MOMENT, { locale: 'de', timeZone: 'Mars/Olympus_Mons' }), formatDateTime(MOMENT, { locale: LOCALE.EN, timeZone: 'UTC' }));
+      assert.equal(formatDateTime(MOMENT, { locale: UNKNOWN_LOCALE, timeZone: 'Mars/Olympus_Mons' }), formatDateTime(MOMENT, { locale: LOCALE.EN, timeZone: 'UTC' }));
       assert.equal(formatDateTime(MOMENT), formatDateTime(MOMENT, { locale: LOCALE.EN, timeZone: 'UTC' }));
     });
   });

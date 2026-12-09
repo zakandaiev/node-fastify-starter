@@ -100,7 +100,6 @@ function wayFailureOf(reason, code) {
   return toUpstreamAppError(new UpstreamError(reason, { service: 'sms-twilio', code }));
 }
 
-// A report as the form parser of the route leaves it: the raw body, the address with its query, the headers.
 function createReport(params, { signature = null, query = `?id=${uuidv7()}` } = {}) {
   const url = `${WEBHOOK_PATH}${query}`;
 
@@ -127,7 +126,6 @@ function createStatusParams(overrides = {}) {
   };
 }
 
-// Signs the report for the address of the webhook with the query it carries.
 function createSignedReport(params, { query = `?id=${uuidv7()}`, url = `${WEBHOOK_URL}${query}`, authToken = AUTH_TOKEN } = {}) {
   return createReport(params, { query, signature: signTwilioRequest(url, params, authToken) });
 }

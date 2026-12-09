@@ -46,12 +46,10 @@ const {
   UNKNOWN,
 } = CHANNEL_FAILURE;
 
-// A second provider of push, which the registry has not: a fan-out reads its providers from the map it is given.
 const OTHER = 'other-push';
 
 const MESSAGE = Object.freeze({ title: 'Telegram linked', body: 'A Telegram chat was linked to your account.', url: '/settings/sessions' });
 
-// What the providers make of a failure of a device, as FCM does: a device that is gone is routine.
 const SENT = null;
 const GONE = Object.freeze({ kind: PERMANENT, reason: 'unregistered', isRoutine: true });
 const MISMATCH = Object.freeze({ kind: PERMANENT, reason: 'sender-id-mismatch' });
@@ -78,7 +76,6 @@ const LIFE_LEFT = '1h';
 // holds back the next alert of its class.
 const PAST_THROTTLE_MS = 5;
 
-// The longest a fan-out that sent one device after another would keep the first one waiting for the rest.
 const QUICK_MS = 1000;
 
 // The seconds a slow machine may take between the moment a test reads the clock and the send.
@@ -110,8 +107,6 @@ function onDevice(failure, provider = FCM) {
   return { failure, provider };
 }
 
-// A provider of push that answers each subscription as the test names it: SENT takes the message, a failure is what its
-// classify() makes of the error the send throws.
 function createFakeProvider(id, answers, calls) {
   return Object.freeze({
     id,
@@ -167,8 +162,6 @@ function describeError(error) {
   };
 }
 
-// The alerts go to a receiver of their own; their dedupe and their throttle live in the memory of a Redis of the test
-// alone, never started: no test holds back an alert of another. The log lines of the fan-out are kept.
 async function openFanOut(t) {
   const alerts = await createAlertReceiver(t, accept);
   const config = createTestConfig({
@@ -188,8 +181,6 @@ async function openFanOut(t) {
     return runInContext(context, fn);
   }
 
-  // Each device of the list gets a subscription of its own; the fake providers answer it, and deleteSubscription() is
-  // recorded unless the test gives one.
   async function send(devices, { deleteSubscription, providers: makeProviders } = {}) {
     const row = createRow();
     const answers = new Map();

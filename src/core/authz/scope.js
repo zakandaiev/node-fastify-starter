@@ -27,7 +27,6 @@ const GRANTS_SQL = `
 
 const HOLDS_SIGNATURE = 'assertActorHolds(actor, { requirement, scopes, ceiling })';
 
-// What the groups of a user grant together, sorted. Never cached: it goes into a token, which keeps it long enough.
 export async function readUserScopes(userId) {
   const query = createQuery(GRANTS_SQL, { userId }, { isTimeLimited: true });
 
@@ -62,8 +61,7 @@ function assertHoldsCall(actor, { requirement, scopes, ceiling }) {
   }
 }
 
-// By the database, not by the token: a demoted or blocked actor would act for the life of the token. One who is not
-// active, or is there no more, holds nothing. An API key holds no more of it than the codes of the key, its ceiling.
+// By the database, not by the token: a demoted or blocked actor would act for the life of the token.
 export async function assertActorHolds(actor, { requirement, scopes, ceiling = null } = {}) {
   assertHoldsCall(actor, { requirement, scopes, ceiling });
 

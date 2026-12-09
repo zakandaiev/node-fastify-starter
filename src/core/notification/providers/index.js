@@ -22,8 +22,6 @@ import {
 import { isHostname } from '#utils/validate.js';
 import { VAPID_TOKEN_MAX_TTL, VAPID_TOKEN_RENEWAL_AGE } from '#utils/web-push.js';
 
-// A provider is on while its settings are in config.notification.<channel>.providers; another one is one more record here
-// and in that section.
 export const NOTIFICATION_PROVIDERS = Object.freeze({
   [NOTIFICATION_PROVIDER.TWILIO]: twilioProvider,
   [NOTIFICATION_PROVIDER.KYIVSTAR]: kyivstarProvider,
@@ -32,8 +30,6 @@ export const NOTIFICATION_PROVIDERS = Object.freeze({
   [NOTIFICATION_PROVIDER.WEBPUSH]: webPushProvider,
 });
 
-// The channels whose providers are no chain: a device is registered with one of them, and the channel sends to every
-// device through its own at once. Every other channel tries its providers in the order of its failover.
 export const FAN_OUT_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.PUSH]);
 
 export const REASON_PAIR_SEPARATOR = ',';
@@ -47,7 +43,6 @@ const BOT_DURATION_KEYS = Object.freeze(['linkTtl']);
 
 const WEB_PUSH_NAME = 'config.notification.push.providers.webpush';
 
-// A country code of E.164 and the start of a region of one: up to six digits, never a leading 0.
 const CALLING_CODE_REGEXP = /^[1-9][0-9]{0,5}$/;
 
 const PROVIDER_CHANNELS = Object.freeze([...new Set(Object.values(NOTIFICATION_PROVIDERS).map((provider) => provider.channel))]);
@@ -63,8 +58,6 @@ export function readProviderSettings(config, provider) {
   return config.notification[provider.channel]?.providers?.[provider.id] ?? null;
 }
 
-// The providers of a channel that are on: in the order its failover names them, or those of a fan-out channel in the
-// order of NOTIFICATION_PROVIDERS.
 export function listChannelProviders(config, channelName) {
   const providers = FAN_OUT_CHANNELS.includes(channelName)
     ? Object.values(NOTIFICATION_PROVIDERS).filter((provider) => provider.channel === channelName)
@@ -73,7 +66,6 @@ export function listChannelProviders(config, channelName) {
   return providers.filter((provider) => provider !== null && readProviderSettings(config, provider) !== null);
 }
 
-// The providers on whose reports the app takes: each has a webhook route of its own.
 export function listWebhookProviders(config) {
   return Object.values(NOTIFICATION_PROVIDERS)
     .filter((provider) => provider.webhook !== undefined && readProviderSettings(config, provider) !== null);
@@ -101,8 +93,7 @@ export function toReasonPair({ provider, reason }) {
   return [provider, reason].join(KEY_SEPARATOR);
 }
 
-// Every provider failed, or one of them settled the outcome: the recipient refused (permanent), or the message may have
-// gone (unknown). Its text names the providers and what each made of its failure, never the recipient.
+// Its text names the providers and what each made of its failure, never the recipient.
 export class ProviderChainError extends Error {
   constructor(channelName, failures) {
     const last = failures.at(-1);
@@ -128,8 +119,6 @@ export function classifyChainError(error) {
     : { kind: CHANNEL_FAILURE.TEMPORARY, reason: null };
 }
 
-// A refusal of the app is told at once, whatever the next provider does; a temporary failure that the next one covered is
-// told as a failover.
 async function tryFrom(attempt, index) {
   if (index === attempt.candidates.length) {
     throw new ProviderChainError(attempt.channelName, attempt.failures);
@@ -180,7 +169,6 @@ function assertProvidersOf(providers, channelName, name) {
   return true;
 }
 
-// A fan-out channel sends to each device through the provider the device is registered with: no failover orders them.
 function assertFanOut(section, channelName, name) {
   if (!isObject(section.providers)) {
     throw new TypeError(`${name} requires providers, the settings of each provider or null`);
@@ -209,7 +197,6 @@ function assertFailover(section, channelName, name) {
   }
 }
 
-// The countries the app pays to text: a channel of numbers names them, or every number of a provider would be taken.
 function assertCallingCodes(section, channelName, name) {
   if (channelName !== NOTIFICATION_CHANNEL.SMS) {
     return true;
@@ -227,8 +214,6 @@ function assertCallingCodes(section, channelName, name) {
   return true;
 }
 
-// The deep links and the webhook of the bot: the telegram channel alone has them, and a value nobody can read would fail
-// only on the day a user links a chat.
 function assertBotSettings(section, channelName, name) {
   if (channelName !== NOTIFICATION_CHANNEL.TELEGRAM) {
     return true;
@@ -271,7 +256,6 @@ export function assertWebPushSettings(settings, config) {
   return true;
 }
 
-// How long a push waits for its device, checked at the start: FCM would refuse every push of a longer life.
 function assertPushSettings(section, channelName, { name, config }) {
   if (channelName !== NOTIFICATION_CHANNEL.PUSH) {
     return true;
@@ -284,9 +268,8 @@ function assertPushSettings(section, channelName, { name, config }) {
   return assertWebPushSettings(section.providers[NOTIFICATION_PROVIDER.WEBPUSH] ?? null, config);
 }
 
-// The worst attempt of a chain is every provider on making each of its calls up to the deadline of a call, and that of a
-// fan-out channel the provider of the most calls, since its devices are sent to at once: the row a drain takes up last
-// has to outlive it, or another worker would send the message again.
+// The devices of a fan-out channel are sent to at once, the providers of a chain one after another: the row a drain takes
+// up last has to outlive the worst attempt, or another worker would send the message again.
 function assertChainTime(config, channelName) {
   const counts = listChannelProviders(config, channelName).map((provider) => provider.maxCalls);
   const calls = FAN_OUT_CHANNELS.includes(channelName)
@@ -299,8 +282,6 @@ function assertChainTime(config, channelName) {
   }
 }
 
-// At the start of the API and of the worker: a chain that names what does not exist, or settings no chain names, would
-// show themselves only as messages that never go.
 export function assertNotificationConfig(config) {
   if (!isObject(config?.notification) || !isObject(config?.worker)) {
     throw new TypeError('assertNotificationConfig(config) requires the result of createConfig()');
@@ -334,8 +315,6 @@ export function assertNotificationConfig(config) {
   return true;
 }
 
-// Within one attempt of the row, provider after provider: the next one takes a message the one before surely did not
-// send. The row is the one the drain holds: its id names it to the reports of a provider, its payload may name its end.
 export function sendThroughProviders(channelName, message, recipient, { row } = {}) {
   if (!CHAIN_CHANNELS.includes(channelName) || !isObject(message) || !isNonEmptyString(recipient) || !isUuid(row?.id)) {
     throw new TypeError('sendThroughProviders(channelName, message, recipient, { row }) requires a channel of NOTIFICATION_PROVIDERS with a failover, the rendered message, the address and the row the drain holds');

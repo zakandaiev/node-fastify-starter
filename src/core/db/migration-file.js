@@ -72,21 +72,18 @@ export function assertMigrationType(type, signature) {
   }
 }
 
-// Where the files of a type lie: the seeds in a directory of their own inside the one of the migrations.
 export function resolveMigrationDirectory(directory, type) {
   return type === MIGRATION_TYPE.SEED
     ? nodePath.join(directory, SEED_DIRECTORY)
     : directory;
 }
 
-// One spelling of a migration wherever it is named: a file may write its version as "1" or as "0001",
-// and a row of the table keeps the number only.
 export function formatMigrationId(version, name) {
   return `${String(version).padStart(VERSION_WIDTH, '0')}_${name}`;
 }
 
-// A directory that is not there holds no migrations: a project may have no seeds at all. A link counts as
-// a file: a volume of a container gives every file as one, and a file passed over is a migration never run.
+// A link counts as a file: a volume of a container gives every file as one, and a file passed over is a migration
+// never run.
 async function readSqlFileNames(directory) {
   try {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -103,8 +100,6 @@ async function readSqlFileNames(directory) {
   }
 }
 
-// A file whose name does not fit is refused, not passed over: a migration that is silently never run
-// is worse than a run that stops.
 function parseFileName(fileName) {
   const match = FILE_REGEXP.exec(fileName);
 
@@ -126,7 +121,6 @@ function findFile(files, direction) {
   return files.find((file) => file.direction === direction) ?? null;
 }
 
-// "0001" and "1" are one version, so the files are told apart by the number, not by the text of the prefix.
 function toMigration(files, { type, directory }) {
   const [{ version, name }] = files;
   const up = findFile(files, UP);
@@ -221,7 +215,6 @@ function isQualifiedBy(sql, token, database) {
     || (name === database && isFollowedBySeparator(sql, token));
 }
 
-// The word after a verb, past the words that may stand between the two.
 function findObject(statement, index, passedWords) {
   return statement
     .slice(index + 1, index + 2 + passedWords.length)
@@ -289,9 +282,7 @@ function findQualifiedName(sql, statements, database) {
   return findSkippedName(text, tokens, database);
 }
 
-// How a script names a database, or null when it names none: by USE, by a statement that creates, drops or
-// alters one, or by the name of the given database in front of a table. "USE INDEX" stands inside a statement
-// and is not taken for it: only the first word of a statement is looked at.
+// Only the first word of a statement is looked at for USE: "USE INDEX" stands inside a statement.
 export function findDatabaseName(sql, database) {
   if (!isString(sql) || !isString(database)) {
     throw new TypeError('findDatabaseName(sql, database) requires the text of a script and the name of a database');
@@ -313,9 +304,9 @@ export function findDatabaseName(sql, database) {
     : null;
 }
 
-// Whether a script begins with one statement that defines something (CREATE, ALTER, DROP, RENAME, TRUNCATE).
-// Such a statement takes its locks before it changes anything, so one that gave up on a lock has left nothing.
-// A block, a call and CREATE OR REPLACE, which drops what it replaces first, may have done a part of their work.
+// A statement that defines something takes its locks before it changes anything, so one that gave up on a lock has
+// left nothing. A block, a call and CREATE OR REPLACE, which drops what it replaces first, may have done a part of
+// their work.
 export function startsWithDefinition(sql) {
   if (!isString(sql)) {
     throw new TypeError('startsWithDefinition(sql) requires the text of a script');
@@ -352,7 +343,6 @@ export function assertRunnable({ path, sql, database }) {
   }
 }
 
-// A name that does not fit is what a person typed, not a fault of the calling code: it is told by name.
 function assertNewNames(names, { existing, type, signature }) {
   if (!isArray(names) || names.length === 0 || !names.every((name) => isString(name))) {
     throw new TypeError(`${signature} requires a list of names`);

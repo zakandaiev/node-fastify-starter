@@ -32,7 +32,6 @@ const JOB_SCRIPT = 'scripts/job.js';
 const testDb = await createTestDb();
 const redisSkip = await getServiceSkip(['redis']);
 
-// Older than the keepFor of task.cleanup in the config of the app, which the script reads: 30 days.
 const OLD_DAYS = 31;
 const OLD_ROWS = 3;
 const ALL_ROWS = OLD_ROWS + 1;
@@ -54,8 +53,6 @@ const CANARY_TITLE = 'Alert canary';
 const STOP_ON_INPUT = Object.freeze({ NODE_OPTIONS: `--import=${pathToFileURL(resolvePath('tests/fixture/stop-on-input.js')).href}` });
 const STOP_LINE = 'stop\n';
 
-// One more than a batch of task.cleanup in the config of the app: the first batch is full, so a stop before the second
-// leaves the run short of its work.
 const BATCH_ROWS = 1000;
 const LOCKED_MARK = 'FROM tasks FORCE INDEX (idx_tasks_ready)';
 
@@ -64,8 +61,6 @@ if (!testDb.skip) {
   beforeEach(() => Promise.all([testDb.readRows('DELETE FROM tasks'), testDb.readRows('DELETE FROM job_runs')]));
 }
 
-// Whatever a run of the script left under the keys of its database goes after the test: what the script keeps in Redis
-// belongs to its database, as it does for the worker.
 function removeScriptKeys(t) {
   const admin = connectAdmin();
 
@@ -77,8 +72,8 @@ function removeScriptKeys(t) {
   return admin.connect();
 }
 
-// The script as npm runs it. Started in the root of the project it would run on the database of the developer: so the
-// .env of its directory names the database of this file, and only a database of the tests is let through.
+// Started in the root of the project the script would run on the database of the developer: the .env of its directory
+// names the database of this file.
 async function prepareJobProcess(t, env) {
   const fileEnv = {
     ...TEST_ENV,
@@ -121,7 +116,6 @@ async function countTasks() {
   return total;
 }
 
-// A run of the script in the process of the test, on its keys: they go after the test.
 async function removeProcessKeys(t) {
   const admin = connectAdmin();
 

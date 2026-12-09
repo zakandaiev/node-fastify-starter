@@ -31,7 +31,7 @@ function renderTitle(title, path) {
     : `<b>${heading}</b>`;
 }
 
-// A paragraph that is blank or none is left out: a payload written before its field existed lacks it.
+// A payload written before its field existed lacks it, so a paragraph may be none.
 export function composeTelegram(title, paragraphs, { url = null } = {}) {
   if (!isText(title) || !isArray(paragraphs) || !paragraphs.every((paragraph) => isParagraph(paragraph))) {
     throw new TypeError(`${SIGNATURE} requires a title that is not blank and a list of paragraphs, each a string, null or undefined`);

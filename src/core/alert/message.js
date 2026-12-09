@@ -24,7 +24,7 @@ const ICONS = Object.freeze({
 const TITLE_MAX_LENGTH = 200;
 const USER_AGENT_MAX_LENGTH = 256;
 
-// What a request line may name in front of the path.
+// A request line in absolute-form (RFC 9112, 3.2.2) names a scheme and a host in front of the path.
 const REQUEST_ORIGIN_REGEXP = /^(?:[a-z][a-z\d+.-]*:\/\/)?[^/]*/i;
 
 const CAUSE_SEPARATOR = ':';
@@ -37,8 +37,8 @@ export function readRouteName(request) {
   return `${request.method} ${request.routeOptions?.url ?? NO_ROUTE}`;
 }
 
-// The cause in a dedupe key: the type, the code and the masked text of what was thrown, so one bug is one alert
-// whatever ids and values it carries. Anything can be thrown: a value without a text form, a getter that throws.
+// The text is masked, so one bug is one alert whatever ids and values it carries. Anything can be thrown: a value
+// without a text form, a getter that throws.
 export function readErrorCause(error) {
   try {
     const text = isString(error?.message)
@@ -53,8 +53,6 @@ export function readErrorCause(error) {
   }
 }
 
-// What a row keeps of a failure, short and masked: what the database repeats of the data stays out, and so does the
-// query of an address. A text is the code's own words.
 export function toErrorText(error, maxLength) {
   if (error === null || error === undefined) {
     return null;
@@ -67,14 +65,13 @@ export function toErrorText(error, maxLength) {
   return truncate(cutAddressTails(text), maxLength);
 }
 
-// The same cleaning as a line of the log: sensitive keys hidden, the values the database and the serializer repeat
-// masked, an error of any depth in its plain form. The value goes out as JSON to every channel: what JSON cannot write
-// must not fail a render later, when the slot of the throttle is already taken.
+// The value goes out as JSON to every channel: what JSON cannot write must not fail a render later, when the slot of
+// the throttle is already taken.
 function cleanValue(value) {
   return toJsonTree(serializeError(value));
 }
 
-// Any process, any request: no headers, no body, no query, only what tells who it was.
+// No headers, no body, no query: only what tells who it was.
 export function describeRequest(request) {
   const userAgent = request.headers?.[HEADER.USER_AGENT];
 
@@ -94,7 +91,7 @@ function readRequestUrl(request, appConfig) {
   return `${appConfig.url}${cutAddressTail(request.url).replace(REQUEST_ORIGIN_REGEXP, '')}`;
 }
 
-// null is an alert about no address: a report of the frontend without a page must not show the address of the intake.
+// null is an alert about no address: a frontend report without a page must not show the address of the intake.
 function readUrl({ url, request }, appConfig) {
   if (url !== undefined) {
     return isNonEmptyString(url)
@@ -113,7 +110,6 @@ function toBlock(name, value) {
     : { name, value };
 }
 
-// Built once, before any channel or state is touched, and the same for every channel: the blocks and their order.
 export function buildAlertMessage({
   title,
   error,

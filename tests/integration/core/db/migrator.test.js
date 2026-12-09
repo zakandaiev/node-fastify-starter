@@ -33,15 +33,11 @@ import { symlink } from 'node:fs/promises';
 import nodePath from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 
-// The limit of the impatient pool, and the time a statement it has cut must have ended by: below the limit
-// every other pool has, so a statement that ran under that one is told apart.
 const STATEMENT_TIMEOUT = '0.3s';
 const GIVE_UP_WITHIN_MS = 2000;
 
-// Below the limit of a statement of a pool of the config: a read that ends by then was cut by its signal.
 const ABORT_AFTER = '0.2s';
 
-// How long a file is kept at its gate, by the clock of the server: what is recorded of the file must show it.
 const HELD_FOR = '0.2s';
 const HELD_FOR_MS = convertStringToMs(HELD_FOR);
 
@@ -64,8 +60,6 @@ const TEAMS = Object.freeze({
   '0003_teams.down.sql': 'DROP TABLE teams;\n',
 });
 
-// Another migration under the number of USERS, as a second branch would have made it; USERS under another name,
-// as a file renamed after it was applied; and USERS under another number.
 const ACCOUNTS = Object.freeze({
   '0001_accounts.up.sql': 'CREATE TABLE accounts (id INT PRIMARY KEY);\n',
   '0001_accounts.down.sql': 'DROP TABLE accounts;\n',
@@ -79,7 +73,6 @@ const RENUMBERED_USERS = Object.freeze({
   '0005_users.down.sql': USERS['0001_users.down.sql'],
 });
 
-// The lower number refers to the higher one and comes to the build after it: the database records it in a later batch.
 const ORDERS = Object.freeze({
   '0003_orders.up.sql': 'CREATE TABLE orders (id INT PRIMARY KEY);\n',
   '0003_orders.down.sql': 'DROP TABLE orders;\n',
@@ -90,7 +83,6 @@ const ORDER_NOTES = Object.freeze({
 });
 const REFERENCED_CODE = 'ER_ROW_IS_REFERENCED_2';
 
-// Fails on its third statement, with a table and a row of its own already in the database.
 const BROKEN = Object.freeze({
   '0004_broken.up.sql': 'CREATE TABLE halves (id INT PRIMARY KEY);\nINSERT INTO halves (id) VALUES (1);\nCREATE TABLE halves (id INT);\nCREATE TABLE never (id INT);\n',
   '0004_broken.down.sql': 'DROP TABLE halves;\n',
@@ -100,31 +92,25 @@ const REPAIRED = 'CREATE TABLE halves (id INT PRIMARY KEY);\nINSERT INTO halves 
 
 const LATER = Object.freeze({ '0005_later.up.sql': 'CREATE TABLE later (id INT PRIMARY KEY);\n' });
 
-// Two rollbacks that fail on their second statement, after DDL: the first has left every table as it was,
-// the second has dropped the index of SESSIONS and not the table.
 const IDLE_DOWN = 'DROP TABLE IF EXISTS scraps;\nDROP TABLE scraps;\n';
 const HALF_DOWN = 'DROP INDEX sessions_user ON sessions;\nDROP TABLE sesions;\n';
 const INDEXES_SQL = "SELECT index_name AS name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'sessions' ORDER BY index_name";
 
-// Letters of two, three and four bytes, and a line break inside a literal.
 const NOTES = "CREATE TABLE notes (id INT PRIMARY KEY, body VARCHAR(100) NOT NULL);\nINSERT INTO notes (id, body) VALUES (1, 'José 日本 🌍'), (2, 'first\nsecond');\n";
 const NOTES_BODIES = Object.freeze([{ body: 'José 日本 🌍' }, { body: 'first\nsecond' }]);
 const BYTE_ORDER_MARK = String.fromCodePoint(0xFEFF);
 
-// The first file ends with the checks of foreign keys switched off in its session; the second fails only with them on.
 const ORPHANS = Object.freeze({
   '0001_parents.up.sql': 'CREATE TABLE parents (id INT PRIMARY KEY);\nCREATE TABLE children (id INT PRIMARY KEY, parent_id INT NOT NULL, FOREIGN KEY (parent_id) REFERENCES parents (id));\nSET FOREIGN_KEY_CHECKS = 0;\nINSERT INTO children (id, parent_id) VALUES (1, 404);\n',
   '0002_orphans.up.sql': 'INSERT INTO children (id, parent_id) VALUES (2, 404);\n',
 });
 
-// Of the version and the name of the migration: the folder alone tells the two types apart.
 const SEED = Object.freeze({
   'seed/0001_users.up.sql': "INSERT INTO users (id, email) VALUES (1, 'first@example.com');\nINSERT INTO users (id, email) VALUES (2, 'second@example.com');\n",
   'seed/0001_users.down.sql': 'DELETE FROM users WHERE id IN (1, 2);\n',
 });
 const SEED_FAILURE = "0001_users.up.sql: statement 3 failed: Duplicate entry '***' for key 'PRIMARY'";
 
-// Plain writes that fail on the last statement: the first as one transaction, the second after it has ended that one.
 const REPEATING_SEED = Object.freeze({
   'seed/0001_users.up.sql': `${SEED['seed/0001_users.up.sql']}INSERT INTO users (id, email) VALUES (1, 'again@example.com');\n`,
 });
@@ -132,16 +118,15 @@ const COMMITTING_SEED = Object.freeze({
   'seed/0001_users.up.sql': "COMMIT;\nINSERT INTO users (id, email) VALUES (1, 'first@example.com');\nINSERT INTO users (id, email) VALUES (1, 'again@example.com');\n",
 });
 
-// What a data file does to a row of SEED, and what the traffic of an app does to that row meanwhile. The read
-// opens the view a transaction of the default level keeps to its end.
+// The read opens the view a transaction of the default level keeps to its end.
 const SEED_READ_SQL = 'SELECT email INTO @email FROM users WHERE id = 1';
 const SEED_WRITE_SQL = "UPDATE users SET email = 'seed@example.com' WHERE id = 1";
 const SEED_ROW_SQL = 'SELECT email FROM users WHERE id = 1';
 const TRAFFIC_SQL = "UPDATE users SET email = CONCAT('traffic.', email) WHERE id = 1";
 const ROW_CHANGED_CODE = 'ER_CHECKREAD';
 
-// A statement that asks the client for a file, in the middle of plain writes and after DDL. No connection of
-// the driver offers that, so the server refuses the statement by itself.
+// A statement that asks the client for a file: no connection of the driver offers that, so the server refuses it by
+// itself.
 const LOCAL_FILE_ERRNO = 4166;
 const LOCAL_FILE_FAILURE = 'The used command is not allowed because the MariaDB server or client has disabled the local infile capability';
 const LOADING_SEED = Object.freeze({
@@ -163,8 +148,7 @@ const EXECUTABLE_COMMENT = '/*!50503 DROP TABLE strays */';
 const UNREADABLE = `CREATE TABLE strays (id INT);\n${EXECUTABLE_COMMENT}`;
 const UNREADABLE_REFUSAL = `cannot be read as SQL, and what cannot be read is not sent: SQL has an unsupported executable comment at position ${UNREADABLE.indexOf(EXECUTABLE_COMMENT)}: ${EXECUTABLE_COMMENT}`;
 
-// The files that are refused before anything runs: what such a file is, its text, and what the refusal says after
-// the name of the file. Every statement names the database of this test file: run by mistake, it would reach nothing else.
+// Every statement names the database of this test file: run by mistake, it would reach nothing else.
 const REFUSED_FILES = Object.freeze([
   ['holds a USE statement', (name) => `USE \`${name}\`;\nCREATE TABLE strays (id INT);\n`, () => `holds a USE statement: ${MIGRATION_TEXT.NAMES_NO_DATABASE}`],
   ['holds a CREATE DATABASE statement', (name) => `CREATE DATABASE IF NOT EXISTS \`${name}\`;\n`, () => `holds ${DATABASE_STATEMENT}: ${MIGRATION_TEXT.NAMES_NO_DATABASE}`],
@@ -179,12 +163,10 @@ const CHECKSUMS = Object.freeze(['checksum', 'fileChecksum']);
 
 const CHECKSUM_PART_REGEXP = /, checksum = '[0-9a-f]{64}'/;
 
-// Windows gives the right to make a link to an administrator or in the developer mode only.
 const LINK_REFUSED_CODE = 'EPERM';
 const LINK_REFUSED_REASON = 'This account may not create a symbolic link (EPERM): on Windows that takes the developer mode or an administrator';
 const FILE_LINK = 'file';
 
-// What a list of tables would not name is here too: a routine and an event, the latter set for a day that never comes.
 const LEFTOVERS = Object.freeze([
   'CREATE TABLE leftovers (id INT PRIMARY KEY, user_id INT, FOREIGN KEY (user_id) REFERENCES users (id))',
   'CREATE VIEW leftover_names AS SELECT id FROM leftovers',
@@ -222,7 +204,6 @@ function findPending(directory, pool = testDb) {
   return pool.run(() => findPendingMigrations({ directory }));
 }
 
-// A pool in the only mode "fresh" runs in, closed with the test.
 function openDev(t, env = {}) {
   return testDb.open({ env: { ...env, APP_MODE: 'dev' } }, t);
 }
@@ -247,26 +228,21 @@ function countObjects() {
   return testDb.readRows(OBJECTS_SQL, { name: testDb.name });
 }
 
-// What a refusal says of the live database named in front of a table, after the name of the file. "name" is
-// that name with the table, as the file spells it.
 function describeQualified(name) {
   return `holds ${describeQualifiedName(name)}: ${MIGRATION_TEXT.NAMES_NO_DATABASE}`;
 }
 
-// The refusal of a build that has a file of another name under the number of USERS, which the database holds.
 function describeTaken(id) {
   return `Version 1 is applied to this database as the migration 0001_users, and this build has ${id} under it: two migrations took one number, or the file was renamed after it was applied. Give another number to the one that is not applied, or give the file its name back`;
 }
 
-// The refusal of "up" while an applied file is not the text its row holds.
 function describeChanged({
   id, version, checksum, fileChecksum,
 }) {
   return `The migration ${id} was changed after it was applied: its row holds the checksum ${checksum}, its up file gives ${fileChecksum}. An applied file is not edited, its comments included: restore it. If the database already holds what the file now says, record the new text: UPDATE _migrations SET checksum = '${fileChecksum}' WHERE type = 'migration' AND version = ${version}. A migration that is still being written is rolled back with "down" before its file is changed`;
 }
 
-// The owner keeps the right to drop its database and loses the right to create it: the pattern is the one
-// createOwner() has granted, where "_" is escaped.
+// The pattern is the one createOwner() has granted, where "_" is escaped.
 function revokeCreate(account) {
   return testDb.runAsAdmin(
     `REVOKE CREATE ON \`${testDb.name.replaceAll('_', '\\_')}\`.* FROM ?@?`,
@@ -274,7 +250,6 @@ function revokeCreate(account) {
   );
 }
 
-// A migration in every state a database at rest can show: applied, changed, missing, dirty and pending.
 async function createEveryState(t) {
   const directory = await createMigrationDir(t, {
     ...USERS, ...SESSIONS, ...TEAMS, ...BROKEN, ...LATER,
@@ -287,8 +262,6 @@ async function createEveryState(t) {
   return directory;
 }
 
-// A build whose files are not the ones the database has applied: "applied" is gone from the folder and
-// "replacement" stands there.
 async function replaceApplied(t, applied, replacement) {
   const directory = await createMigrationDir(t, applied);
 
@@ -299,8 +272,6 @@ async function replaceApplied(t, applied, replacement) {
   return directory;
 }
 
-// USERS applied, its up file widened afterwards, and a rollback that failed with the table as it was: the row
-// is dirty and holds the checksum of the text that was applied, not of the file as it is now.
 async function failRollbackOfChanged(t) {
   const directory = await createMigrationDir(t, { ...USERS, '0001_users.down.sql': IDLE_DOWN });
 
@@ -313,9 +284,6 @@ async function failRollbackOfChanged(t) {
   return directory;
 }
 
-// A seed that reads a row of SEED, is held at a gate while the traffic changes that row and commits, and then
-// writes the row. "toStatements" makes the seed from the statement that waits at the gate. Resolves with
-// what the run of the seed gives.
 async function applyBesideTraffic(t, toStatements) {
   const gate = await createGate(t);
   const directory = await createMigrationDir(t, { ...USERS, ...SEED });
@@ -333,8 +301,7 @@ async function applyBesideTraffic(t, toStatements) {
   return running;
 }
 
-// What a file would meet at the default level of the server: the same read and write in one transaction, with
-// the same traffic in between. readRows() starts from the context of the pool, so the traffic is another session.
+// readRows() starts from the context of the pool, so the traffic is another session.
 function readThenWriteBesideTraffic() {
   return run(() => withTransaction(async () => {
     await testDb.db.query(SEED_READ_SQL);
@@ -343,7 +310,6 @@ function readThenWriteBesideTraffic() {
   }));
 }
 
-// Resolves with false where the system refuses a link to this account.
 async function linkFiles(store, directory, names) {
   try {
     await Promise.all(names.map((name) => symlink(nodePath.join(store, name), nodePath.join(directory, name), FILE_LINK)));
@@ -1156,7 +1122,6 @@ describe('getMigrationStatus', { skip: testDb.skip }, () => {
     const directory = await replaceApplied(t, USERS, ACCOUNTS);
     const status = await readStatus({ directory });
 
-    // By the id: the two stand under one version, and which of them comes first is not told.
     assert.deepEqual(Object.fromEntries(status.map((item) => [item.id, pick(item, ['state', 'batch', ...CHECKSUMS])])), {
       '0001_accounts': {
         state: 'pending', batch: null, checksum: null, fileChecksum: sha256(ACCOUNTS['0001_accounts.up.sql']),

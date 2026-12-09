@@ -21,5 +21,5 @@ direction of imports, logic gets written twice and the core starts to depend on 
 
 - Look in [CORE-API.md](../CORE-API.md), `src/utils/` and `src/core/` before you write a function, and extend what is
   close with a parameter instead of copying it.
-- The core never imports a module: what a module adds is a record of a registry of the core
-  ([34](0034-registries-for-providers-channels-and-storage.md)).
+- The core never imports a module: what a module adds is a record of a registry of the core, and a handler of the worker
+  joins `src/modules/handlers.js` ([34](0034-registries-for-providers-channels-and-storage.md)).

@@ -2,7 +2,6 @@ import { FILTER_TYPE } from '#enums/filter-type.js';
 import { dateTimeUtc, text, uuid } from '#schemas/common/field.js';
 import { freezeDeep } from '#utils/object.js';
 
-// The user a row belongs to is no field of it: the API never tells the rows of another user.
 export const properties = freezeDeep({
   id: uuid('{{Noun}} id'),
   title: text('Title', { maxLength: 200 }),

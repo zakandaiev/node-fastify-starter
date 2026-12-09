@@ -10,7 +10,6 @@ import { isFunction } from '#utils/type.js';
 // deploy an older process neither shows nor marks what a newer one has written.
 const WEB_TYPES = Object.freeze(Object.keys(NOTIFICATION_TEMPLATES).filter((type) => isFunction(NOTIFICATION_TEMPLATES[type].web)));
 
-// The rows of every inbox, and those of one user: the streams read the same rows as the list.
 const WEB_ROW_CONDITION = 'channel = :channel AND status = :status AND type IN (:types)';
 const INBOX_CONDITION = `user_id = :userId AND ${WEB_ROW_CONDITION}`;
 const WEB_ROW_BINDING = Object.freeze({ channel: NOTIFICATION_CHANNEL.WEB, status: OUTBOX_STATUS.SENT, types: WEB_TYPES });
@@ -75,7 +74,6 @@ export async function hasNotification(userId, id) {
   return query.fetch() !== null;
 }
 
-// A row read already is not written again: it keeps the moment it was read at.
 export async function markRead(userId, id) {
   const query = await createQuery(MARK_SQL, { ...toInbox(userId), id }).execute();
 
@@ -95,7 +93,6 @@ export async function markAllRead(userId) {
   return query.affectedRows();
 }
 
-// The moment of the database, and when the row of a cursor was made: null for an id that is no row of the inbox.
 export async function findFeedAnchor(userId, cursorId) {
   const query = await createQuery(ANCHOR_SQL, { ...toInbox(userId), cursorId }).execute();
 
@@ -108,15 +105,12 @@ export async function findNewestNotification(userId) {
   return query.fetch();
 }
 
-// Newest first, as the list goes.
 export async function findNotificationsSince(userId, { since, limit }) {
   const query = await createQuery(SINCE_SQL, { ...toInbox(userId), since, limit }).execute();
 
   return query.fetchAll();
 }
 
-// The rows made since a moment of the database, or within a window back from its present one, for the users of many
-// streams at once.
 export async function findRecentNotificationIds(userIds, { since = null, windowMs = null } = {}) {
   const query = since === null
     ? createQuery(RECENT_WINDOW_SQL, { ...WEB_ROW_BINDING, userIds, windowMicroseconds: convertMsToMicroseconds(windowMs) })

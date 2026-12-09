@@ -23,7 +23,6 @@ const UTF8 = 'utf8';
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 
-// The JSON goes in as JSON.stringify() writes it: the value is shorter, and the same whatever the spacing of the file.
 async function encodeServiceAccount(path) {
   const account = parseJsonObject(await readFile(path, UTF8));
   const value = account === null
@@ -45,7 +44,6 @@ function createWebPushLines() {
   return [`${WEB_PUSH_VARIABLE}=${privateKey}`, publicKey];
 }
 
-// The .p8 key of Sign in with Apple goes in as base64url of its text, one line.
 async function encodeAppleKey(path) {
   const value = encodeBase64Url(await readFile(path, UTF8));
 
@@ -72,8 +70,6 @@ async function readLines({ fcm, vapid = false, apple }) {
     : [randomToken(KEY_BYTES)];
 }
 
-// A random secret, such as one for an APP_JWT_* variable, or the lines of env of each key option: --fcm=<key file> of a
-// service account of FCM, --vapid of a new key of Web Push with its public key, --apple=<.p8 file> of Sign in with Apple.
 export async function runKeygen({ args, print = console.log } = {}) {
   try {
     const lines = await readLines(readArgs(ARG_NAMES, args));

@@ -32,7 +32,6 @@ const ICONS = Object.freeze({
 
 const APP = createTestConfig().app;
 
-// With what alert() always passes on: a space, a class and the silence.
 function build(input = {}, appConfig = APP) {
   return buildAlertMessage({
     title: TITLE,
@@ -51,7 +50,6 @@ function readBlockNames(message) {
   return message.blocks.map((block) => block.name);
 }
 
-// What a request of Fastify holds, and much more than an alert may tell: every secret here must stay out of it.
 function createRequest(overrides = {}) {
   return {
     method: 'POST',

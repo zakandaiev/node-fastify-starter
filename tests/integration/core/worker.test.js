@@ -13,6 +13,7 @@ import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
 import { TASK_TYPE } from '#enums/task-type.js';
+import { APP_TASK_HANDLERS } from '#modules/handlers.js';
 import {
   accept,
   createAlertReceiver,
@@ -50,27 +51,21 @@ const LOOPBACK = '127.0.0.1';
 const FROM = 'noreply@app.test';
 const CERTIFICATE = createCertificate(LOOPBACK);
 
-// Far below the 20s of the app: a send that hangs fails its test in seconds.
 const SEND_TIMEOUT = '5s';
 
-// No poll within a test unless it asks for one: a row sent at once was sent by the start or by a wake.
 const NO_POLL = '1h';
 const FAST = '0.05s';
 
-// One mark of the dedupe of alerts lasts a millisecond.
 const SHORT_DEDUPE = '0.001s';
 
-// Long enough for what a timer or a wake would start to have shown itself: what is not there by then never started.
 const SETTLE_MS = 300;
 
-// Both subscribers of a channel get a message at once: the one of the worker has it this soon after the one of the test.
 const DELIVERY_MS = 100;
 
 // The server counts the wait for a lock in whole seconds.
 const LOCK_WAIT = Object.freeze({ lockWaitTimeout: '1s' });
 const HANG_TIMEOUT_MS = 15000;
 
-// Two claims come back full of the rows of five users, the third does not.
 const FULL_BATCH = 2;
 const BACKLOG = 2 * FULL_BATCH + 1;
 
@@ -90,12 +85,10 @@ if (!testDb.skip) {
   beforeEach(() => Promise.all([testDb.readRows('DELETE FROM notifications'), testDb.readRows('DELETE FROM tasks')]));
 }
 
-// A channel of its own for each test, under the prefix of the file: a subscriber of another test is never counted.
 function openRedis(name) {
   return testRedis.open({ redis: { keyPrefix: `${testRedis.keyPrefix}${name}:` } }).redis;
 }
 
-// Nothing listens on the port: the wake of a notification is lost, as while Redis is down.
 function openDownRedis(t) {
   const config = createTestConfig({ env: REDIS_DOWN_ENV });
   const clients = createRedisClients(config.redis, { log: createLogger(config.logger) });
@@ -118,7 +111,6 @@ function toSmtpEnv(smtp) {
     : {};
 }
 
-// The context of a worker on the test database, with one client as its main and its cache Redis.
 function openWorker(t, {
   redis,
   smtp = null,
@@ -143,7 +135,7 @@ function openWorker(t, {
 }
 
 function launch(t, worker, options) {
-  const started = startWorker(worker.context, options);
+  const started = startWorker(worker.context, { taskHandlers: APP_TASK_HANDLERS, ...options });
 
   t.after(() => started.stop());
 
@@ -158,7 +150,6 @@ async function insertUser() {
   return user;
 }
 
-// The id of the email row of a welcome, written as the event writes it: its wake goes out after the commit.
 async function notifyEmail(worker, user) {
   const rows = await worker.run(() => withTransaction(() => notify({
     to: { userId: user.id },
@@ -190,7 +181,6 @@ function waitForSubscribers(redis, count) {
   return waitFor(async () => (await countSubscribers(redis)) === count, `${count} subscriber(s) of the wake channel`);
 }
 
-// The answer to the first message is held until release(): the worker is in the middle of a round meanwhile.
 function holdFirstMessage(t) {
   const held = Promise.withResolvers();
   const state = { session: null };
@@ -216,8 +206,6 @@ function holdFirstMessage(t) {
   return { reply, whenHeld: held.promise, release };
 }
 
-// The reply to the data is held until the row is locked: the email has reached the server, and the update that records
-// it waits for the lock until the database gives up.
 async function holdRowDuringReply(session, keeper, id) {
   session.socket.cork();
 
@@ -346,7 +334,6 @@ describe('startWorker: rounds', { skip: testDb.skip || testRedis.skip }, () => {
       return { status: OUTBOX_OUTCOME.SUCCESS };
     }
 
-    // A handler for each type of TASK_TYPE, a type of a module too: the worker takes no map that misses one.
     const started = launch(t, worker, {
       taskHandlers: Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, recordTask])),
     });

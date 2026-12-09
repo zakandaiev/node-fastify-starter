@@ -105,13 +105,12 @@ const ANSWER_DEADLINE_MS = 1000;
 const HELD_MS = 100;
 const HANG_TIMEOUT_MS = 5000;
 
-// Past the buffers of the sockets on both ends, written in the slices a proxy forwards a body it is still receiving in.
+// Past the buffers of the sockets on both ends.
 const LARGE_FORM_BYTES = 4 * 1024 * KB;
 const SLICE_BYTES = 256 * KB;
 const SLICE_PAUSE_MS = 5;
 const SLOW_DEADLINE_MS = 10000;
 
-// Small enough for a test to send a body past maxBodySize: the other limits go down with it, as the config requires.
 const SMALL_BODY = freezeDeep({
   maxFileSize: '64KB',
   maxTotalSize: '128KB',
@@ -785,7 +784,6 @@ describe('multipart plugin: an answer that comes before the end of a form', () =
     return Array.from({ length: Math.ceil(bytes.length / SLICE_BYTES) }, (unused, index) => bytes.subarray(index * SLICE_BYTES, (index + 1) * SLICE_BYTES));
   }
 
-  // The body after its head, in slices with a pause between them: a proxy forwards a body as it receives it.
   async function sendInSlices(port, { method, url }, body) {
     const connection = await openRawConnection(port, { timeoutMs: SLOW_DEADLINE_MS });
     const sent = { lastAt: null };
@@ -822,7 +820,6 @@ describe('multipart plugin: an answer that comes before the end of a form', () =
     assert.equal(existsSync(root), false);
   });
 
-  // Settles the answer to a form whose body goes on past maxBodySize: true when it came before the end of that body.
   async function answerOverForm(fastify, head) {
     const payload = new PassThrough();
     const state = { response: null };

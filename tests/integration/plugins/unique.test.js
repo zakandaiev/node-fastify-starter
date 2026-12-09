@@ -20,7 +20,6 @@ const LOG_LEVEL_WARN = 40;
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
 
-// A sign-up that writes what the client sent, through the pool of the app.
 async function startApp(t, { mode = MODE.PROD, ...sections } = {}) {
   const fastify = await testDb.buildApp({ ...sections, env: { APP_MODE: mode } });
   t.after(() => fastify.close());
@@ -34,7 +33,6 @@ async function startApp(t, { mode = MODE.PROD, ...sections } = {}) {
   return fastify;
 }
 
-// The first write goes through, the second meets the row of the first.
 async function signUpTwice(fastify, first, second) {
   const created = await fastify.inject({ method: 'POST', url: '/users', payload: first });
   const refused = await fastify.inject({ method: 'POST', url: '/users', payload: second });

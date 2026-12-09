@@ -22,7 +22,6 @@ import { beforeEach, describe, test } from 'node:test';
 
 const TIME_LIMIT_SECONDS = 0.1;
 
-// Never finishes in time: the join has ten billion rows, and the server checks the limit while it reads them.
 const TIME_LIMITED_STATEMENT = `SET STATEMENT max_statement_time = ${TIME_LIMIT_SECONDS} FOR SELECT COUNT(*) FROM seq_1_to_100000 a JOIN seq_1_to_100000 b`;
 const TIME_LIMIT_MESSAGE = `Query was interrupted: execution time limit ${TIME_LIMIT_SECONDS} sec exceeded`;
 const TIME_LIMIT_DETAILS = Object.freeze({
@@ -63,13 +62,11 @@ const STACKED_STATEMENTS = Object.freeze([
   'SELECT 5 AS five; INSERT INTO entries (id) VALUES (6)',
 ]);
 
-// One statement for the server, and each carries a semicolon inside it: the text of "query" is cut at its first one.
 const COMPOUND_STATEMENTS = Object.freeze([
   'BEGIN NOT ATOMIC INSERT INTO entries (id) VALUES (7); INSERT INTO entries (id) VALUES (8); END',
   'CREATE PROCEDURE add_entry() BEGIN INSERT INTO entries (id) VALUES (9); END',
 ]);
 
-// The statement stands after the first semicolon of the text: cut there, nothing of it would be sent.
 const LATE_STATEMENTS = Object.freeze([
   '-- a note\n; INSERT INTO entries (id) VALUES (10)',
   '/* a note */; INSERT INTO entries (id) VALUES (11)',
@@ -79,25 +76,20 @@ const SEVERAL_STATEMENTS_MESSAGE = 'script.query(sql, binding) takes one stateme
 
 const TRAILING_COMMENT = '-- one statement: only a comment follows its semicolon';
 
-// Neither commits what it writes: the first has begun a transaction of its own, the second has turned autocommit off.
 const OPEN_ENDED_SCRIPTS = Object.freeze([
   'START TRANSACTION;\nINSERT INTO entries (id) VALUES (1);\n',
   'SET autocommit = 0;\nINSERT INTO entries (id) VALUES (2);\n',
 ]);
 
-// The two counters a script and another session both write, each by its key.
 const START_TOTAL = 1;
 const OTHER_TOTAL = 5;
 const SCRIPT_STEP = 10;
 const OTHER_STEP = 100;
 const OTHER_WRITE_SQL = 'UPDATE counters SET total = total + :step WHERE id = :id';
 
-// Of two transactions that wait for each other the server ends the one that has done less: the other session
-// writes this many rows before it meets the script, which has written one.
+// Of two transactions that wait for each other the server ends the one that has done less.
 const BALLAST_ROWS = 50;
 
-// The script notes in "entries" what it has read of the first counter: the test waits for that row before
-// another session changes the counter. The same note once more is a duplicate, which fails the script after its write.
 const READING_STEPS = `
   SET @seen = (SELECT total FROM counters WHERE id = 1);
   INSERT INTO entries (id) VALUES (@seen);
@@ -112,7 +104,6 @@ INSERT INTO notes (id, title) VALUES (3, 'never reached');
 `;
 const TYPO_MESSAGE = "You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near 'VALUEZ (2, 'the typo stands on the second line of its statement, and the serv...' at line 2";
 
-// The last statement is DDL: had the server gone on with the script, no rollback would take its table back.
 const LOCAL_FILE_SCRIPT = `
   INSERT INTO entries (id) VALUES (1);
   LOAD DATA LOCAL INFILE 'entries.csv' INTO TABLE entries;
@@ -120,10 +111,8 @@ const LOCAL_FILE_SCRIPT = `
 `;
 const LOCAL_FILE_MESSAGE = 'The used command is not allowed because the MariaDB server or client has disabled the local infile capability';
 
-// lock_wait_timeout takes whole seconds, and 0 is "do not wait at all": a statement that finds its table held fails at once.
 const NO_LOCK_WAIT_SQL = 'SET SESSION lock_wait_timeout = 0';
 
-// Each is one statement that needs the table "entries" to itself. The second creates a table before it gets that far.
 const TABLE_CHANGES = Object.freeze([
   'ALTER TABLE entries ADD COLUMN note INT NULL;',
   `BEGIN NOT ATOMIC
@@ -132,8 +121,6 @@ const TABLE_CHANGES = Object.freeze([
   END;`,
 ]);
 
-// Each resets the status of its session before a statement of it fails: the second one early, so that the
-// statements the server has counted since then look like a number of a statement.
 const STATEMENTS_AFTER_RESET = 30;
 const RESETTING_SCRIPTS = Object.freeze([
   'SELECT 1;\nFLUSH SESSION STATUS;\nSELECT missing FROM nowhere;\n',
@@ -153,7 +140,6 @@ const SETTINGS_SQL = `
     @@session.group_concat_max_len = @@session.max_allowed_packet AS isAggregateWhole
 `;
 
-// What the session statement of the driver sets, whatever the server gives a new session.
 const SET_BY_DRIVER = Object.freeze({
   timeZone: '+00:00',
   clientCharset: 'utf8mb4',
@@ -196,14 +182,12 @@ const LEAVING_SCRIPT = `
 `;
 const LEFTOVERS_SQL = 'SELECT @@session.foreign_key_checks AS foreignKeyChecks, @left_behind AS variable, @@session.sql_mode AS sqlMode';
 
-// Far longer than a test may run: a script that sleeps through it fails the test on its limit.
 const KILLED_MARK = 'awaits_the_signal';
 const KILLED_SCRIPT = `INSERT INTO entries (id) VALUES (1);\nSELECT SLEEP(60) AS ${KILLED_MARK};\nINSERT INTO entries (id) VALUES (2);\n`;
 const HANG_TIMEOUT_MS = 10000;
 
 const testDb = await createTestDb();
 
-// What the server says of the rows a script trips over and of what a script names, by the text that fails.
 const TOLD_BY_SERVER = Object.freeze([
   ['ALTER TABLE members ADD UNIQUE KEY members_email_unique (email);', "Duplicate entry '***' for key 'members_email_unique'"],
   ['ALTER TABLE members MODIFY email INT NOT NULL;', "Truncated incorrect INTEGER value: '***'"],
@@ -241,7 +225,6 @@ async function readTotals(ids) {
   return rows.map((row) => row.total);
 }
 
-// What a session sees that reads past the transactions of the others: also the rows nobody has committed yet.
 function readUncommittedIds() {
   return testDb.run(() => withTransaction(async () => {
     const { rows } = await testDb.db.query('SELECT id FROM entries ORDER BY id');
@@ -250,8 +233,7 @@ function readUncommittedIds() {
   }, { isolation: ISOLATION_LEVEL.READ_UNCOMMITTED }));
 }
 
-// Runs fn while a transaction of another session has read "entries": until it ends, a statement that needs
-// the table to itself waits.
+// A transaction that has read "entries" holds it: a statement that needs the table to itself waits until it ends.
 function withEntriesHeld(fn) {
   return testDb.run(() => withTransaction(async () => {
     await testDb.db.query('SELECT id FROM entries');
@@ -260,8 +242,6 @@ function withEntriesHeld(fn) {
   }));
 }
 
-// A script that reads a counter, waits at a gate while another session changes that counter and commits, and
-// then writes it; "ending" is what the script goes on with. Resolves with how the run has settled.
 async function settleOvertaken(t, ending = '') {
   const gate = await createGate(t);
   const running = Promise.allSettled([runScript(`${READING_STEPS}${gate.statement};\n${WRITING_STEP}\n${ending}`)]);
@@ -276,7 +256,6 @@ async function settleOvertaken(t, ending = '') {
   return outcome;
 }
 
-// The databases, of those named, that hold a table of this name.
 async function findDatabasesOf(table, databases) {
   const rows = await testDb.readRows(
     'SELECT table_schema AS name FROM information_schema.tables WHERE table_name = :table AND table_schema IN (:databases)',

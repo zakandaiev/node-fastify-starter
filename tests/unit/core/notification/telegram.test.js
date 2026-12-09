@@ -2,7 +2,7 @@ import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { composeTelegram } from '#core/notification/telegram.js';
 import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { inspect } from 'node:util';
@@ -10,6 +10,9 @@ import { inspect } from 'node:util';
 const CONFIG = createTestConfig();
 const SITE_URL = 'https://app.test';
 const SESSIONS_PATH = '/settings/sessions';
+
+const FRONTEND_CONFIG = createTestConfig({ env: SITE_TEST_ENV });
+const FRONTEND_URL = 'https://www.app.test';
 
 const TITLE = 'New sign-in method linked';
 const FIRST = 'Google was linked to your account.';
@@ -22,8 +25,6 @@ const ESCAPED_TEXT = '&lt;b&gt;Acme &amp; &quot;Co&quot;&lt;/b&gt; isn&#39;t &lt
 const ARGUMENTS_MESSAGE = 'composeTelegram(title, paragraphs, { url }) requires a title that is not blank and a list of paragraphs, each a string, null or undefined';
 const PATH_MESSAGE = /^toSiteUrl\(path\) requires a path of the site/;
 
-// The tags composeTelegram writes; once they are taken out, an angle bracket left would be markup Telegram refuses, and an
-// ampersand that opens no entity the same.
 const OWN_TAG_REGEXP = /<\/?b>|<a href="[^"<>]*">|<\/a>/g;
 const BARE_AMPERSAND_REGEXP = /&(?!(?:amp|lt|gt|quot|#39);)/;
 
@@ -93,6 +94,12 @@ describe('composeTelegram(): the link', () => {
       text: `<b><a href="${SITE_URL}${SESSIONS_PATH}">${TITLE}</a></b>\n\n${FIRST}\n\n${SECOND}`,
     });
     assert.equal(compose(TITLE, [], { url: '/search?q=a&page=2' }).text, `<b><a href="${SITE_URL}/search?q=a&amp;page=2">${TITLE}</a></b>`);
+  });
+
+  test('links the title to the page on the host of the frontend under APP_SITE_HOST, not on that of the API', () => {
+    const { text } = run(() => composeTelegram(TITLE, [], { url: SESSIONS_PATH }), FRONTEND_CONFIG);
+
+    assert.equal(text, `<b><a href="${FRONTEND_URL}${SESSIONS_PATH}">${TITLE}</a></b>`);
   });
 
   test('links to a host with a dot in its name, an IP address among them, with its port and its protocol', () => {

@@ -59,7 +59,6 @@ const STREAM_URL = '/api/v1/notifications/stream';
 const CRLF = '\r\n';
 const HEAD_END = `${CRLF}${CRLF}`;
 
-// The channel of src/core/auth/registry.js: every app subscribes to it at its build, beside the wakes of its streams.
 const REVOKE_CHANNEL = 'auth:revoke';
 
 const PULL_FAILED_MESSAGE = 'A stream could not read its feed: the next wake or catch-up tries again';
@@ -73,7 +72,6 @@ const WELCOME = freezeDeep({ type: NOTIFICATION_TYPE.USER_WELCOME, payload: { fi
 
 const TOO_MANY_STREAMS = Object.freeze({ statusCode: 429, code: 'RATE_LIMIT_ERROR', message: 'Rate limit exceeded' });
 
-// A process takes a session it has found alive for alive a millisecond: every pull of a stream asks Redis about it.
 const FORGETFUL = Object.freeze({ registryMemoryTtl: '0.001s' });
 
 const SHORT_READ_TIMEOUT = '0.3s';
@@ -83,7 +81,6 @@ const IMPATIENT = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', soc
 // what its client does not read.
 const SLOW_MAX_BUFFERED_BYTES = 64 * 1024;
 
-// Each event a quarter of what the stream may hold: a pull of up to three of them is sent, one of more is a reset.
 const LARGE_LINKED = freezeDeep({
   type: NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
   payload: { providerName: 'G'.repeat(SLOW_MAX_BUFFERED_BYTES / 4), ip: '203.0.113.7', linkedAt: '2026-11-28T10:15:00.000Z' },
@@ -94,18 +91,15 @@ const LARGE_LINKED = freezeDeep({
 const SLOW_CLIENT_MAX_ROWS = 2000;
 const SLOW_CLIENT_TIMEOUT_MS = 60_000;
 
-// A revocation the registry hears nothing of: no message, and no mark.
 const REVOKE_ROW_SQL = 'UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE id = :sid';
 
 // The clock of the database steps back now and then: the session idle the longest is dated well before the rest.
 const IDLE_SQL = 'UPDATE sessions SET rotated_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 DAY WHERE id = :sid';
 
-// Each row a whole overlap after the one before it: a pull reads the new rows and the newest sent one, not every row the
-// stream has sent before them.
 const LATER_SQL = 'UPDATE notifications SET created_at = CURRENT_TIMESTAMP(3) + INTERVAL :microseconds MICROSECOND WHERE id = :id';
 const GAP_SLACK_MS = 1000;
 
-// A close that waits for no stream: well below app.closeTimeout, and above the scheduling of a loaded machine.
+// Well below app.closeTimeout, and above the scheduling of a loaded machine.
 const CLOSE_LIMIT_MS = 1500;
 
 // More than the kernels of either system take in, in one pull that the stream may hold whole: the end of the stream
@@ -118,10 +112,8 @@ const SHORT_STREAM_CLOSE_TIMEOUT = '0.2s';
 // A timer may fire a little before its time by the clock of performance.now().
 const EARLY_MS = 20;
 
-// A held check of a session that a regression never lets go of fails its test at this, instead of holding the run.
 const HANG_TIMEOUT_MS = 20_000;
 
-// The keys and the channels of one test: no app of another test hears its wakes or counts among its listeners.
 function isolateRedis(sections = {}) {
   return { ...sections, keyPrefix: `${testRedis.keyPrefix}${uuidv7()}:` };
 }
@@ -154,8 +146,7 @@ function requestStreams(fastify, devices) {
   return Promise.all(devices.map((device) => send(fastify, device, streamRequest())));
 }
 
-// A stream as inject() gives it, read as it comes. Its abort is a hook made after the close of the app: the close ends it
-// first.
+// The abort is a hook made after the close of the app: the close ends the stream first.
 async function openStream(t, fastify, device) {
   const controller = new AbortController();
 
@@ -209,7 +200,6 @@ function readReceived(connection) {
   return Buffer.concat(connection.received.chunks).toString('latin1');
 }
 
-// The wake of the streams goes out after the commit, as from the event of a module.
 async function notifyUser(fastify, userId, notification = WELCOME) {
   const [{ id }] = await runInTransaction(fastify, () => notify({ ...notification, to: { userId } }));
 
@@ -246,7 +236,6 @@ function readCloseRetry(reader, [minMs, maxMs]) {
   return retryMs;
 }
 
-// The slots of the limiter of the realtime reads, taken until the test ends: a read of a stream waits behind them.
 function holdRealtimeReads(t, fastify) {
   const released = Promise.withResolvers();
 
@@ -409,11 +398,9 @@ describe('GET /api/v1/notifications/stream: the session behind a stream', { skip
     databaseProxy.freeze();
     await waitFor(() => !fastify.redis.isReady(), 'the app to lose Redis');
 
-    // Redis takes no wake: the hub of this process gets it, and its pull asks the database about the session.
     assert.equal(await runInApp(fastify, () => wakeStreams(device.userId)), false);
     await waitFor(() => fastify.db.getStats().activeCount === 1, 'the check of the session to wait for the database');
 
-    // The next pull waits for that one: its check takes the other connection only once the first has given up.
     assert.equal(await runInApp(fastify, () => wakeStreams(device.userId)), false);
     await waitFor(() => fastify.db.getStats().activeCount === 2, 'the check of the next pull to wait for the database');
 

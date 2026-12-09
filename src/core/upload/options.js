@@ -12,8 +12,7 @@ import {
 } from '#utils/type.js';
 import { inspect } from 'node:util';
 
-// The key of the options of a route with files in its config: Fastify copies the config of a route, symbols included,
-// and a key nobody can name is never written by hand.
+// Fastify copies the config of a route, symbols included, and a key nobody can name is never written by hand.
 export const FILE_OPTIONS = Symbol('file options');
 
 const CONFIG_NAME = 'config.upload';
@@ -35,7 +34,6 @@ const FILES_KEYS = Object.freeze(['fields', 'maxFiles', 'totalMaxSize']);
 const FIELD_KEYS = Object.freeze(['max', 'maxSize', 'mime', 'image']);
 const DEFAULT_MAX = 1;
 
-// The name of a field of the API. The parser refuses a part named as a key of Object.prototype ("constructor").
 const FIELD_NAME_REGEXP = /^[a-z][A-Za-z0-9]*$/;
 
 const IMAGE_TYPE_PREFIX = 'image/';
@@ -89,9 +87,8 @@ function assertConfigCounts(uploadConfig) {
   }
 }
 
-// At the start: a limit nobody can read would show itself only on the first upload, as a 500. The storage section is the
-// driver's to check, all but its durations: the static plugin sends maxAge, and the section holds them under either
-// driver.
+// The storage section is the driver's to check, all but its durations: the static plugin sends maxAge, and the section
+// holds them under either driver.
 export function assertUploadConfig(uploadConfig) {
   if (!isObject(uploadConfig) || !isObject(uploadConfig.storage)) {
     throw new TypeError(`assertUploadConfig(uploadConfig) requires ${CONFIG_NAME} with its storage section`);

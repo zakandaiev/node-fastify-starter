@@ -110,7 +110,6 @@ export const putNotificationsReadSchema = createSchema(notificationSchema)
   .defaultResponses()
   .build();
 
-// An event of the stream is a notification as the list gives it: the schema of the list is its filter.
 const NOTIFICATION_ITEM = freezeDeep({ type: 'object', properties: notificationSchema.properties });
 
 const STREAM_EVENTS = [

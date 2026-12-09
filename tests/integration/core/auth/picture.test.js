@@ -1,6 +1,7 @@
 import { createHttpConfig } from '#config/http.js';
 import { createOauthConfig } from '#config/oauth.js';
 import { linkProvider } from '#core/auth/account.js';
+import { findProvider } from '#core/auth/oauth/provider.js';
 import { copyProviderPicture } from '#core/auth/picture.js';
 import { now } from '#core/db/index.js';
 import { withTransaction } from '#core/db/transaction.js';
@@ -78,9 +79,7 @@ const SERVICE = `picture-${PROVIDER_ID}`;
 
 const OAUTH_DEFAULTS = createOauthConfig({});
 
-// The record of Google, its rule for the size of a picture included, with this machine for the host of its pictures and
-// credentials: the task copies the picture of a provider that is on.
-const GOOGLE = OAUTH_DEFAULTS.providers[0];
+const GOOGLE = findProvider(OAUTH_DEFAULTS, 'google');
 const PROVIDER = freezeDeep({
   ...GOOGLE,
   id: PROVIDER_ID,
@@ -90,7 +89,6 @@ const PROVIDER = freezeDeep({
   clientSecret: 'pictures-secret',
 });
 
-// The same record without credentials, as env leaves a provider off.
 const OFF_PROVIDER = freezeDeep({
   ...PROVIDER,
   id: OFF_PROVIDER_ID,
@@ -99,7 +97,6 @@ const OFF_PROVIDER = freezeDeep({
   clientSecret: null,
 });
 
-// A record that reads no picture of a profile, and so names no hosts of pictures.
 const PLAIN_PROVIDER = freezeDeep({
   ...PROVIDER,
   id: PLAIN_PROVIDER_ID,
@@ -109,8 +106,6 @@ const PLAIN_PROVIDER = freezeDeep({
   pictureSize: undefined,
 });
 
-// The record the Mini App signs in through, without credentials, as env leaves its sign-in through OIDC off: the bot of
-// the Telegram channel alone turns it on. This machine is the host of its pictures.
 const MINI_APP_PROVIDER_ID = OAUTH_DEFAULTS.miniApp.providerId;
 const MINI_APP_PROVIDER = freezeDeep({
   ...OAUTH_DEFAULTS.providers.find((provider) => provider.id === MINI_APP_PROVIDER_ID),
@@ -125,10 +120,8 @@ const PICTURE_TIMEOUT_MS = 1000;
 const TIMER_SLACK_MS = 5;
 const QUICK_MS = 2000;
 
-// A delay of the backoff is rounded to a whole millisecond.
 const ROUNDING_MS = 1;
 
-// Far above every picture of the tests, and a body one byte longer is cheap to send.
 const MAX_BYTES = 64 * 1024;
 const HTTP_DEFAULTS = createHttpConfig();
 
@@ -140,25 +133,19 @@ const AVATAR_SIZE = Object.freeze([512, 384]);
 const PICTURE_PATH = '/a/photo.png';
 const FOREIGN_PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
 
-// A picture of 96 pixels as Google names it, and the address the rule of its record asks for first.
 const CLAIM_PATH = '/a/ACg8ocJ4mVqTnXk2bW9pLr7sYd0fHe3uZa1cQo5iGj8tEw6xNy=s96-c';
 const RESIZED_PATH = '/a/ACg8ocJ4mVqTnXk2bW9pLr7sYd0fHe3uZa1cQo5iGj8tEw6xNy=s512-c';
 const SMALL_PICTURE = await createImage(96, 96).png().toBuffer();
 const SMALL_SIZE = Object.freeze([96, 96]);
 
-// A resized address that fails this late leaves the next one the rest of the deadline: given a timeout of its own,
-// the next one would end the attempt this much later.
 const LATE_FAILURE_MS = 700;
 
-// Each a decode of tens of milliseconds, one after another: together they hold the image queue for about a second.
 const HEAVY_PICTURE = await createImage(6000, 6000).png().toBuffer();
 const HEAVY_DECODES = 24;
 
-// A name the path of a picture may carry: no line of the log may hold it.
 const USER_NAME = 'anna.kovalenko';
 const NOT_A_PICTURE = '<p>Not a picture</p>';
 
-// Paths of an upstream that is down until the test brings it up.
 const UNAVAILABLE_PATH = '/unavailable/photo.png';
 const CUT_PATH = '/cut/photo.png';
 
@@ -170,14 +157,12 @@ const FAILED_MESSAGE = 'Upstream request failed';
 // What the storage says of a key that names a folder: EISDIR on Linux, EPERM on Windows and macOS.
 const FOLDER_DELETE_ERROR = /^Storage failed to delete a file: E[A-Z]+$/;
 
-// What a task keeps of a failure that may pass, as its last error: the type of the error, its code and its message.
 const UNAVAILABLE_ERROR = 'UpstreamError::The upstream answered with a status that is not a success';
 const CUT_ERROR = 'UpstreamError:ECONNRESET:The upstream could not be reached';
 const TIMEOUT_ERROR = 'UpstreamError::The upstream did not answer in time';
 const BUSY_ERROR = 'Error::The image queue has work: the picture of a provider is copied at a later attempt';
 const DB_ERROR = /^DbError:/;
 
-// The lock of lockUsers(), as the server lists it while it waits.
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
 
 const AVATAR_SQL = 'SELECT avatar_key FROM users WHERE id = :id';
@@ -195,18 +180,14 @@ const DUE_AT_SQL = 'SELECT next_attempt_at FROM tasks WHERE user_id = :userId';
 // A minute in the past: the clock of the database steps back now and then, and a row due "now" may not be due for the
 // next claim.
 const MAKE_DUE_SQL = 'UPDATE tasks SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 MINUTE WHERE user_id = :userId';
-// As a worker leaves its task when it ends between the write of the key and the record of the outcome: claimed, and its
-// lease over.
 const ABANDON_SQL = `
   UPDATE tasks
   SET status = :status, claim_token = :claimToken, done_at = NULL, next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 MINUTE
   WHERE user_id = :userId
 `;
-// As a recovery after the lease and the claim of another attempt leave a task.
 const RECLAIM_SQL = 'UPDATE tasks SET claim_token = :claimToken, attempts = attempts + 1 WHERE user_id = :userId';
 const CLEAR_TASKS_SQL = 'DELETE FROM tasks';
 
-// A way of failing for each first segment of the path.
 const FAILURES = freezeDeep({
   missing: { status: 404, headers: { 'content-type': PNG_TYPE }, body: PICTURE },
   page: { status: 200, headers: { 'content-type': 'text/html' }, body: NOT_A_PICTURE },
@@ -226,7 +207,6 @@ const NOTHING_DRAINED = Object.freeze({
 const TAKEN = Object.freeze({ status: 'cancelled', reason: 'taken' });
 const AVATAR_CHANGED = 'avatar-changed';
 
-// The bytes of the photo a route stores: the service reads its key alone.
 const OWN_AVATAR_BYTES = Buffer.from('the bytes of an encoded avatar');
 
 const FORBIDDEN = appErrorOf(REFUSAL.FORBIDDEN);
@@ -258,7 +238,6 @@ async function openProxiedApp(t) {
   return { app, proxy };
 }
 
-// The bot of the Telegram channel set, at a receiver of the test: the Mini App is on unless "oauth" turns it off.
 async function openBotApp(t, oauth = {}) {
   const receiver = await createBotApiReceiver(t);
   const app = await buildPictureApp({ env: TELEGRAM_BOT_ENV, oauth, notification: { telegram: readTelegramSection(receiver) } });
@@ -273,7 +252,6 @@ function signIn(profile, app = fastify, providerId = PROVIDER_ID) {
   return signInByProvider(app, providerId, profile);
 }
 
-// The user of a first sign-in through the provider, with a profile that has this picture.
 async function signInWithPicture(pictureUrl, app = fastify, providerId = PROVIDER_ID) {
   const { userId } = await signIn(profileOf({ pictureUrl }), app, providerId);
 
@@ -289,7 +267,6 @@ function link(userId, profile) {
   }));
 }
 
-// The tasks as a worker drains them, in the context of the app: its config, its database and its storage.
 function drainTasks(app = fastify) {
   return runInApp(app, () => createTaskDrain().drain());
 }
@@ -308,7 +285,6 @@ function readTasks(userId) {
   return testDb.readRows(TASKS_SQL, { userId });
 }
 
-// How each task of the user has ended so far: its status, the attempts it has taken and its last error.
 async function readOutcomes(userId) {
   return (await readTasks(userId)).map((task) => [task.status, task.attempts, task.last_error]);
 }
@@ -319,12 +295,10 @@ async function readDueAt(userId) {
   return row.next_attempt_at;
 }
 
-// The next attempt of the tasks of the user is due at once: their backoff is skipped.
 function makeDue(userId) {
   return testDb.readRows(MAKE_DUE_SQL, { userId });
 }
 
-// The user sets an avatar of their own through updateOwnProfile(), with a stored file as the route hands it over.
 async function setOwnAvatar(userId) {
   const key = toStorageKey('webp');
 
@@ -343,7 +317,6 @@ async function readIdentityId(subject) {
   return row.id;
 }
 
-// The task a new identity of the profile sets, as it waits for its first attempt.
 async function pictureTaskOf(userId, profile) {
   return {
     type: TASK_TYPE.USER_PROVIDER_PICTURE,
@@ -356,8 +329,6 @@ async function pictureTaskOf(userId, profile) {
   };
 }
 
-// By the clock of the database: due one step of the backoff of the app after the moment the attempt was recorded, which
-// lies between "from" and "to", give or take the spread of the step.
 function assertFirstBackoff(dueAt, [from, to]) {
   const { backoff: [step], backoffSpread } = fastify.config.worker;
   const stepMs = convertStringToMs(step);
@@ -376,7 +347,6 @@ function readWarnings(lines) {
   return lines.map((line) => [line.level, line.userId, line.providerId, line.reason]);
 }
 
-// The root holds the files of the tests before this one too.
 async function watchRoot() {
   const stored = await listStored(root);
 
@@ -421,7 +391,6 @@ function answerUnavailable(request, response) {
   response.end();
 }
 
-// The connection ends without an answer: the network fails the call, not the upstream.
 function answerCut(request) {
   request.socket.destroy();
 }
@@ -446,12 +415,10 @@ async function readStoredImage(key) {
   return [format, width, height];
 }
 
-// The work of uploads, which a copy does not wait behind.
 function holdImageQueue() {
   return Array.from({ length: HEAVY_DECODES }, () => runInApp(fastify, () => processImage(HEAVY_PICTURE, IMAGE_PROFILE.AVATAR)));
 }
 
-// A server that answers once the test lets it: what the test does in between happens while the picture comes.
 async function createSlowServer(t) {
   const asked = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -466,7 +433,6 @@ async function createSlowServer(t) {
   return { ...server, asked: asked.promise, release: released.resolve };
 }
 
-// The task of a first sign-in, drained while its picture comes.
 async function drainSlowly(t, server, app = fastify) {
   const userId = await signInWithPicture(toPictureUrl(server), app);
   const draining = drainTasks(app);
@@ -520,7 +486,6 @@ describe('the picture of a provider', { skip: testRedis.skip || testDb.skip }, (
 
   after(() => fastify?.close());
 
-  // A drain takes every task that is due: each test drains its own alone.
   beforeEach(() => testDb.readRows(CLEAR_TASKS_SQL));
 
   describe('the task of a copy', () => {
@@ -1101,7 +1066,6 @@ describe('the picture of a provider', { skip: testRedis.skip || testDb.skip }, (
     });
   });
 
-  // The queue is held by work that runs one after another: busy before the drain and after it, it was busy throughout.
   describe('a busy image queue', () => {
     test('puts the task back while the queue has work, before any fetch: the copy waits behind no upload', async (t) => {
       const watch = watchLog();

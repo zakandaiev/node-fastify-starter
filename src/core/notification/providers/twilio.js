@@ -38,7 +38,6 @@ const VALIDITY_SECONDS = Object.freeze({ min: 1, max: 36000 });
 
 const DEFAULT_PORTS = Object.freeze({ 'https:': '443', 'http:': '80' });
 
-// A number that cannot be, one that is no mobile, one that answered STOP to our sender: the same message fails again.
 const RECIPIENT_CODES = Object.freeze({
   21211: 'invalid-recipient',
   21614: 'not-mobile',
@@ -66,8 +65,8 @@ const ROW_PARAM = 'id';
 const DELIVERED_STATUSES = Object.freeze(['delivered']);
 const UNDELIVERED_STATUSES = Object.freeze(['undelivered', 'failed']);
 
-// The codes of a report that are the app's to fix: a full queue, a suspended account, its texts filtered, its sender not
-// registered, a block of the defence against pumping.
+// Twilio: a full queue, a suspended account, its texts filtered, its sender not registered, a block of the defence
+// against pumping.
 const APP_FAILURE_CODES = Object.freeze([30001, 30002, 30007, 30032, 30034, 30450]);
 
 const TEXT_MAX_LENGTH = 64;
@@ -78,7 +77,7 @@ function readSender(settings) {
     : { [PARAM.SERVICE]: settings.messagingServiceSid };
 }
 
-// Twilio posts reports only to a public https address: elsewhere the send asks for none.
+// Twilio posts reports only to a public https address.
 function readStatusCallback(config, notificationId) {
   return config.app.protocol === SECURE_PROTOCOL
     ? `${readWebhookUrl(config, NOTIFICATION_PROVIDER.TWILIO)}${QUERY_START}${ROW_PARAM}=${notificationId}`
@@ -153,8 +152,7 @@ function readSignedUrls(config, request) {
 }
 
 // Over every parameter of the raw form, decoded and sorted by name, then value, by code units: the parsed body has lost
-// those its schema does not name, and Twilio adds parameters without notice. The account is the one of the app, or the
-// report is not ours.
+// those its schema does not name, and Twilio adds parameters without notice.
 function verifyWebhook(request, { settings, config }) {
   const signature = request.headers[HEADER.X_TWILIO_SIGNATURE];
 
@@ -190,7 +188,6 @@ function readFailureReason(status, code) {
     : `${status}-${code}`;
 }
 
-// A status between the first and the last is no report: queued, sent, accepted and the ones Twilio adds later.
 function parseWebhook(request) {
   const notificationId = request.query?.[ROW_PARAM];
   const status = request.body?.[PARAM.STATUS];

@@ -9,7 +9,6 @@ const ROUTE_SEPARATOR = ' ';
 const NAMESPACE_SEPARATOR = ':';
 const PATH_SEPARATOR = '/';
 
-// Methods that read the one resource: a HEAD twin counts with the route it was made for.
 const READ_METHODS = Object.freeze([HTTP_METHOD.GET, HTTP_METHOD.HEAD]);
 
 function increment(store, key, timeWindow, max) {
@@ -18,8 +17,7 @@ function increment(store, key, timeWindow, max) {
   });
 }
 
-// A Redis that is not ready is not asked, so a client nobody started is never started by a request: the process counts
-// in memory until Redis is back, and a counter lives on in each process instead of in all of them.
+// A Redis that is not ready is not asked, so a client nobody started is never started by a request.
 async function count(redis, store, [key, timeWindow, max]) {
   const counted = await runRedisSafely(() => increment(store.inRedis, key, timeWindow, max), COUNT_FAILED_MESSAGE, { redis });
 

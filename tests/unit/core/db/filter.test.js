@@ -37,7 +37,6 @@ const OTHER_ID = '019a1b2c-3d4e-7f50-8a6b-7c8d9e0f1a2d';
 const DATETIME_MIN = '1000-01-01T00:00:00.000Z';
 const DATETIME_MAX = '9999-12-31T23:59:59.999Z';
 
-// Every type of filter, each on a field of its own; the owners come from the database.
 const ITEM_SCHEMA = freezeDeep({
   properties: {
     title: nullable(text('Title', { maxLength: 50 })),
@@ -105,7 +104,6 @@ const ITEM_PARAMETERS = Object.freeze([
 
 const OWNERS = freezeDeep([{ value: OWNER_ID, label: 'Anna' }, { value: OTHER_ID, label: 'Olha' }]);
 
-// A value for every parameter, of the type the query schema of the route gives it.
 const EVERY_VALUE = Object.freeze({
   title: 'Dune',
   code: 'A-1',

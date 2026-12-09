@@ -63,7 +63,6 @@ const OPTIONS = readFileOptions({
   },
 }, CONFIG.upload);
 
-// The text fields of the form of the route beside its files: what a field takes decides how its text is read.
 const BODY = freezeDeep({
   type: 'object',
   properties: {
@@ -116,7 +115,6 @@ function filePart(fieldname, bytes, { filename = 'file.bin', file = Readable.fro
   };
 }
 
-// A parser fed no more never gives the next part: with isHung the parts end in a wait that nothing ends.
 async function* listParts(parts, { error, isHung }) {
   yield* parts;
 

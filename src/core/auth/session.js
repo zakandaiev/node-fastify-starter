@@ -140,7 +140,7 @@ async function insertSession({ userId, client, isDev }) {
 }
 
 // The tokens are signed before the commit and belong to nobody until it: whoever gets them must not hand them out from
-// inside a transaction around this call. A user who is blocked, or is there no more, gets 403.
+// inside a transaction around this call.
 export async function createSession({ userId, client, isDev = false } = {}) {
   const signature = 'createSession({ userId, client, isDev })';
 
@@ -201,7 +201,6 @@ async function deleteEnded(keepMicroseconds, limit) {
   return deleteByIds(TABLE.SESSIONS, rows.map((row) => row.id));
 }
 
-// By expires_at alone: a revoked session expires as a live one does.
 export async function deleteEndedSessions({ keepFor, limit } = {}) {
   if (!isPositiveDuration(keepFor) || !isPositiveInteger(limit)) {
     throw new TypeError('deleteEndedSessions({ keepFor, limit }) requires keepFor to be a positive duration, such as "30d", and limit a positive integer');

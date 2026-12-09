@@ -38,8 +38,6 @@ function allowed(suppressedCount) {
   return { isAllowed: true, suppressedCount };
 }
 
-// A client of the test alone that is never started: every command fails at once, and the state falls back to the
-// memory of this client, which no other test shares.
 function openState(t, overrides = {}) {
   const config = createTestConfig({ env: REDIS_DOWN_ENV });
   const { cache, ...main } = config.redis;
@@ -59,7 +57,6 @@ function openState(t, overrides = {}) {
   };
 }
 
-// One after the other: the order of the claims is the order of use the memory keeps.
 function claimInOrder(state, dedupeKeys) {
   return dedupeKeys.reduce(async (previous, dedupeKey) => {
     const claimed = await previous;

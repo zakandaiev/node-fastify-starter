@@ -25,8 +25,7 @@ function mapPart(routeSchema, part, transform) {
 }
 
 // Always a new top-level object: Fastify writes the "querystring" alias and a mark of its own into the schema
-// of a route, which throws on a frozen one. transform(schema, part, mediaType) gets every schema of a request
-// part, each schema of a body in the content form apart.
+// of a route, which throws on a frozen one.
 export function mapRequestSchemas(routeSchema, transform) {
   if (!isObject(routeSchema) || !isFunction(transform)) {
     throw new TypeError('mapRequestSchemas(routeSchema, transform) requires the schema object of a route and a function');

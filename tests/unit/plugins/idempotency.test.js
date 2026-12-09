@@ -81,7 +81,6 @@ const ITEM_SCHEMA = Object.freeze({
   },
 });
 
-// The validator drops a header such a schema does not name.
 const CLOSED_HEADERS_SCHEMA = Object.freeze({
   headers: {
     type: 'object',
@@ -205,8 +204,6 @@ function countKeyClaims(redis) {
   return redis.commands.filter(([name, key]) => name === 'set' && key.includes(NAMESPACE)).length;
 }
 
-// Redis answers the marks of sessions and refuses every other command: tokens pass, and the guard keeps its keys in the
-// memory of the process, as it does while Redis is away.
 async function openGuardedApp(t, { env = {}, ...sections } = {}) {
   const sink = createLogSink();
   const state = { calls: [], latch: createLatch() };
@@ -321,7 +318,6 @@ describe('idempotency plugin', () => {
     const { send, state } = await openGuardedApp(t);
     const requests = [send(SLOW_URL), send(SLOW_URL)];
 
-    // The run waits on the latch, so the first answer to come is the refusal of the other request.
     const refused = await Promise.race(requests);
 
     state.latch.open();

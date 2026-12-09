@@ -12,10 +12,8 @@ const REPORT_KEY = 'notification-report';
 
 const SIGNATURE = 'applyDeliveryReport({ provider, channel, notificationId, providerMessageId, isDelivered, reason, isAppFailure })';
 
-// The first final report of the message the row sent wins, whatever the status of the row: a report may come before the
-// drain records the send, and then names the message itself; a report of another message, an earlier attempt's or
-// another provider's, changes nothing. One autocommit statement by the primary key: it locks one row and waits for nothing
-// else.
+// A report may come before the drain records the send: it then names the message itself. One autocommit statement by
+// the primary key: it locks one row and waits for nothing else.
 function toReportSql(column) {
   return `
     UPDATE notifications FORCE INDEX (PRIMARY)
@@ -75,9 +73,7 @@ function alertAppFailure(report) {
   });
 }
 
-// What a provider tells of a message after it took it: reached the recipient, or never will. Nothing of notifications is
-// cached, so the write bumps no version. The log names the row and the provider, never the recipient; the alert of a
-// failure of the app does not hold the answer the provider waits for.
+// Nothing of notifications is cached, so the write bumps no version.
 export async function applyDeliveryReport(report = {}) {
   const { providerMessageId = null } = report;
 

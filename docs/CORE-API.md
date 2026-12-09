@@ -279,6 +279,7 @@
 - `assertCacheTtl(ttl, signature)`
 - `async deleteCache(keys)`
 - `async invalidateCacheTables(tables)`
+- `listReachedTables(tables, dependents = TABLE_DEPENDENTS)`
 - `async readCache(key)`
 - `retryPendingCacheBumps(redis = getContext().cacheRedis)`
 - `watchCacheOutage(redis, { after, log, onOutage, onRecovery } = {})`
@@ -1346,6 +1347,7 @@
 - `IP_MAX_LENGTH`
 - `REDIRECT_PATH_MAX_LENGTH`
 - `URL_MAX_LENGTH`
+- `findSharedDomain(hostname, otherHostname)`
 - `ipInCidr(address, cidr)`
 - `isAllowedHost(hostname, allowedHosts)`
 - `isBaseUrl(value)`
@@ -1363,6 +1365,7 @@
 - `isSecureWebUrl(value)`
 - `isSerializedOrigin(value)`
 - `isWebUrl(value)`
+- `readHostname(host)`
 - `toHostAddress(hostname)`
 - `toIpAddress(value)`
 - `toValidEmail(value)`

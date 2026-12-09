@@ -4,7 +4,7 @@ import { HEADER } from '#enums/header.js';
 import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { accept, createAlertReceiver, readTitles } from '#root/tests/helper/alert.js';
 import { errorBody, successBody } from '#root/tests/helper/app.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createTestDb, SMALL_POOL } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import {
@@ -37,8 +37,9 @@ const CALLBACK_PATH = `/api/v1/auth/${PROVIDER_ID}/callback`;
 const NATIVE_URL = `/api/v1/auth/${PROVIDER_ID}/native`;
 const TOKEN_REFRESH_URL = '/api/v1/auth/token/refresh';
 
-// APP_HOST of the tests is "app.test" over https.
 const APP_URL = 'https://app.test';
+
+const SITE_URL = 'https://www.app.test';
 
 const BUNDLE_ID = 'com.example.app';
 const OTHER_BUNDLE_ID = 'com.example.other';
@@ -61,7 +62,6 @@ const TOKENS_SQL = `
   ORDER BY t.client_id
 `;
 
-// The providers of the repository, with the record of Apple on the mock in place of the one of the config.
 const { providers: REPOSITORY_PROVIDERS } = createTestConfig().oauth;
 
 if (!testDb.skip) {
@@ -71,10 +71,13 @@ if (!testDb.skip) {
   });
 }
 
-async function openApp(t, { receiver, bundleIds = [BUNDLE_ID], native = { redirectUris: [], codeTtl: '1m' } } = {}) {
+async function openApp(t, {
+  receiver, env, bundleIds = [BUNDLE_ID], native = { redirectUris: [], codeTtl: '1m' },
+} = {}) {
   const mock = await createAppleMockProvider(t);
   const { fastify, sink } = await openLoggedApp(t, testDb, {
     receiver,
+    env,
     db: SMALL_POOL,
     oauth: {
       providers: withProvider(REPOSITORY_PROVIDERS, mock.record),
@@ -124,18 +127,16 @@ function redirectTo(location, statusCode = 302) {
   return { statusCode, location, cacheControl: NO_STORE };
 }
 
-function failureOf(code) {
-  return `${APP_URL}/auth/login?authError=${code}`;
+function failureOf(code, siteUrl = APP_URL) {
+  return `${siteUrl}/auth/login?authError=${code}`;
 }
 
-// Each cookie an answer sets or clears, by name: a value, or null for one it clears.
 function readCookieValues(response) {
   return Object.fromEntries(response.cookies
     .map((cookie) => [cookie.name, cookie.maxAge === 0 ? null : cookie.value])
     .toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
-// The verifier rides in the flow cookie of the start, as state.verifier.mode.
 function readVerifier(walk) {
   return readCookieValues(walk.start)[COOKIE.OAUTH_STATE].split('.')[1];
 }
@@ -207,6 +208,15 @@ describe('sign-in through Apple on the web over HTTP', { skip: testRedis.skip ||
     assert.match(token.refresh_token, TOKEN_REGEXP);
   });
 
+  test('under APP_SITE_HOST the POST sends the browser on to the GET on the API, where the cookies of the flow are, and the GET ends on the target on the site', async (t) => {
+    const { fastify, mock } = await openApp(t, { env: SITE_TEST_ENV });
+    const walk = await signInThroughProvider(fastify, mock, { claims: claimsOf(uuidv7()), redirect: '/profile' });
+    const bounce = new URL(walk.post.headers[HEADER.LOCATION]);
+
+    assert.deepEqual([walk.post.statusCode, `${bounce.origin}${bounce.pathname}`], [303, `${APP_URL}${CALLBACK_PATH}`]);
+    assert.deepEqual(describeRedirect(walk.callback), redirectTo(`${SITE_URL}/profile`));
+  });
+
   test('a later sign-in posts no user: the name stays, and the token of the site is replaced in its one row', async (t) => {
     const { fastify, mock } = await openApp(t);
     const subject = uuidv7();
@@ -262,6 +272,14 @@ describe('sign-in through Apple on the web over HTTP', { skip: testRedis.skip ||
       [COOKIE.OAUTH_REDIRECT]: null,
       [COOKIE.OAUTH_STATE]: null,
     });
+  });
+
+  test('under APP_SITE_HOST a POST from another origin goes on to the GET on the API as its error, which ends on the sign-in page of the site', async (t) => {
+    const { fastify, mock } = await openApp(t, { env: SITE_TEST_ENV });
+    const walk = await signInThroughProvider(fastify, mock, { claims: claimsOf(uuidv7()), postHeaders: { origin: FOREIGN_ORIGIN } });
+
+    assert.deepEqual(describeRedirect(walk.post), redirectTo(`${APP_URL}${CALLBACK_PATH}?error=ORIGIN_ERROR`));
+    assert.deepEqual(describeRedirect(walk.callback), redirectTo(failureOf('AUTHENTICATION_ERROR', SITE_URL)));
   });
 
   test('a name posted with the state of another flow is not taken', async (t) => {

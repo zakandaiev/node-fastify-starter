@@ -45,7 +45,6 @@ async function writeCaFile(t, text) {
   return path;
 }
 
-// The first "length" bytes a socket receives, or what came before it closed; the rest stays in it for the next reader.
 function readBytes(socket, length) {
   return new Promise((resolve, reject) => {
     function stop() {
@@ -82,7 +81,6 @@ function isSslRequest(packet) {
     && packet.readUIntLE(0, PACKET_LENGTH_BYTES) === SSL_REQUEST_BYTES;
 }
 
-// Every socket of one connection of the proxy goes once one of them closes, and so does the wait for its TLS.
 function openConnection(proxy) {
   const sockets = new Set();
   const closing = new AbortController();
@@ -108,8 +106,6 @@ function openConnection(proxy) {
   return { add, close, signal: closing.signal };
 }
 
-// The greeting of the server passes as it is. The request of a client for TLS goes on to the server, and both sides are
-// spoken TLS to; a client that sends its login in plain text is counted and dropped. Then the bytes pass both ways.
 async function relay(proxy, connection, client) {
   const upstream = connection.add(net.connect(proxy.target));
 
@@ -159,9 +155,6 @@ async function serve(proxy, client) {
   }
 }
 
-// MariaDB behind a TLS that ends here: a client is shown "certificate" ({ key, cert } of createCertificate()), and the
-// server is spoken TLS to with its own certificate taken as it comes. It counts the clients it has spoken TLS with, the
-// bytes they have sent through it and the logins it has dropped for coming in plain text.
 async function createTlsProxy(t, certificate) {
   const proxy = {
     target: getServiceAddress('mariadb'),

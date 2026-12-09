@@ -46,20 +46,16 @@ const UNKNOWN_TYPE = 'user.unknown';
 const UNKNOWN_CHANNEL = 'fax';
 const NOTIFICATIONS_TABLE = 'notifications';
 
-// notify() only writes rows: nothing listens on this port, and nothing has to.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
   APP_SMTP_FROM: 'noreply@app.test',
 });
 
-// The same for SMS: no provider is asked for anything, their settings only turn the channel on.
 const PHONE_ENV = Object.freeze({ ...SMTP_ENV, ...SMS_TEST_ENV });
 
-// The same for Telegram: no bot is asked for anything.
 const EVERY_CHANNEL_ENV = Object.freeze({ ...PHONE_ENV, ...TELEGRAM_BOT_ENV });
 
-// The id of a private chat is the id of its Telegram user, above 32 bits.
 const CHAT_ID = 7123456789;
 
 const WELCOME_PAYLOAD = Object.freeze({ firstName: 'Ada' });
@@ -69,8 +65,6 @@ const SECRET = '493201';
 const TYPED_ADDRESS = ' Ada.Lovelace@Mail.Test ';
 const ADDRESS = 'ada.lovelace@mail.test';
 
-// A number of Ukraine as typed and in E.164; a national form without its country; one of the US, which the calling codes
-// of the app leave out.
 const TYPED_PHONE = ' +380 (50) 123-45-67 ';
 const PHONE = '+380501234567';
 const NATIONAL_PHONE = '050 123 45 67';
@@ -102,8 +96,6 @@ const USER_SQL = `
 
 const wakes = [];
 
-// The rows go through the pool of the test database, the wakes through the Redis of the test file: a context of both, as
-// the one of a request holds them.
 function openApp(env) {
   const pool = testDb.open({ env });
   const context = createContext({ ...pool.context, redis: testRedis.redis });
@@ -134,15 +126,13 @@ if (!SKIP) {
     await waitFor(async () => (await testRedis.admin.pubsub('NUMSUB', testRedis.redis.toChannel(WAKE_CHANNEL)))[1] === 1, 'the subscription to the wakes');
   });
 
-  // The wakes of the test before are let go of, those that are still on their way among them.
   beforeEach(async () => {
     await testDb.readRows(`DELETE FROM ${NOTIFICATIONS_TABLE}`);
     await takeWakes();
   });
 }
 
-// The wakes published since the last call, ended by a mark of its own: one client publishes them all, in order, so a wake
-// that was published is in by the time the mark is.
+// One client publishes the wakes and the mark: Redis hands over its messages in the order it took them.
 async function takeWakes() {
   const mark = uuidv7();
 
@@ -198,7 +188,6 @@ function welcomeOf(userId, overrides = {}) {
   };
 }
 
-// A code to the address it confirms, as sendVerificationCode() sends it.
 function codeOf(userId, email, overrides = {}) {
   return {
     to: { userId, email },
@@ -209,7 +198,6 @@ function codeOf(userId, email, overrides = {}) {
   };
 }
 
-// The same for a phone; "phone: null" for the confirmed phone of the user.
 function phoneCodeOf(userId, phone, overrides = {}) {
   return {
     to: { userId, phone },
@@ -220,7 +208,6 @@ function phoneCodeOf(userId, phone, overrides = {}) {
   };
 }
 
-// The email row first: the rows are ordered by channel.
 function readRows(userId) {
   return testDb.readRows(`SELECT * FROM ${NOTIFICATIONS_TABLE} WHERE user_id = :userId ORDER BY channel, id`, { userId });
 }
@@ -464,7 +451,7 @@ describe('notify: an sms', { skip: SKIP }, () => {
     const offlineWelcome = await notifyIn(app, welcomeOf(offlineUser, { channels: [WEB, SMS] }));
     const offlineCode = await notifyIn(app, phoneCodeOf(offlineUser, null));
 
-    assert.deepEqual(Object.values(app.config.notification.sms.providers), [null, null]);
+    assert.deepEqual(Object.values(app.config.notification.sms.providers).filter((settings) => settings !== null), []);
     assert.deepEqual([readChannels(welcome), readChannels(offlineWelcome), offlineCode], [BOTH, [WEB], []]);
     assert.deepEqual(readChannels(await readRows(welcomed)), [EMAIL, WEB]);
     assert.deepEqual(readChannels(await readRows(offlineUser)), [WEB]);

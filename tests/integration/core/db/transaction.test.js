@@ -19,13 +19,11 @@ import {
 } from 'node:test';
 import { setImmediate as nextLoop, setTimeout as sleep } from 'node:timers/promises';
 
-// A call that must settle and does not is a test that never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 5000;
 
 const testDb = await createTestDb();
 const { db, run } = testDb;
 
-// A second pool on the same database: what it reads is what is committed.
 const observer = testDb.skip
   ? null
   : testDb.open();
@@ -68,7 +66,6 @@ function assertAllEnded(results) {
   });
 }
 
-// Holds the lock of a row inside a transaction of the observer until release() is called.
 async function holdRow(id) {
   const locked = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -435,8 +432,7 @@ describe('withTransaction: nested', { skip: testDb.skip }, () => {
     assert.deepEqual(await readMarks(), ['nested lazy']);
   });
 
-  // The late work starts from a promise the test resolves once the transaction has settled: its callback keeps
-  // the context of the place where then() was called, and nothing is refused before somebody holds it.
+  // The callback of then() keeps the context of the place where then() was called.
   test('refuses a nested call that comes after the transaction has ended', async () => {
     const ended = Promise.withResolvers();
     let late = null;
@@ -529,7 +525,6 @@ describe('withTransaction: statements side by side', { skip: testDb.skip }, () =
     assert.equal(single.db.getStats().activeCount, 0);
   });
 
-  // The turn right behind the failed statement begins before the function is seen to fail: one more in between.
   test('runs a nested call started before the failure before the rollback', async () => {
     const ran = [];
     let started = null;
@@ -604,8 +599,6 @@ describe('withTransaction: statements side by side', { skip: testDb.skip }, () =
     assert.deepEqual(await readMarks(), []);
   });
 
-  // Several of them: under a scope that closes only after its drain the first one would still run inside
-  // the transaction, the rest after the rollback.
   test('refuses statements that come while the started ones are still running', async () => {
     const single = testDb.open({ db: { connectionLimit: 1 } });
     let slow = null;
@@ -844,7 +837,6 @@ describe('withTransaction: isolation', { skip: testDb.skip }, () => {
     });
   });
 
-  // The same two reads around a commit of another connection: what the second one sees tells the level.
   function readAroundCommit(target, options) {
     return target.run(() => withTransaction(async () => {
       const first = await target.db.query('SELECT balance FROM accounts WHERE id = 1');
@@ -914,8 +906,6 @@ describe('withTransaction: lock conflicts', { skip: testDb.skip }, () => {
     });
   });
 
-  // Two transactions that take the same two rows in opposite orders. Each one waits until the other holds
-  // its first row, so the deadlock is certain; on a second run both barriers are down already.
   function crossTransfer(options, onAttempt = () => {}) {
     const barriers = [Promise.withResolvers(), Promise.withResolvers()];
 
@@ -958,7 +948,7 @@ describe('withTransaction: lock conflicts', { skip: testDb.skip }, () => {
   });
 
   // innodb_snapshot_isolation: a row that another transaction changed after this one had read it cannot be
-  // written, and the server ends the whole transaction. The second run reads the new value and passes.
+  // written, and the server ends the whole transaction.
   test('a row changed since it was read is run again once and passes, with a warning in the log', async () => {
     const sink = createLogSink();
     const logged = testDb.open({ logger: { level: 'warn', stream: sink.stream } });
@@ -1222,7 +1212,6 @@ describe('withTransaction: the deadline', { skip: testDb.skip }, () => {
     return pool.run(() => withTransaction(fn, options));
   }
 
-  // The pool has one connection: a slot that was not given back would keep this waiting.
   async function assertPoolGoesOn(pool) {
     const [row] = await pool.readRows('SELECT 1 AS alive');
 

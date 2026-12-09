@@ -3,17 +3,13 @@ import net from 'node:net';
 
 const SOCKET_TIMEOUT_MS = 3000;
 
-// How a server drops a connection whose request it has not read to the end.
 const RESET_CODES = Object.freeze(['ECONNRESET', 'EPIPE', 'ECONNABORTED']);
 
 const LINE_END = '\r\n';
 const HEAD_END = `${LINE_END}${LINE_END}`;
 
-// For what fastify.inject() cannot show: it bypasses the HTTP parser and has no real connection to tear down.
-// Resolves with what the server wrote before it closed the connection, so the request has to say
-// "Connection: close" unless the server is expected to drop the connection itself. A connection still open
-// at the deadline is a failure, not an answer: a response that hangs or drips must not look like one that was
-// torn down. A reset may take the last bytes with it: a test that reads the text leaves no request bytes unread.
+// The request has to say "Connection: close" unless the server is expected to drop the connection itself. A reset may
+// take the last bytes with it: a test that reads the text leaves no request bytes unread.
 export function sendRawRequest(port, text, { timeoutMs = SOCKET_TIMEOUT_MS, followUp = null } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -43,8 +39,6 @@ export function sendRawRequest(port, text, { timeoutMs = SOCKET_TIMEOUT_MS, foll
   });
 }
 
-// A connection a test writes to piece by piece and may drop in the middle of a request, which sendRawRequest() cannot:
-// it writes a request at once. "closed" resolves as sendRawRequest() does; "received" tells when the answer began.
 export async function openRawConnection(port, { timeoutMs = SOCKET_TIMEOUT_MS } = {}) {
   const socket = net.connect({ host: '127.0.0.1', port });
 
@@ -71,7 +65,6 @@ export async function openRawConnection(port, { timeoutMs = SOCKET_TIMEOUT_MS } 
     });
   });
 
-  // Once the bytes are handed to the system, or the server has torn the connection down under them.
   function write(bytes) {
     return new Promise((resolve) => {
       socket.write(bytes, () => resolve(true));
@@ -86,8 +79,6 @@ export async function openRawConnection(port, { timeoutMs = SOCKET_TIMEOUT_MS } 
   };
 }
 
-// The answer that sendRawRequest() or openRawConnection() has read, with the names of its headers in lower case, as
-// fastify.inject() gives them. The body stays text: the answer to HEAD has none.
 export function parseRawResponse(text) {
   const headEnd = text.indexOf(HEAD_END);
 

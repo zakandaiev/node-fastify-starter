@@ -73,8 +73,8 @@ function toKebabName(value, name) {
   return value;
 }
 
-// A flag takes no value: "--dry-run" is true, and parseArgs refuses "--dry-run=true". A positional argument has no "--":
-// npm passes "npm run make:module invoices" to the script as it is.
+// parseArgs refuses a value given to a flag, as in "--dry-run=true", and npm passes a positional argument to the script
+// as it is, as in "npm run make:module invoices".
 const ARGS = Object.freeze({
   port: { type: STRING, parse: toPort },
   host: { type: STRING, parse: toNonEmpty },

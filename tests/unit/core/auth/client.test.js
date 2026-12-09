@@ -14,7 +14,6 @@ import * as sessionSchema from '#schemas/entity/session.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-// The length of sessions.user_agent.
 const USER_AGENT_LENGTH = 255;
 const IP_LENGTH = 45;
 
@@ -24,10 +23,8 @@ const PROXY_IP = '10.0.0.5';
 
 const NO_BREAK_SPACE = String.fromCharCode(0xA0);
 
-// Two UTF-16 units of one character.
 const PAIR = String.fromCodePoint(0x1F600);
 
-// An address of 45 characters is the longest text of one, and a zone makes it longer.
 const LONGEST_IP = 'ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255';
 const ZONED_IP = `fe80::1%${'z'.repeat(IP_LENGTH)}`;
 
@@ -35,7 +32,6 @@ const LOOPBACK = '127.0.0.1';
 const LAN_IP = '192.168.1.20';
 const DEV_SERVER_HOST = 'localhost:5173';
 
-// APP_HOST of the tests is "app.test".
 const TEST_CONFIG = createTestConfig();
 
 const PROXY_HEADERS = Object.freeze(CLIENT_ADDRESS_HEADERS.filter((name) => name !== HEADER.X_FORWARDED_FOR));
@@ -74,7 +70,6 @@ function read({ userAgent = USER_AGENT, ip = IP } = {}) {
   return readClient({ headers: { [HEADER.USER_AGENT]: userAgent }, ip });
 }
 
-// A Host of null is a request without one.
 function isLocal({
   socket = { remoteAddress: LOOPBACK },
   host = DEV_SERVER_HOST,
@@ -90,7 +85,6 @@ function isLocal({
   });
 }
 
-// The values a check lets in, and those it shuts out: a failure names them.
 function listLetIn(values, toOptions) {
   return values.filter((value) => isLocal(toOptions(value)));
 }

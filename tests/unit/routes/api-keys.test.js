@@ -1,7 +1,9 @@
 import { assertRouteContract } from '#core/schema/route.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import useApiKeyRoutes from '#root/src/routes/v1/api-keys/index.js';
 import { createKeyText, toKeyBearer } from '#root/tests/helper/api-key.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import {
   assertRefused,
   bothWays,
@@ -76,7 +78,7 @@ describe('routes of API keys: what they say', () => {
     Object.values(operations).forEach((operation) => {
       assert.deepEqual(operation.tags, ['API keys']);
       assert.deepEqual(operation.security, bothWays([]));
-      assert.equal(operation.responses['401'].description, 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED');
+      assert.equal(operation.responses['401'].description, describeStatusCodes(HTTP_STATUS.UNAUTHORIZED));
     });
     assert.deepEqual(created.requestBody.content[MEDIA_TYPE.JSON].schema.required, ['name', 'scopes']);
     assert.deepEqual(Object.keys(created.responses['201'].content[MEDIA_TYPE.JSON].schema.properties.data.properties), ['id', 'name', 'scopes', 'key', 'lastUsedAt', 'createdAt']);

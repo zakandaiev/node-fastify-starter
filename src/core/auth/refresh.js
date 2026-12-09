@@ -50,8 +50,8 @@ const KEY_SEPARATOR = ':';
 const ROTATE_TIMEOUT_MESSAGE = 'An attempt of the rotation of a refresh token got no connection within config.auth.rotateTimeout: the pool was busy, or the database slow to connect';
 const ROTATE_TIMEOUT_CODE = 'ROTATE_TIMEOUT';
 
-// The refreshes on their way in this process, by the hash of the token presented. Of two that come together the second
-// may read the row a moment after the first has rotated it, and would be taken for a replay.
+// Of two refreshes that come together the second may read the row a moment after the first has rotated it, and would be
+// taken for a replay.
 const flightsByDb = new WeakMap();
 
 function getFlights() {
@@ -72,7 +72,6 @@ async function readSession({ sid, userId }) {
   return query.fetch();
 }
 
-// Nobody is named as the actor: it is the user or a thief, and which of them nobody knows.
 async function endReplayed(session, request) {
   const query = createQuery(END_SQL, { sid: session.sid });
 
@@ -236,8 +235,7 @@ async function takeBack(rotation, previousExpiresAt, callers) {
 }
 
 // The pair goes to the first caller whose client is still there, also when it has joined the flight of one that has gone.
-// They are looked at before the UPDATE, behind it and behind Redis, since each may wait. What was taken back is made again
-// for whoever has come meanwhile, with the same pair.
+// They are looked at before the UPDATE, behind it and behind Redis, since each may wait.
 async function handOver(prepared, callers) {
   const { issued, rotation, previousExpiresAt } = prepared;
   const asker = findRecipient(callers);
@@ -263,8 +261,6 @@ async function handOver(prepared, callers) {
     : handOver(prepared, callers);
 }
 
-// 401 AUTHENTICATION_ERROR: no usable token, or the row has changed since it was read. 401 SESSION_REVOKED: the session
-// is over, also by this very call. 503: nothing was rotated.
 export async function refreshSession({ token, request, isAbandoned = isNever } = {}) {
   const claims = verifyRefreshToken(token);
 

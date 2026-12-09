@@ -1,6 +1,7 @@
 import { encodeCursor, readCursorOrders } from '#core/db/cursor.js';
 import { PUSH_TOKEN_MAX_LENGTH } from '#core/notification/push-subscription.js';
 import { assertRouteContract } from '#core/schema/route.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
@@ -8,6 +9,7 @@ import { getNotificationChannelsSchema, getNotificationsSchema } from '#root/src
 import useNotificationRoutes from '#root/src/routes/v1/notifications/index.js';
 import { successBody } from '#root/tests/helper/app.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import {
   assertHeadsRefused,
   assertRefused,
@@ -59,7 +61,6 @@ const CAPITAL_ID = uuidv7().toUpperCase();
 const NOT_FOUND = Object.freeze({ statusCode: 404, code: 'NOT_FOUND_ERROR', message: 'Not found' });
 const INVALID = Object.freeze({ statusCode: 422, code: 'VALIDATION_ERROR', message: 'Validation error' });
 
-// A registration token of the shape FCM gives.
 const FCM_TOKEN = 'dKz8Lq3sTe2pYxV0hN7wQm:APA91bHq0yC5xV2nR8tL1mK4pW9sZ3dF6gJ0hB7vN2cX5kM8qT1rY4uI7oP0aS3dF6gH9jK2lZ5xC8vB1nM4q';
 const FCM_TOKEN_PATTERN = '^[A-Za-z0-9_:-]+$';
 
@@ -78,7 +79,7 @@ const WEB_PUSH_AUTH_FIELD = Object.freeze({ type: 'string', maxLength: 22, forma
 const WEB_PUSH_CONFLICT_DESCRIPTION = 'Conflict: PUSH_KEY_MISMATCH, CONTACT_TAKEN';
 
 const TAGS = Object.freeze(['Notifications']);
-const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
+const UNAUTHORIZED_DESCRIPTION = describeStatusCodes(HTTP_STATUS.UNAUTHORIZED);
 const FIELDS = Object.freeze(['id', 'type', 'title', 'body', 'url', 'isRead', 'readAt', 'createdAt']);
 const CHANNEL_FIELDS = Object.freeze(['channel', 'isMutable', 'isMuted', 'isReachable']);
 const LIST_ORDER = freezeDeep({ enum: ['newest'], default: 'newest' });
@@ -86,7 +87,6 @@ const LIST_ORDER = freezeDeep({ enum: ['newest'], default: 'newest' });
 const INBOX_ORDER = readCursorOrders(notificationSchema.sort, notificationSchema.properties, 'inbox').get('newest');
 const PAGE_CURSOR = encodeCursor(INBOX_ORDER, { id: uuidv7(), createdAt: new Date() });
 
-// Every route takes any signed-in user: past the guard, each goes to the database.
 const REQUESTS = freezeDeep([
   ['GET /', { method: 'GET', url: NOTIFICATIONS_URL }],
   ['GET /channels', { method: 'GET', url: CHANNELS_URL }],
@@ -95,26 +95,20 @@ const REQUESTS = freezeDeep([
   ['DELETE /push', { method: 'DELETE', url: PUSH_URL }],
 ]);
 
-// There only while FCM has its settings.
 const FCM_REQUESTS = freezeDeep([['PUT /push/fcm', { method: 'PUT', url: FCM_URL, payload: { token: FCM_TOKEN } }]]);
 
-// There only while Web Push has its settings.
 const WEB_PUSH_REQUESTS = freezeDeep([
   ['GET /push/webpush', { method: 'GET', url: WEB_PUSH_URL }],
   ['PUT /push/webpush', { method: 'PUT', url: WEB_PUSH_URL, payload: WEB_PUSH_SUBSCRIPTION }],
 ]);
 const WEB_PUSH_HEAD_REQUESTS = freezeDeep(listHeadTwins(WEB_PUSH_REQUESTS));
 
-// The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
 const SLASH_REQUESTS = freezeDeep([['GET / with a slash', { method: 'GET', url: `${NOTIFICATIONS_URL}/` }]]);
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
 
-// The stream has no HEAD twin: one would end the answer while the stream goes on.
 const STREAM_REQUESTS = freezeDeep([['GET /stream', { method: 'GET', url: STREAM_URL }]]);
 
-// What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
-// database.
 const WRONG_REQUESTS = freezeDeep([
   ['GET / of a read flag that is no boolean', { url: `${NOTIFICATIONS_URL}?isRead=maybe` }, INVALID],
   ['GET / of an order it does not know', { url: `${NOTIFICATIONS_URL}?sort=oldest` }, INVALID],
@@ -125,7 +119,6 @@ const WRONG_REQUESTS = freezeDeep([
   ['PUT /:id/read of a UUID in capitals', { method: 'PUT', url: `${NOTIFICATIONS_URL}/${CAPITAL_ID}/read` }, NOT_FOUND],
 ]);
 
-// What a handler would hand out by mistake: the payload, the dedup key and the columns of the outbox.
 const LEAKED_FIELDS = freezeDeep({
   userId: uuidv7(),
   channel: 'web',
@@ -138,8 +131,6 @@ const LEAKED_FIELDS = freezeDeep({
 });
 const LEAKED_TEXTS = Object.freeze([LEAKED_FIELDS.payload.secret, LEAKED_FIELDS.dedupKey, LEAKED_FIELDS.claimToken, LEAKED_FIELDS.lastError]);
 
-// What a handler of the channels would hand out by mistake: the user it reads, with the contacts and the chat of Telegram,
-// and the record of a channel.
 const LEAKED_CHANNEL_FIELDS = freezeDeep({
   id: uuidv7(),
   email: 'leaked-anna@example.com',

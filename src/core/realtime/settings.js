@@ -23,8 +23,6 @@ function assertSocketSection(socket) {
   return true;
 }
 
-// For the plugins of the streams and of the sockets, when they are registered: a value nobody can read would fail on the
-// day it is read.
 export function assertRealtimeConfig(config) {
   const { realtime, app } = config ?? {};
 

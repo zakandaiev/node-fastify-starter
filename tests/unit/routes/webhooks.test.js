@@ -49,24 +49,20 @@ const PREVIEW_URL = '/api/v1/dev/notifications/user.welcome';
 const ALLOWED_ORIGIN = `https://${TEST_ENV.APP_HOST}`;
 const PLAIN_TEXT = 'text/plain';
 
-// The settings of SMTP turn the email channel on, and with it the routes that confirm an email by a code.
 const SMTP_ENV = Object.freeze({ APP_SMTP_HOST: 'smtp.example.com', APP_SMTP_PORT: '587', APP_SMTP_FROM: 'noreply@app.test' });
 const PROVIDER = 'twilio';
 
 const ROW_QUERY = `?id=${uuidv7()}`;
 const OTHER_ROW_QUERY = `?id=${uuidv7()}`;
 
-// Addresses a report may have been signed for, none of them the one the app gives Twilio.
 const PLAIN_URL = `http://${TEST_ENV.APP_HOST}${TWILIO_URL}${ROW_QUERY}`;
 const FOREIGN_URL = `https://webhooks.example.com${TWILIO_URL}${ROW_QUERY}`;
 
-// The one the app gives Twilio with the default port written out: Twilio may sign either.
 const PORT_URL = `https://${TEST_ENV.APP_HOST}:443${TWILIO_URL}${ROW_QUERY}`;
 
 const OTHER_ACCOUNT_SID = `AC${'f'.repeat(32)}`;
 const OTHER_AUTH_TOKEN = '0123456789abcdef'.repeat(2);
 
-// What Twilio posts of a message on its way: a status before the last, and parameters beside the four the route reads.
 const SENT_REPORT = freezeDeep({
   AccountSid: TWILIO_TEST_ENV.APP_SMS_TWILIO_ACCOUNT_SID,
   ApiVersion: '2010-04-01',
@@ -80,13 +76,11 @@ const SENT_REPORT = freezeDeep({
 const DELIVERED_REPORT = freezeDeep({ ...SENT_REPORT, MessageStatus: 'delivered', SmsStatus: 'delivered' });
 const READ_FIELDS = Object.freeze(['MessageSid', 'MessageStatus', 'ErrorCode', 'AccountSid']);
 
-// A status before the last tells nothing of the delivery, nor does one Twilio adds later.
 const PASSING_STATUSES = Object.freeze(['accepted', 'queued', 'sending', 'sent', 'partially_delivered']);
 
 const FIELD_MAX_LENGTH = 64;
 const LONG_STATUS = 's'.repeat(FIELD_MAX_LENGTH + 1);
 
-// A provider has no other way to sign: the refusal names no scheme.
 const UNSIGNED = Object.freeze({ statusCode: 401, code: 'AUTHENTICATION_ERROR', message: 'Authentication error' });
 const UNSUPPORTED = Object.freeze({ statusCode: 415, code: 'UNSUPPORTED_MEDIA_TYPE_ERROR', message: 'Unsupported media type' });
 const NOT_FOUND = Object.freeze({ statusCode: 404, code: 'NOT_FOUND_ERROR', message: 'Not found' });
@@ -112,7 +106,6 @@ const GROUP_CHAT_ID = -1001234567890;
 const MESSAGE_ID = 7;
 const UPDATE_ID = 815001234;
 
-// The address Twilio is told at each send, and so the one it signs: that of the app, whatever host a request names.
 function readSignedUrl(fastify, query = ROW_QUERY) {
   return `${fastify.config.app.url}${TWILIO_URL}${query}`;
 }
@@ -139,7 +132,6 @@ function postForm(fastify, {
   });
 }
 
-// As Twilio posts a report: signed over the address it was told and every parameter it sends.
 function postSigned(fastify, { query = ROW_QUERY, params = SENT_REPORT, headers } = {}) {
   const signature = signTwilioRequest(readSignedUrl(fastify, query), params);
 
@@ -371,7 +363,6 @@ function postUpdate(fastify, update, headers = withSecret()) {
   });
 }
 
-// The chats as Telegram writes them, with fields beside the two the route reads.
 function privateChat() {
   return {
     id: PRIVATE_CHAT_ID,
@@ -389,7 +380,6 @@ function readNowSeconds() {
   return toUnixSeconds(nowUtc());
 }
 
-// A message as Telegram posts it, with what the route does not read beside what it does.
 function messageUpdate(text, { chat = privateChat(), languageCode = 'en' } = {}) {
   return {
     update_id: UPDATE_ID,
@@ -421,7 +411,6 @@ function memberUpdate(status, chat = privateChat()) {
   };
 }
 
-// The bot of the env, its Bot API at a receiver of the test; no database.
 async function openBotApp(t, sections = {}) {
   const receiver = await createBotApiReceiver(t);
   const fastify = await buildDownApp(t, {

@@ -10,7 +10,6 @@ import { hmac } from '#utils/hash.js';
 const KEY_SEPARATOR = ':';
 const LIMIT_KEY_OPTIONS = Object.freeze({ encoding: 'base64url' });
 
-// On while config.oauth.miniApp is there and the bot of the Telegram channel is set: initData is signed by its token.
 export function readMiniAppSettings(config) {
   const miniApp = config.oauth.miniApp ?? null;
   const bot = readProviderSettings(config, telegramProvider);
@@ -44,8 +43,7 @@ export function findSignInProvider(config, providerId) {
     : null;
 }
 
-// The profile signInWithProvider() takes: the Telegram id is the subject the record of OIDC reads too, and no email
-// comes with it. The claims are the user of initData alone, never its signature.
+// The Telegram id is the subject the record of OIDC reads too.
 export function readMiniAppProfile(settings, initData) {
   const { user, failedCheck } = readInitData(initData, settings);
 
@@ -64,8 +62,6 @@ export function readMiniAppProfile(settings, initData) {
   };
 }
 
-// The Telegram id is that of the chat of its user with the bot, which no log holds: the key, which the reports of the
-// limiter name, carries its HMAC by the token of the bot.
 export function readMiniAppLimitKey(request) {
   const settings = readMiniAppSettings(request.server.config);
   const { user } = readInitData(request.body?.initData, settings);

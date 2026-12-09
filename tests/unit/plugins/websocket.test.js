@@ -75,7 +75,6 @@ const DONE = Object.freeze({ isDone: true });
 const ID_SCHEMA = createSchema({ properties: { id: { type: 'integer' } } }).response(HTTP_STATUS.OK, { data: ['id'] }).build();
 const ROOM_SCHEMA = Object.freeze({ params: { type: 'object', properties: { room: { type: 'string' } } } });
 
-// What a gate and the guards of a route let by, and AJV refuses once it compiles the body, at the first open.
 const BROKEN_BODY = Object.freeze({
   type: 'object',
   properties: { title: { type: 'string', maxLength: 10 } },
@@ -102,7 +101,6 @@ function declareSocket(fastify, url, { handler = definePing(), ...options } = {}
   }, handler);
 }
 
-// A plain route outside the API: what a socket route is not.
 function declarePlain(fastify, calls) {
   fastify.get(PLAIN_URL, calls.handler);
   fastify.post(PLAIN_URL, calls.handler);
@@ -118,7 +116,6 @@ function trackPeers(t) {
   return cleanups;
 }
 
-// Redis says every session is alive and the database is down; the routes of a test are declared on the built app.
 async function openProbeApp(t, { routes, ...sections } = {}) {
   const cleanups = trackPeers(t);
   const sink = createLogSink();
@@ -153,7 +150,6 @@ async function connect(app, { path = SOCKET_URL, device } = {}) {
   return client;
 }
 
-// A refusal resolves once the server has ended the connection; a live one is cut by the test.
 async function upgrade(app, { path = SOCKET_URL, headers = authOf(app) } = {}) {
   const answer = await upgradeRaw(app.port, { path, headers });
 
@@ -200,7 +196,6 @@ function toHandshake(path, headers) {
   }, path);
 }
 
-// The answers of one connection in their order, each to the end its Content-Length gives: those it has read whole.
 function readAnswers(text) {
   const headEnd = text.indexOf(HEAD_END);
 
@@ -227,7 +222,7 @@ function countConnections(server) {
   return promisify(server.getConnections.bind(server))();
 }
 
-// Every connection of the server, cut before the close of the app: one the server left open would hold that close.
+// Cut before the close of the app: a connection the server left open would hold that close.
 function trackServerSockets(app) {
   const sockets = new Set();
 
@@ -249,8 +244,6 @@ function holdRequests() {
   return { hold, reached: reached.promise, release: () => released.resolve(true) };
 }
 
-// A preClose hook after those of the app: once it is reached the plugin has given up its listener of upgrades, and the
-// server listens until the test lets the close go on.
 function holdClose(fastify) {
   const latch = holdRequests();
 
@@ -260,7 +253,6 @@ function holdClose(fastify) {
 }
 
 describe('websocket plugin: what is no upgrade of a socket route', () => {
-  // Node hands a request to the listeners of "upgrade" by its headers alone, and ws answers one it cannot take itself.
   test('serves an h2c GET and a POST with Upgrade: websocket as the plain requests they are, where ws would answer its own 400 and 405', async (t) => {
     const calls = countCalls();
     const app = await openProbeApp(t, { routes: (fastify) => declarePlain(fastify, calls) });
@@ -325,7 +317,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.deepEqual(findLogLines(app.sink, OPENED_MESSAGE), []);
   });
 
-  // ws would echo the first subprotocol asked for, and the page would take it as spoken.
   test('refuses an upgrade that asks for a subprotocol with the 400 envelope and a FIN, before the 101', async (t) => {
     const app = await openProbeApp(t);
     const answer = await upgrade(app, { headers: { ...authOf(app), [HEADER.SEC_WEBSOCKET_PROTOCOL]: SUBPROTOCOL } });
@@ -334,8 +325,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.equal(app.fastify.realtime.countConnections(), 0);
   });
 
-  // The closing plugin refuses what comes once the close has begun; one past its hook meets the closed hub, where ws
-  // would answer its bare 503.
   test('answers an upgrade still in its hooks when fastify.close() begins with the 503 envelope, Retry-After and a FIN: the socket never joins, and the close ends once it has gone', async (t) => {
     const latch = holdRequests();
     const app = await openProbeApp(t, { routes: (fastify) => declareSocket(fastify, LATCHED_URL, { onRequest: latch.hold }) });
@@ -359,7 +348,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.deepEqual(findLogLines(app.sink, OPENED_MESSAGE), []);
   });
 
-  // Node would hand it to the listeners of "upgrade", which the close has taken away, and drop it unanswered.
   test('answers an upgrade that comes once the close has begun as a plain request, with the 503 envelope of the closing plugin and a FIN', async (t) => {
     const gates = [];
     const app = await openProbeApp(t, { routes: (fastify) => gates.push(holdClose(fastify)) });
@@ -382,8 +370,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.equal(app.fastify.server.listenerCount('upgrade'), 0);
   });
 
-  // The plugin marks an upgrade in its onRequest hook, and its onResponse destroys the socket of a refusal: a refusal
-  // that came first would leave the socket to outlive its client and hold the close of the app for good.
   test('ends with a FIN each upgrade a hook after it refuses, and the server holds no connection of theirs: no token, a foreign Origin, a path no route takes', async (t) => {
     const app = await openProbeApp(t);
     const answers = await Promise.all([
@@ -400,8 +386,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.ok(await waitFor(async () => (await countConnections(app.fastify.server)) === 0, 'the server to let the refused connections go'));
   });
 
-  // The router answers them before any hook, so the onResponse hook of the plugin, which ends the socket of a refusal,
-  // never runs for them.
   test('ends with a FIN an upgrade the router answers before any hook, a URL it cannot read and a param past maxParamLength: the server holds none of their connections, and its close waits for none', async (t) => {
     const app = await openProbeApp(t, { routes: (fastify) => declareSocket(fastify, `${ROOMS_URL}/:room`, { schema: ROOM_SCHEMA }) });
     const longParam = FILLER.repeat(app.fastify.config.app.maxParamLength + 1);
@@ -418,8 +402,6 @@ describe('websocket plugin: refusals before the 101', () => {
     assert.ok(durationMs < convertStringToMs(app.fastify.config.app.closeTimeout) / 2, `the close took ${durationMs} ms`);
   });
 
-  // Node would hand the upgrade on while the answer to the request before it still holds the socket, which the plugin
-  // cannot take then: nothing would answer, and the socket would hold the close of the app for good.
   test('serves an upgrade sent behind a request still answered on its connection as a plain request after that answer: two envelopes in order, the connection goes with its client, and the close waits for nothing', async (t) => {
     const app = await openProbeApp(t, {
       routes: (fastify) => fastify.get(DOCUMENTED_URL, { schema: DONE_SCHEMA, security: { auth: false } }, answerDone),
@@ -488,7 +470,6 @@ describe('websocket plugin: the sockets it serves', () => {
     assert.deepEqual(listOperations(response.json().paths, SOCKET_URL).map(([name]) => name), [`${HTTP_METHOD.GET} ${DOCUMENTED_URL}`]);
   });
 
-  // The preClose of the plugin itself sends a close without a code, 1005: the hub sends 1001 and waits for the socket.
   test('leaves the close of the sockets to the hub: fastify.close() sends a live socket 1001 SERVICE_UNAVAILABLE_ERROR and resolves once it has closed, without waiting out realtime.closeTimeout', async (t) => {
     const app = await openProbeApp(t);
     const client = await connect(app);

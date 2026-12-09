@@ -8,7 +8,7 @@ import {
 } from '#core/auth/sign-in-code.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { profileOf } from '#root/tests/helper/session.js';
 import { sha256 } from '#utils/hash.js';
 import { uuidv7 } from '#utils/id.js';
@@ -39,7 +39,6 @@ function isAbandoned() {
   return false;
 }
 
-// No database: what is checked here is refused before a statement goes.
 function runInConfig(fn, config = createTestConfig({ env: NATIVE_ENV })) {
   return runInContext(createContext({ config, log: createLogger(config.logger) }), fn);
 }
@@ -81,6 +80,12 @@ describe('assertNativeSettings', () => {
     cases.forEach(([env, origin]) => {
       assert.throws(() => assertNativeSettings(createTestConfig({ env })), { name: 'TypeError', message: originMessage(origin) }, env.APP_NATIVE_REDIRECT_URIS);
     });
+  });
+
+  test('refuses an app link on the origin of the frontend of APP_SITE_HOST, with APP_CORS_ORIGINS unset: the pages of that frontend would read the code', () => {
+    const env = { ...SITE_TEST_ENV, APP_NATIVE_REDIRECT_URIS: `${SCHEME_LINK}, https://www.app.test/native` };
+
+    assert.throws(() => assertNativeSettings(createTestConfig({ env })), { name: 'TypeError', message: originMessage('https://www.app.test') });
   });
 });
 

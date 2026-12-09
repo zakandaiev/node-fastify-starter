@@ -17,7 +17,6 @@ import { inspect } from 'node:util';
 
 const DRAWS = 2000;
 
-// In the order of the values the characters stand for: one of four of them ends 32 bytes.
 const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 // The mean of DRAWS draws of 1000 moved by a uniform share of ±20 % has a standard error of 1000 × 0.2 / √3 / √DRAWS,
@@ -160,7 +159,6 @@ describe('randomString', () => {
     assert.deepEqual([...new Set(symbols)].sort(), ['😀', '😎', '🤖'].sort());
   });
 
-  // With "byte % 200" the bytes 200..255 land on the first 56 symbols again: their share would be 44 %, not 28 %.
   test('has no modulo bias on an alphabet that does not divide 256', () => {
     const size = 200;
     const length = 200000;

@@ -80,7 +80,6 @@ const UNDELIVERABLE = NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE;
 const TELEGRAM_UNDELIVERABLE = NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE;
 const UNKNOWN_TYPE = 'user.unknown';
 
-// The id of a private chat is the id of its Telegram user, above 32 bits.
 const CHAT_ID = 7123456789;
 const BLOCKED = 'blocked';
 
@@ -89,7 +88,6 @@ const FROM = 'noreply@app.test';
 const LOGIN = Object.freeze({ user: 'mailer', password: 'mailer-password' });
 const CERTIFICATE = createCertificate(LOOPBACK);
 
-// Far below the 20s of the app: a send that hangs fails its test in seconds.
 const SEND_TIMEOUT = '5s';
 
 const WORKER = Object.freeze({
@@ -102,8 +100,6 @@ const WORKER = Object.freeze({
 });
 const FIRST_STEP_MS = convertStringToMs(WORKER.backoff[0]);
 
-// One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each. A test of the
-// dedupe itself holds a mark for longer than it runs.
 const SHORT_DEDUPE = '0.001s';
 const LONG_DEDUPE = '1h';
 
@@ -133,8 +129,6 @@ const EXPIRED_FOR = '-1h';
 const REFUSED_RCPT = '550 5.1.1 User unknown';
 const INVALID_RECIPIENT = 'invalid-recipient';
 
-// A number of Ukraine, which both providers reach, as typed, as stored and as the gateway of Kyivstar takes it; and one
-// of the US, which Twilio alone reaches and the calling codes of the app leave out.
 const TYPED_PHONE = '+380 (67) 123-45-67';
 const PHONE = '+380671234567';
 const GATEWAY_PHONE = '380671234567';
@@ -142,14 +136,11 @@ const FOREIGN_PHONE = '+12025550123';
 const WIDE_CALLING_CODES = Object.freeze(['380', '1']);
 const LIVE_FOR_SECONDS = convertStringToSeconds(LIVE_FOR);
 
-// Far below SEND_TIMEOUT: a provider that does not answer fails its attempt in a moment.
 const PROVIDER_DEADLINE = '0.5s';
 
 const KYIVSTAR_MESSAGE_ID = answerSmsByDefault({ path: SMS_PATH.KYIVSTAR_SMS }).body.msgId;
 const TWILIO_MESSAGE_ID = answerSmsByDefault({ path: SMS_PATH.TWILIO_MESSAGES }).body.sid;
 
-// A refusal of the app (a sender name the gateway does not take), one of the recipient (a number it cannot read as one),
-// a server that takes nothing now, and one that never answers.
 const SENDER_REFUSED = Object.freeze({ status: 403, body: { errorCode: 1001003, errorMsg: 'Alpha name is not allowed' } });
 const RECIPIENT_REFUSED = Object.freeze({ status: 422, body: { errorCode: 1002001, errorMsg: 'Invalid phone number' } });
 const UNAVAILABLE = Object.freeze({ status: 503, body: { message: 'Service Unavailable' } });
@@ -185,7 +176,6 @@ if (!testDb.skip) {
   beforeEach(() => testDb.readRows('DELETE FROM notifications'));
 }
 
-// TLS by STARTTLS with a certificate every client of the process trusts until the test ends: the app requires it.
 async function openSmtp(t, options = {}) {
   trustCertificate(t, CERTIFICATE.cert);
 
@@ -206,9 +196,6 @@ function toSmtpEnv(server, login) {
   });
 }
 
-// The context of a worker: the pool of the test database, the SMTP server of the test or none, the providers of SMS of
-// the receiver of the test (readSmsSection()) or none, the bot of the local Bot API of the test (readTelegramSection())
-// or none, the alerts to the receiver of the test, the errors it logs to the sink of the test or nowhere.
 function openWorker(t, {
   server = null,
   sms = null,
@@ -232,7 +219,6 @@ function openWorker(t, {
   }, t);
 }
 
-// A phone is stored only once a code confirms it.
 async function insertUser({
   locale = null,
   timezone = null,
@@ -271,7 +257,6 @@ function notifyIn(worker, user, {
   })));
 }
 
-// The id of the email row the notification has got.
 async function notifyUser(worker, user, options = {}) {
   const row = (await notifyIn(worker, user, options)).find((item) => item.channel === EMAIL);
 
@@ -288,13 +273,10 @@ function codePayload(expiresIn = LIVE_FOR) {
   };
 }
 
-// The email row of a code to the address it confirms, as sendVerificationCode() writes it.
 function notifyCode(worker, user, address, payload = codePayload()) {
   return notifyUser(worker, user, { type: VERIFY, payload, to: { email: address } });
 }
 
-// The sms row of a code to the number it confirms, as sendVerificationCode() writes it; with "phone: null", to the
-// confirmed phone of the user.
 async function notifyPhone(worker, user, { phone = TYPED_PHONE, payload = codePayload() } = {}) {
   const written = await worker.run(() => withTransaction(() => notify({
     to: { userId: user.id, phone },
@@ -308,12 +290,10 @@ async function notifyPhone(worker, user, { phone = TYPED_PHONE, payload = codePa
   return written[0].id;
 }
 
-// The payload of an sms row before its final status: the number of its own joins the code in its secret.
 function withNumber(payload, phone = PHONE) {
   return { ...payload, secret: { ...payload.secret, recipient: phone } };
 }
 
-// The users of these tests choose no language: the worker writes in the default one.
 function renderSms(worker, payload) {
   return worker.run(() => renderNotification({
     type: VERIFY_PHONE,
@@ -324,7 +304,6 @@ function renderSms(worker, payload) {
   })).text;
 }
 
-// The answers of the paths a test names; every other path gets the default answer of the receiver.
 function answerPaths(answers) {
   return (request) => answers[request.path] ?? null;
 }
@@ -352,7 +331,6 @@ async function markUndeliverable(user) {
   return readMark(user);
 }
 
-// The flags of the channels, as the user sets them after notify() wrote the rows and before their send.
 function muteChannels(user, { isEmailMuted = false, isSmsMuted = false } = {}) {
   return testDb.readRows('UPDATE users SET is_email_muted = :isEmailMuted, is_sms_muted = :isSmsMuted WHERE id = :id', {
     id: user.id,
@@ -365,7 +343,6 @@ function drainOnce(worker, drain = createNotificationDrain()) {
   return worker.run(() => drain.drain());
 }
 
-// What one drain processes until a claim of it comes back short, as the rounds of a worker take it.
 async function drainUntilShort(worker, drain = createNotificationDrain(), total = 0) {
   const { processedCount, isFull } = await drainOnce(worker, drain);
 
@@ -380,12 +357,10 @@ async function readRow(id) {
   return row;
 }
 
-// Due STUCK_HOURS ago: the next claim takes the row out of its backoff, and the check of the outbox finds it stuck.
 function dateDueLongAgo(id) {
   return testDb.readRows('UPDATE notifications SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :hours HOUR WHERE id = :id', { id, hours: STUCK_HOURS });
 }
 
-// The notices of the inbox a new mark writes.
 async function readNotices(user, type = UNDELIVERABLE) {
   const rows = await testDb.readRows('SELECT channel, status, payload FROM notifications WHERE user_id = :userId AND type = :type ORDER BY id', {
     userId: user.id,
@@ -395,7 +370,6 @@ async function readNotices(user, type = UNDELIVERABLE) {
   return rows.map((row) => [row.channel, row.status, row.payload]);
 }
 
-// A chat linked by a deep link.
 function linkChat(user, chatId) {
   return testDb.readRows('UPDATE users SET telegram_chat_id = :chatId, telegram_linked_at = CURRENT_TIMESTAMP(3) WHERE id = :id', { id: user.id, chatId });
 }
@@ -406,7 +380,6 @@ async function readChatMark(user) {
   return row.telegram_undeliverable_at;
 }
 
-// A security notice to the linked chat alone.
 function notifyChat(worker, user) {
   return worker.run(() => withTransaction(() => notify({
     to: { userId: user.id },
@@ -433,7 +406,7 @@ function readAlert(receiver) {
   };
 }
 
-// The plain text part as its recipient reads it: nodemailer writes a text in Cyrillic in base64.
+// nodemailer writes a text in Cyrillic in base64.
 function readTextPart(data) {
   const headerAt = data.indexOf(TEXT_PART_HEADER);
   const bodyAt = data.indexOf(PART_BODY_SEPARATOR, headerAt) + PART_BODY_SEPARATOR.length;
@@ -443,7 +416,6 @@ function readTextPart(data) {
   return Buffer.from(data.slice(bodyAt, data.indexOf(PART_END, bodyAt)), 'base64').toString('utf8');
 }
 
-// Due by the backoff of the first attempt, by the clock of the database.
 function assertFirstBackoff(row, { atStart, atEnd }) {
   const [fromMs, toMs] = [row.next_attempt_at - atStart, row.next_attempt_at - atEnd];
 
@@ -795,7 +767,6 @@ describe('createNotificationDrain: an address of the row\'s own', { skip: testDb
   test('sends the row there, not to the confirmed address of its user, and erases the address with the secret', async (t) => {
     const server = await openSmtp(t);
     const worker = openWorker(t, { server });
-    // In Ukrainian: readTextPart() reads the text part in the base64 nodemailer writes it in for Cyrillic.
     const user = await insertUser({ locale: LOCALE.UK });
     const payload = codePayload();
     const id = await notifyCode(worker, user, TYPED_ADDRESS, payload);
@@ -1215,8 +1186,6 @@ describe('createNotificationDrain: an sms it does not send', { skip: testDb.skip
   });
 });
 
-// The reply to the data is held until the row is locked: the send has reached the server, and the update that records
-// it waits for the lock until the database gives up.
 async function holdRowDuringReply(session, keeper, id) {
   session.socket.cork();
 
@@ -1231,8 +1200,6 @@ async function holdRowDuringReply(session, keeper, id) {
   }
 }
 
-// The answer of a provider waits until the row is locked, as the reply of the mail server above: the error of the lock,
-// or null once it holds.
 async function holdRowBeforeAnswer(keeper, id) {
   try {
     await keeper.holdRow(NOTIFICATIONS.table, id);
@@ -1423,7 +1390,6 @@ describe('createNotificationDrain: the undeliverable mark', { skip: testDb.skip 
     assert.deepEqual(botApi.findCalls(BOT_API_METHOD.SEND_MESSAGE).map((call) => call.body.chat_id), [String(CHAT_ID)]);
   });
 
-  // The drain reads the user without a lock: the row the keeper holds stops the mark alone, until lockWaitTimeout.
   test('a mark it cannot write leaves the row cancelled by the refusal, writes no notice, and logs the error', { timeout: HANG_TIMEOUT_MS }, async (t) => {
     const keeper = await testDb.openKeeper(t);
     const sink = createLogSink();

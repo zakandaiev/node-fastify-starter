@@ -40,10 +40,8 @@ const SHORTEST_TTL_MS = 1;
 const DURATION_KEYS = Object.freeze(['ttl', 'lease', 'retryAfter']);
 const COUNT_KEYS = Object.freeze(['keyMaxLength', 'answerMaxBytes', 'memoryMaxEntries']);
 
-// A transaction with retry runs its second attempt under a deadline of its own.
 const LEASE_TRANSACTIONS = 2;
 
-// They ask the client to come back, signed in again or later: its retry must run, not meet the same refusal.
 const RETRIED_STATUSES = Object.freeze([HTTP_STATUS.UNAUTHORIZED, HTTP_STATUS.TOO_MANY_REQUESTS]);
 
 const ENVELOPE_STATUSES = Object.freeze(Object.values(RESPONSE_STATUS));
@@ -99,7 +97,6 @@ export function assertIdempotencyConfig(idempotencyConfig, dbConfig) {
   return true;
 }
 
-// No key is no guard: the route runs as it would without one.
 export function readIdempotencyKey(headers, maxLength) {
   if (!isPositiveInteger(maxLength)) {
     throw new TypeError('readIdempotencyKey(headers, maxLength) requires the ceiling of a key, a positive integer');
@@ -118,14 +115,10 @@ export function readIdempotencyKey(headers, maxLength) {
   return key;
 }
 
-// One record for a user and a key on every route: the route is in the fingerprint, so a key of another request is told
-// apart from a retry.
 function toRecordKey(userId, key) {
   return `${NAMESPACE}${userId}${KEY_SEPARATOR}${sha256(key, KEY_DIGEST)}`;
 }
 
-// What the handler reads, validated: the fields the schema drops are gone, its defaults are in, the order of keys counts
-// for nothing.
 function fingerprintRequest(request) {
   const { params, query, body } = request;
 
@@ -141,7 +134,6 @@ function isKeptStatus(statusCode) {
   return isSuccessStatus(statusCode) || (isClientErrorStatus(statusCode) && !RETRIED_STATUSES.includes(statusCode));
 }
 
-// A lock has no status: its run has not answered yet.
 function readRecord(text) {
   const record = parseJsonObject(text);
 
@@ -166,7 +158,6 @@ function holdInMemory(state, recordKey, text, ttlMs) {
   return writeLru(state.memory, recordKey, text, { until: performance.now() + ttlMs, maxEntries: state.memoryMaxEntries });
 }
 
-// What Redis did not take, one entry for each run, until the record it settles would have ended anyway.
 function holdPending(state, claim, text, until) {
   return writeLru(state.pending, claim.lock, { claim, text, until }, { until, maxEntries: state.memoryMaxEntries });
 }
@@ -187,8 +178,7 @@ async function sendRelease(state, claim, until = performance.now() + state.lease
   return true;
 }
 
-// A store sent again keeps what is left of its ttl. The answer of a run that lost its key is no longer replayed by its
-// process: every other one replays the answer Redis kept.
+// The answer of a run that lost its key is no longer replayed by its process: every other one replays the answer Redis kept.
 async function sendStore(state, claim, text, until = performance.now() + state.ttlMs) {
   const ttlMs = Math.max(SHORTEST_TTL_MS, Math.ceil(until - performance.now()));
   const reply = await runRedisSafely(
@@ -240,9 +230,8 @@ async function sendPendingOnce(state) {
   }
 }
 
-// One resend at a time, on every claim and on the next ready: an error reply, such as OOM, keeps the connection up, so no
-// ready follows it, and a retry of the key itself is answered from memory. Outside the request: its lines are no
-// request's.
+// On every claim too, not only on the next ready: an error reply, such as OOM, keeps the connection up, so no ready
+// follows it. Outside the request: its lines are no request's.
 function resendPending(state) {
   if (state.resending === null && state.pending.size > 0) {
     state.resending = runOutsideContext(() => sendPendingOnce(state));
@@ -251,8 +240,7 @@ function resendPending(state) {
   return state.resending;
 }
 
-// Memory first: a process sees its own runs and answers while Redis is away, and what it held then once Redis is back. A
-// claim whose reply was lost may have landed in Redis all the same: the outcome settles it there too. What waits for
+// A claim whose reply was lost may have landed in Redis all the same: the outcome settles it there too. What waits for
 // Redis goes before the claim, so the lock of a run that has ended is gone when the claim meets the key.
 async function findOrClaim(state, recordKey, lock) {
   resendPending(state);
@@ -281,8 +269,6 @@ async function findOrClaim(state, recordKey, lock) {
   return found;
 }
 
-// The envelope is written again for the request that replays it: its meta.requestId is that of the retry, as its
-// X-Request-Id is. No body is that of a 204.
 function toReplay(record, requestId) {
   return {
     statusCode: record.statusCode,
@@ -323,8 +309,6 @@ function checkKey(state, request) {
   return request[IDEMPOTENCY_KEY];
 }
 
-// The answer to replay, or null for a request the handler runs: one without a key, one that has just claimed its key, one
-// whose record nobody can read. A run of the same request that still holds the key, and a key of another request, throw.
 async function claimRequest(state, request) {
   const key = request[IDEMPOTENCY_KEY] ?? null;
 
@@ -354,8 +338,6 @@ async function claimRequest(state, request) {
   return null;
 }
 
-// The envelope the route sent, without what a replay writes again; { envelope: null } for no body, null for what is no
-// envelope.
 function readEnvelope(payload) {
   if (payload === undefined || payload === null) {
     return { envelope: null };
@@ -442,8 +424,8 @@ function takeClaim(request) {
   return claim;
 }
 
-// For every answer of the route, the first one counts. The answer does not wait for Redis: while it waits, a handler that
-// answered without returning the reply would answer a second time.
+// The answer does not wait for Redis: while it waits, a handler that answered without returning the reply would answer
+// a second time.
 function settleRequest(state, request, statusCode, payload) {
   const claim = takeClaim(request);
 

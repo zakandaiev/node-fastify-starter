@@ -98,7 +98,6 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      # What the image ships: the tools of development do not reach it.
       - run: npm audit --omit=dev
 
   image:
@@ -131,7 +130,6 @@ jobs:
       - name: Build the image
         run: docker compose build
 
-      # Migrations and seeds run first: the API and the worker start after them and must turn healthy.
       - name: Start the stack
         run: docker compose up --detach --wait --wait-timeout 300
 

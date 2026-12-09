@@ -42,7 +42,6 @@ const FATAL_LEVEL = 60;
 const ERROR_LEVEL = 50;
 const EXIT_FAILED = 1;
 
-// Far above a graceful shutdown: a process that exits before it did not wait for the timer.
 const TIMEOUT = '5s';
 const SHORT_TIMEOUT = '0.5s';
 
@@ -108,7 +107,6 @@ async function shutdownNothing() {
   return true;
 }
 
-// The fixture of a stop, up while its input is open, ready once its handlers are in place.
 async function startStopping(t, echoWindow = ECHO_WINDOW) {
   const node = startNode(STOP_SIGNALS_FIXTURE, { args: [echoWindow] });
 
@@ -126,7 +124,6 @@ function readStops(node) {
   return node.output.stdout.split('\n').filter((line) => line.startsWith(STOPPED_PREFIX));
 }
 
-// Asks the process until it has no handler of the stop left.
 function waitForNoHandlers(node) {
   return waitFor(() => {
     send(node, ['count']);

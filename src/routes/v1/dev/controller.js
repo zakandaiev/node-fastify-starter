@@ -115,7 +115,6 @@ export const getNotificationPreviewSchema = createSchema(preview)
   .defaultResponses()
   .build();
 
-// A file, not JSON: the response contract lets a route of another media type answer with reply.send().
 export async function getNotificationEmail(request, reply) {
   const email = renderExample(request, NOTIFICATION_CHANNEL.EMAIL);
 
@@ -126,7 +125,6 @@ export async function getNotificationEmail(request, reply) {
   return reply.type(MEDIA_TYPE.HTML_UTF8).send(email.html);
 }
 
-// The email is a document of its own, as a mail client shows it.
 export const getNotificationEmailSchema = createSchema(preview)
   .meta({
     tags: TAGS,

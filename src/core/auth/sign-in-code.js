@@ -52,8 +52,6 @@ export function readNativeSettings(config) {
     : null;
 }
 
-// At the start of the auth routes: an app link on a host that serves the pages of the site would hand the code of a
-// sign-in to the scripts of those pages.
 export function assertNativeSettings(config) {
   const origin = config.oauth.native.redirectUris
     .map((uri) => new URL(uri))
@@ -68,8 +66,7 @@ export function assertNativeSettings(config) {
   return true;
 }
 
-// For the last step of a sign-in of a native app, inside its transaction: the code goes back once, in the deep link, and
-// the row keeps its hash alone. The clock of the database ends it, as it judges it.
+// The clock of the database ends the code, as it judges it.
 export async function issueSignInCode({ userId, codeChallenge } = {}) {
   const signature = 'issueSignInCode({ userId, codeChallenge })';
 
@@ -118,9 +115,7 @@ async function spendCode(row, { client, isAbandoned }) {
   return issued;
 }
 
-// One 401 for a code that is unknown, has expired or been spent, and for a verifier that is not the one of its challenge:
-// the answer tells nothing of the code. A wrong verifier leaves the code live, so whoever has seen the deep link alone
-// cannot spend the code of the app. 403 for a user who is blocked; 503 for a client that went before its answer.
+// A wrong verifier leaves the code live, so whoever has seen the deep link alone cannot spend the code of the app.
 export async function exchangeSignInCode({
   code,
   verifier,
@@ -147,7 +142,6 @@ async function deleteExpired(keepMicroseconds, limit) {
   return deleteByIds(TABLE.SIGN_IN_CODES, rows.map((row) => row.id));
 }
 
-// By expires_at alone: a code that was spent is gone already.
 export async function deleteExpiredSignInCodes({ keepFor, limit } = {}) {
   if (!isPositiveDuration(keepFor) || !isPositiveInteger(limit)) {
     throw new TypeError('deleteExpiredSignInCodes({ keepFor, limit }) requires keepFor to be a positive duration, such as "1d", and limit a positive integer');

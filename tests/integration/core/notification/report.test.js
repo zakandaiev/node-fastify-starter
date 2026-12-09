@@ -46,11 +46,9 @@ const FILTER = Object.freeze({ types: [VERIFY_PHONE], channels: [SMS] });
 
 const PAYLOAD = Object.freeze({ secret: Object.freeze({ code: '012345', recipient: '+380671234567' }), ttlMinutes: 10 });
 
-// The message the drain records and every report names unless a test says otherwise, and one of an earlier attempt.
 const DELIVERY = Object.freeze({ provider: TWILIO, providerMessageId: `SM${'0123456789abcdef'.repeat(2)}` });
 const EARLIER_MESSAGE_ID = `SM${'fedcba9876543210'.repeat(2)}`;
 
-// A phone that cannot be reached is a failure of the recipient; a text the carrier filtered is one of the app.
 const RECIPIENT_FAILURE = 'undelivered-30003';
 const APP_FAILURE = 'failed-30007';
 
@@ -61,7 +59,6 @@ const SIGNATURE_REFUSAL = /^applyDeliveryReport\(\{ provider, channel, notificat
 
 const SHORT_DEDUPE = '0.001s';
 
-// An alert that waited for its channel would wait for all of it: the receiver of the test never answers.
 const ALERT_SEND_TIMEOUT = '10s';
 const UNHELD_MS = convertStringToMs(ALERT_SEND_TIMEOUT) / 2;
 
@@ -79,8 +76,6 @@ if (!testDb.skip) {
   beforeEach(() => testDb.readRows('DELETE FROM notifications'));
 }
 
-// The context of the route a provider posts its reports to: the alerts to the receiver of the test, the lines of the log
-// to the sink of the test.
 function openApp(t, { receiver = null, sink = null } = {}) {
   return testDb.open({
     env: receiver?.env.webhook,
@@ -106,7 +101,6 @@ function insertRow(app, { type = VERIFY_PHONE, channel = SMS, isDone = false } =
   })));
 }
 
-// The sms row as a worker holds it while the provider takes the message: claimed, its send not recorded yet.
 async function insertHeldRow(app) {
   await insertRow(app);
 
@@ -115,7 +109,6 @@ async function insertHeldRow(app) {
   return row;
 }
 
-// The sms row once the drain has recorded its send with the provider that took it.
 async function insertSentRow(app) {
   const row = await insertHeldRow(app);
 
@@ -124,7 +117,6 @@ async function insertSentRow(app) {
   return row.id;
 }
 
-// A report as the webhook of a provider gives it: delivered, of the message of DELIVERY, unless the test says otherwise.
 function report(app, notificationId, overrides = {}) {
   return app.run(() => applyDeliveryReport({
     provider: DELIVERY.provider,

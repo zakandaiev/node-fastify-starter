@@ -20,8 +20,6 @@ const STRETCH_MS = convertStringToMs(OUTAGE_ALERT_AFTER);
 const STRETCH_START_MS = 20;
 const STRETCH_END_MS = 150;
 
-// A dedupe mark that ends long before the outage does: a watchdog that took a dedupe hit for a failure would try
-// again and send the same outage a second time once the mark is gone.
 const SHORT_DEDUPE = Object.freeze({ dedupeTtl: '1s', throttleWindow: '0.2s' });
 const OUTLASTING_MS = 2500;
 

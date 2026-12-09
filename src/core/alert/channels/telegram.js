@@ -30,8 +30,6 @@ const TEXT_SPECIAL_REGEXP = /[_*[\]()~`>#+\-=|{}.!\\]/g;
 const CODE_SPECIAL_REGEXP = /[`\\]/g;
 const ESCAPE = '\\$&';
 
-// The chat of the alerts is a group: a user who blocked the bot is one more chat it may not write to. Only a refusal of
-// the text itself is final.
 const REFUSAL_FAILURES = Object.freeze({
   [BOT_API_REFUSAL.TOKEN]: DELIVERY_FAILURE.REJECTED_TOKEN,
   [BOT_API_REFUSAL.RATE_LIMITED]: DELIVERY_FAILURE.RATE_LIMITED,
@@ -86,7 +84,6 @@ function render(message) {
   };
 }
 
-// The new id of a migrated group is never passed on: the id of the group lives in the environment only.
 function describeRefusal(status, answer) {
   const reason = REFUSAL_FAILURES[readBotApiRefusal(status, answer)];
 

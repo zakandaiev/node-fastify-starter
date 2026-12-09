@@ -2,7 +2,10 @@ import { AppError } from '#core/error/index.js';
 import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import { isString } from '#utils/type.js';
 import assert from 'node:assert/strict';
+import { STATUS_CODES } from 'node:http';
 import { inspect } from 'node:util';
+
+export const CODE_SEPARATOR = ', ';
 
 function toRefusal(code) {
   return Object.freeze({ code, statusCode: ERROR_CATALOG[code].statusCode });
@@ -19,8 +22,23 @@ export const REFUSAL = Object.freeze({
   VALIDATION: toRefusal(ERROR_CODE.VALIDATION_ERROR),
 });
 
-// A string is the whole message, a pattern a part of it. The true it gives back is what assert.rejects() and
-// assert.throws() need of a check: they refuse anything else.
+export function listStatusCodes(statusCode) {
+  return Object.keys(ERROR_CATALOG).filter((code) => ERROR_CATALOG[code].statusCode === statusCode);
+}
+
+export function describeStatusCodes(statusCode, codes = listStatusCodes(statusCode)) {
+  return `${STATUS_CODES[statusCode]}: ${codes.join(CODE_SEPARATOR)}`;
+}
+
+export function readDescribedCodes(description, statusCode) {
+  const prefix = describeStatusCodes(statusCode, []);
+
+  assert.ok(description.startsWith(prefix), description);
+
+  return description.slice(prefix.length).split(CODE_SEPARATOR);
+}
+
+// The true it gives back is what assert.rejects() and assert.throws() need of a check: they refuse anything else.
 export function assertTypeError(error, message) {
   assert.ok(error instanceof TypeError, inspect(error));
 

@@ -47,7 +47,6 @@ const SHORT_TIMEOUT = '0.3s';
 const SHORT_TIMEOUT_MS = 300;
 // The millisecond clock of libuv floors the moment a timer starts at: a timer may fire a millisecond early.
 const TIMER_SLACK_MS = 5;
-// Far below the default deadline of 10s: a refusal that waited for the deadline is not the one under test.
 const QUICK_MS = 2000;
 
 const HOP_DELAY_MS = 300;
@@ -55,7 +54,6 @@ const HOPS_TIMEOUT = '0.5s';
 
 const USER_NAME = 'anna.kovalenko';
 
-// A push of Web Push: binary bytes, and the headers a push service reads.
 const PUSH_SERVICE = 'test-push';
 const PUSH_BODY = randomBytes(300);
 const PUSH_HEADERS = Object.freeze({
@@ -84,7 +82,6 @@ const MOVED_ANSWER = ['HTTP/1.1 302 Found', 'Location: /upgrade', 'Content-Lengt
 // A label over 63 characters: the lookup of such a name fails without a query.
 const UNRESOLVABLE_SITE = `${'a'.repeat(64)}.test`;
 
-// The content type of a TLS record that carries a handshake, the first byte a client sends.
 const TLS_HANDSHAKE_RECORD = 0x16;
 
 const CERTIFICATE = createCertificate(LOOPBACK);
@@ -128,8 +125,6 @@ function answerStatus(status, headers = {}) {
   return answer;
 }
 
-// A local upstream: "answer" writes each response as node:http lets it, and every request is recorded once read, its body
-// with it. With "secure", the key and the certificate of a TLS server, it is an https one.
 async function createUpstream(t, answer, { secure = null } = {}) {
   const requests = [];
   const sockets = new Set();
@@ -184,7 +179,6 @@ function redirect(response, location) {
   response.end();
 }
 
-// The path /hops/N redirects N times before the image.
 function answerHops(request, response) {
   const hopsLeft = Number(request.url.split('/').at(-1));
 
@@ -195,7 +189,6 @@ function answerHops(request, response) {
   }
 }
 
-// Writes a chunk at a time and never ends: only a reader that stops reading gets out.
 function streamForever(response) {
   const timer = setInterval(() => response.write(STREAM_CHUNK), STREAM_INTERVAL_MS);
 
@@ -394,8 +387,7 @@ describe('fetchExternal: hosts and addresses', () => {
     assert.equal(upstream.requests.length, targets.length);
   });
 
-  // A name that passes the allow-list is looked up, and no name under .test resolves (RFC 2606): a refused
-  // host shows it was refused before the lookup, any other failure that the lookup was tried.
+  // A name that passes the allow-list is looked up, and no name under .test resolves (RFC 2606).
   test('matches a host and its subdomains, never a host that merely ends with the same letters', async () => {
     const { run } = openContext();
     const options = { allowedHosts: ['Example.Test'], timeout: '2s' };
@@ -486,7 +478,6 @@ describe('fetchExternal: the answer', () => {
     errors.forEach((error) => assert.equal(assertUpstreamFailure(error, 'refused-type').status, 200));
   });
 
-  // The type of an answer without a Content-Type reads as null: a null on the list must not let such an answer in.
   test('never takes an answer without a type, not even for a null among allowedTypes', async (t) => {
     const { run } = openContext();
     const upstream = await createUpstream(t, (request, response) => {
@@ -623,7 +614,6 @@ describe('fetchExternal: the deadline', () => {
     assert.ok(durationMs >= SHORT_TIMEOUT_MS - TIMER_SLACK_MS && durationMs < QUICK_MS, `${durationMs} ms`);
   });
 
-  // A deadline for each hop would never fire here: every hop answers within it, and the chain would end in the image.
   test('is one for all the hops: a redirect does not start it again', async (t) => {
     const { run } = openContext();
     const upstream = await createUpstream(t, (request, response) => {

@@ -42,7 +42,7 @@ import {
   isString,
 } from '#utils/type.js';
 
-// 43 letters and digits carry about 256 bits, and a double click selects the whole key.
+// 43 letters and digits carry about 256 bits.
 const SECRET_LENGTH = 43;
 const SECRET_REGEXP = new RegExp(`^[A-Za-z0-9]{${SECRET_LENGTH}}$`);
 const PREFIX_REGEXP = /^[a-z][a-z0-9]{1,15}_$/;
@@ -71,7 +71,6 @@ const KEY_SQL = `
   ORDER BY s.scope
 `;
 
-// Of two processes that touch a key at once, one writes.
 const TOUCH_SQL = `
   UPDATE api_keys FORCE INDEX (PRIMARY)
   SET last_used_at = CURRENT_TIMESTAMP(3)
@@ -104,7 +103,6 @@ const { findMemory } = createAppMemory(() => ({
   flights: singleFlight(),
 }));
 
-// At the start of the auth plugin: a prefix a secret scanner has no rule for would hide the leak of a key.
 export function assertApiKeyConfig(apiKeyConfig) {
   if (!isObject(apiKeyConfig)) {
     throw new TypeError('assertApiKeyConfig(apiKeyConfig) requires the apiKey section of the config');
@@ -125,7 +123,6 @@ function isApiKeyForm(token, prefix) {
   return isString(token) && token.startsWith(prefix) && SECRET_REGEXP.test(token.slice(prefix.length));
 }
 
-// A key rides in the Bearer header alone, never in a cookie. A JWT always holds dots, so the form tells the two apart.
 export function readApiKey(request) {
   const token = readBearerToken(request?.headers?.[HEADER.AUTHORIZATION]);
 
@@ -162,7 +159,6 @@ async function readKeyRows(keyHash, touchMicroseconds) {
   return (await createQuery(KEY_SQL, binding, { isTimeLimited: true }).execute()).fetchAll();
 }
 
-// The LEFT JOIN gives a key without a scope one row, its scope NULL.
 function readRowScopes(rows) {
   return rows.map((row) => row.scope).filter((scope) => scope !== null);
 }
@@ -224,8 +220,7 @@ async function checkKey(memory, keyHash, apiKeyConfig) {
   return entry;
 }
 
-// The memory of the process, then the database. The memory is asked again after the answer: a key revoked meanwhile is
-// revoked, whatever the answer was.
+// The memory is asked again after the answer: a key revoked meanwhile is revoked, whatever the answer was.
 async function readCheckedKey(memory, keyHash, config) {
   if (isKnownRevoked(memory, keyHash)) {
     return null;
@@ -268,8 +263,6 @@ export async function authenticateApiKey(request) {
   });
 }
 
-// The hook of a route that takes a key: a key in the Bearer header goes the way of a key, anything else the way of a
-// token. A request by a key has no session.
 export async function authenticateKeyOrToken(request, reply) {
   if (readApiKey(request) === null) {
     return authenticate(request, reply);
@@ -296,7 +289,6 @@ function rememberRevoked(memory, keyHashes, apiKeyConfig) {
   return true;
 }
 
-// No other process is told: each refuses the keys at its next check, within registryMemoryTtl.
 async function forgetAfterCommit(keyHashes, signature) {
   if (!keyHashes.length) {
     return false;
@@ -318,7 +310,6 @@ function assertKeyScopes(scopes, signature) {
   }
 }
 
-// What the groups of the user grant now: a key never holds more than its user.
 async function assertHeldByOwner(userId, scopes) {
   if (!isEveryScopeGranted(await readUserScopes(userId), scopes)) {
     throw new AppError(ERROR_CODE.AUTHORIZATION_ERROR);
@@ -386,8 +377,6 @@ async function insertKey({
   };
 }
 
-// The key is in the result alone: the row keeps its SHA-256. A key acts for its user, so the user hears of a new one by
-// every channel, as of a new way into the account.
 export async function createApiKey({
   userId,
   name,
@@ -433,7 +422,7 @@ export async function listApiKeys(userId) {
   return toApiKeys((await createQuery(LIST_SQL, { userId }).execute()).fetchAll());
 }
 
-// The row of the user first, as every flow of a key locks it. A key of another user is as unknown as none.
+// The row of the user first, as every flow of a key locks it.
 async function deleteOwnKey({ id, userId, request }) {
   await lockUsers([userId]);
 
@@ -463,8 +452,7 @@ export async function revokeApiKey({ id, userId, request } = {}) {
   return withTransaction(() => deleteOwnKey({ id, userId, request }), SESSION_TRANSACTION);
 }
 
-// For a block, inside its transaction and under the lock of the user: an unblock must not bring back a key made while
-// the account was in other hands. Each key gets a record of its own, its actor the manager.
+// For a block, inside its transaction and under the lock of the user.
 export async function revokeUserApiKeys(userId, { actorId, request } = {}) {
   assertUuid(userId, REVOKE_ALL_SIGNATURE, 'a user');
   assertUuid(actorId, REVOKE_ALL_SIGNATURE, 'the actor');

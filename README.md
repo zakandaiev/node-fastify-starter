@@ -10,7 +10,8 @@ chosen routes, a worker with scheduled jobs, alerts, an audit log, health checks
 
 ## Who it is for
 
-- A browser frontend on the origin of the API (`/api/v1`), and iOS or Android apps.
+- A browser frontend on the origin of the API (`/api/v1`) or on another host of its site (`APP_SITE_HOST`), and iOS or
+  Android apps.
 - Sign-in through Google, Telegram, Apple or another OIDC provider, or from a Mini App of your Telegram bot.
 - Data in MariaDB 12.3 or newer. Redis 8 only speeds things up: the app keeps working without it.
 - Code to read end to end: SQL by hand, JSON Schema in `.js` files, nothing generated at build or run time.
@@ -95,7 +96,7 @@ Next:
 
 - `npm run dev:worker` starts the worker: emails, SMS, Telegram messages, pushes, avatars from the providers, scheduled
   jobs. The API runs without it.
-- A frontend: [FRONTEND.md](docs/FRONTEND.md), with its dev proxy and `APP_CORS_ORIGINS`.
+- A frontend: [FRONTEND.md](docs/FRONTEND.md); its dev server goes into `APP_SITE_HOST`, such as `localhost:5173`.
 - Real sign-in through Google, Telegram or Apple: set its `APP_OAUTH_*` variables; the redirect URI is in
   [RECIPES.md](docs/RECIPES.md#add-an-oidc-provider).
 
@@ -158,7 +159,7 @@ src/
   utils/                # pure functions
   schemas/              # JSON Schema as .js; entity/: one file per entity
   core/                 # db, redis, cache, auth, authz, upload, outbox, scheduler, realtime, alert…
-  modules/              # domain rules: <name>.service.js, <name>.repository.js
+  modules/              # domain rules: <name>.service.js, <name>.repository.js; handlers.js: what the worker runs
   plugins/              # global behaviour, in the order of their number
   routes/v1/            # a folder per prefix: index.js (routes), controller.js (handlers)
 migrations/             # NNNN_name.up.sql, NNNN_name.down.sql; seed/ for seeds

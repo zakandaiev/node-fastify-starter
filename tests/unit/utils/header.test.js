@@ -178,7 +178,6 @@ describe('readCookie', () => {
     ['other=1', null],
   ];
 
-  // With its hook on, as it is by default: every cookie of the header is read.
   async function startWithCookies(t) {
     const fastify = createFastify();
 

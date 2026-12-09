@@ -1,8 +1,10 @@
 import { assertRouteContract } from '#core/schema/route.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { get{{Singular}}Schema, get{{Plural}}Schema } from '#root/src/routes/v1/{{module}}/controller.js';
 import use{{Singular}}Routes from '#root/src/routes/v1/{{module}}/index.js';
 import { successBody } from '#root/tests/helper/app.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import {
   assertHeadsRefused,
   assertRefused,
@@ -48,7 +50,7 @@ const INVALID = Object.freeze({ statusCode: 422, code: 'VALIDATION_ERROR', messa
 const UNCHANGED = Object.freeze({ statusCode: 409, code: 'NO_CHANGES', message: 'No changes' });
 
 const TAGS = Object.freeze(['{{Nouns}}']);
-const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
+const UNAUTHORIZED_DESCRIPTION = describeStatusCodes(HTTP_STATUS.UNAUTHORIZED);
 const UNCHANGED_DESCRIPTION = 'Conflict: NO_CHANGES';
 const FIELDS = Object.freeze(['id', 'title', 'createdAt', 'updatedAt']);
 const ID_PARAMETERS = freezeDeep([['path', 'id', true]]);
@@ -61,7 +63,6 @@ const REQUESTS = freezeDeep([
   ['DELETE /:id', { method: 'DELETE', url: ROW_URL }],
 ]);
 
-// The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
 const SLASH_REQUESTS = freezeDeep([
   ['GET / with a slash', { method: 'GET', url: `${LIST_URL}/` }],
   ['POST / with a slash', { method: 'POST', url: `${LIST_URL}/`, payload: { title: TITLE } }],
@@ -69,7 +70,6 @@ const SLASH_REQUESTS = freezeDeep([
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
 
-// Refused by the schema of the route or by buildPatch() of the service, short of the database.
 const WRONG_REQUESTS = freezeDeep([
   ['GET / of an order it does not know', { url: `${LIST_URL}?sort=oldest` }, INVALID],
   ['GET /:id of no UUID', { url: `${LIST_URL}/${BAD_ID}` }, NOT_FOUND],

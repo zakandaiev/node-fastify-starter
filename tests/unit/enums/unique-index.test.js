@@ -6,8 +6,8 @@ import { describe, test } from 'node:test';
 const INDEX_PREFIX = 'uq_';
 
 describe('UNIQUE_INDEX', () => {
-  test('names the unique indexes the code tells a duplicate by', () => {
-    assert.deepEqual(UNIQUE_INDEX, {
+  test('names the unique indexes the code tells a duplicate by, those of the core among them', () => {
+    assert.partialDeepStrictEqual(UNIQUE_INDEX, {
       USERS_EMAIL: 'uq_users_email',
       USER_IDENTITIES_PROVIDER_USER: 'uq_user_identities_provider_user',
       GROUPS_SLUG: 'uq_groups_slug',

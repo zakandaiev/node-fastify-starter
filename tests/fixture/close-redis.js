@@ -4,8 +4,6 @@ import { createTestConfig } from '#root/tests/helper/config.js';
 import { argv, stdout } from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-// Prints how long the process lived after close() resolved: a socket or a timer left behind holds it.
-// "waiting" keeps a whenReady() pending across close().
 const [, , mode, port, waitMs] = argv;
 const config = createTestConfig({ env: { APP_REDIS_HOST: '127.0.0.1', APP_REDIS_PORT: port } });
 const { cache, ...main } = config.redis;

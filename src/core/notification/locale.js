@@ -5,12 +5,10 @@ import { isNumber, isString } from '#utils/type.js';
 
 const LOCALES = Object.freeze(Object.values(LOCALE));
 
-// "uk-UA", "uk_UA" and "UK" all name the language the templates know as "uk".
 const SUBTAG_SEPARATOR_REGEXP = /[-_]/;
 
 const FALLBACK_TIME_ZONE = 'UTC';
 
-// The zone is named in the text: without it a recipient cannot match the moment with what they did then.
 const DATE_TIME_FORMAT = Object.freeze({
   year: 'numeric',
   month: 'long',
@@ -49,7 +47,6 @@ export function resolveTimeZone(value) {
     : FALLBACK_TIME_ZONE;
 }
 
-// The plural forms of each language come from the engine, not from the templates.
 export function formatMinutes(minutes, { locale } = {}) {
   if (!isNumber(minutes) || minutes < 0) {
     return null;

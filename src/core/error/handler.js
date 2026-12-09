@@ -47,7 +47,6 @@ const answeredReplies = new WeakSet();
 
 const UNIQUE_OPERATOR = 'unique';
 
-// The codes Node gives up on a connection with: its timeout check and its parser. Any other code is a bad request.
 const CLIENT_ERROR_STATUSES = Object.freeze({
   ERR_HTTP_REQUEST_TIMEOUT: HTTP_STATUS.REQUEST_TIMEOUT,
   HPE_HEADER_OVERFLOW: HTTP_STATUS.REQUEST_HEADER_FIELDS_TOO_LARGE,
@@ -65,11 +64,8 @@ const BODY_HEADERS = Object.freeze([
   HEADER.TRAILER,
 ]);
 
-// What a client sent and the raw error of AJV stay out of the log: the first is personal data, the second repeats it.
 const VALIDATION_LOG_OMITTED_KEYS = Object.freeze(['columnValue', 'schema']);
 
-// At startup, not on the first 422 or 503: a wrong value would only show as the raw fallback of the handler.
-// Retry-After is a whole number of seconds: a client ignores or misreads "1.5" and "-30".
 export function assertErrorConfig(appConfig) {
   const { maxErrors, maxValueLength, maxListLength } = appConfig?.validation ?? {};
 
@@ -120,7 +116,7 @@ function readUniqueField(request, constraint) {
     : null;
 }
 
-// The text of the database names the index, so only a developer reads it; the driver has masked the value there.
+// #core/db/error.js has masked the value in the text of the database.
 function describeUniqueViolation(dbError, request, { code, appConfig }) {
   const column = readUniqueField(request, dbError.constraint);
 
@@ -139,7 +135,6 @@ function describeUniqueViolation(dbError, request, { code, appConfig }) {
   };
 }
 
-// The headers of an unknown fault are details of it: only a refusal carries them to the client.
 function describeForeignError(error, { code, statusCode, appConfig }) {
   return {
     message: appConfig.isDev && isNonEmptyString(error?.message)
@@ -199,7 +194,7 @@ function isSendableHeader(name, value) {
 }
 
 // A header Node refuses makes writeHead throw after reply.send() has returned, where only Fastify can answer,
-// and it answers with its own body. So the ones a route left on the reply go, and those of the error are not copied.
+// and it answers with its own body.
 function dropUnsendableHeaders(reply) {
   Object.entries(reply.getHeaders())
     .filter(([name, value]) => !isSendableHeader(name, value))
@@ -220,7 +215,7 @@ function copyHeaders(headers, reply) {
 }
 
 // A writeHead that Node refused has already marked the response: the reason phrase of the first status,
-// no body after a 204 or a 304, chunked framing. The envelope goes out on that same response.
+// no body after a 204 or a 304, chunked framing.
 function reviveResponse(request, reply) {
   const { raw } = reply;
 
@@ -242,8 +237,6 @@ function dropBodyHeaders(reply) {
   BODY_HEADERS.filter((name) => reply.hasHeader(name)).forEach((name) => reply.removeHeader(name));
 }
 
-// The reply still carries what the route did to it before it failed: a serializer of its own, the caching
-// policy of the answer that never came. An error is never stored, unless the error itself says otherwise.
 function resetReply(request, reply) {
   reviveResponse(request, reply);
   reply.serializer(null);
@@ -252,7 +245,6 @@ function resetReply(request, reply) {
   reply.header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE);
 }
 
-// Without a code createEnvelope() builds a success.
 export function createFailureEnvelope(failure, requestId) {
   if (!Object.hasOwn(ERROR_CATALOG, failure?.code)) {
     throw new TypeError('createFailureEnvelope(failure, requestId) requires a failure of describeFailure(): a code of the catalog');
@@ -287,8 +279,7 @@ function sendFailure(failure, request, reply, appConfig) {
     .send(body);
 }
 
-// A route a browser comes to by a navigation, such as the callback of a sign-in, names in config.failureLocation(code,
-// request) the page that tells of its failure. On the frameworkErrors path the config of the request is empty.
+// On the frameworkErrors path the config of the request is empty.
 function findFailureLocation(request) {
   const failureLocation = request.routeOptions?.config?.failureLocation;
 
@@ -309,8 +300,6 @@ function askFailureLocation(failureLocation, code, request) {
   return location;
 }
 
-// No JSON and no header of the error: a challenge or a Retry-After speaks to an API client, and a browser follows the
-// redirect at once. The cookies the route has set stay.
 function sendFailureRedirect(location, request, reply) {
   resetReply(request, reply);
 
@@ -330,7 +319,7 @@ export function logFailure(error, failure, request) {
 }
 
 // A response that waits in a pipeline has no socket yet, and destroy() closes nothing then: when its turn
-// comes, Node writes the started head and never ends it. The socket is destroyed as soon as it is assigned.
+// comes, Node writes the started head and never ends it.
 function tearDown(raw) {
   raw.once('socket', (socket) => socket.destroy());
   raw.destroy();
@@ -392,8 +381,6 @@ function readConnectionClose(reply) {
     : {};
 }
 
-// Nothing of the failed attempt is sent but the headers given here and its Connection: close: neither its other headers
-// nor the reason phrase, the missing body and the chunked framing its writeHead left.
 function sendRawFailure(request, reply, { code, statusCode, headers }) {
   const { raw } = reply;
 
@@ -453,9 +440,8 @@ function readCookies(reply) {
     : {};
 }
 
-// The second call for one reply: an onSend hook has failed on the body of the error too. It is the server's own answer
-// that failed, so it is a 500 whatever was thrown; the cookies written by then stay, they may be those of a rotation that
-// is committed.
+// The second call for one reply: an onSend hook has failed on the body of the error too. The cookies written by then
+// stay: they may be those of a rotation that is committed.
 function answerAgain(error, request, reply) {
   answerHandlerFailure(request, reply, { ...SERVER_FAILURE, headers: readCookies(reply) });
   logHandlerFailure(request, error);
@@ -549,9 +535,7 @@ function closeClientSocket(socket, error) {
   }
 }
 
-// Node gave up on the connection, usually before there was a route, a hook or a reply: the envelope is written
-// to the socket by hand, under an id made here; a request already in its handler logs its own failure under
-// its own id. Fastify binds the handler to its instance. It is a listener of the server, so it must not throw.
+// Fastify binds the handler to its instance. It is a listener of the server, so it must not throw.
 export function handleClientError(error, socket) {
   try {
     return refuseClient(this, error, socket);

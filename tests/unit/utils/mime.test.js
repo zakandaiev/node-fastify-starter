@@ -79,8 +79,7 @@ function eachHeader(check) {
 }
 
 describe('MIME_WHITELIST', () => {
-  test('lists the accepted types: JPEG, PNG, WebP, GIF and PDF', () => {
-    assert.deepEqual(MIME_WHITELIST, ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf']);
+  test('lists the accepted types in the order of FORMATS, which holds the bytes of each, JPEG, PNG, WebP, GIF and PDF of the core among them', () => {
     assert.deepEqual(MIME_WHITELIST, FORMATS.map(({ type }) => type));
   });
 

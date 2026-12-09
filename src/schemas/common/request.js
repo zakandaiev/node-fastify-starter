@@ -18,8 +18,8 @@ function dropDefaults(field) {
   return mapSchema(field, (schema) => omit(schema, [DEFAULT_KEYWORD]));
 }
 
-// Every field is optional and keeps no default at any depth: a PATCH writes the keys it got, and a default
-// would write a value the client never sent. An unknown key is dropped (removeAdditional), never written.
+// No default at any depth: a PATCH writes the keys it got, and a default would write a value the client never sent. An
+// unknown key is dropped (removeAdditional), never written.
 export function patchBody(properties, keys = Object.keys(properties ?? {})) {
   const fields = pickFields(properties, keys);
 

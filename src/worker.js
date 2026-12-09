@@ -18,6 +18,7 @@ import { createStorage } from '#core/storage/index.js';
 import { assertUploadConfig } from '#core/upload/options.js';
 import { assertVerificationConfig } from '#core/verification/index.js';
 import { assertWorkerConfig, startWorker } from '#core/worker/index.js';
+import { APP_JOB_HANDLERS, APP_TASK_HANDLERS } from '#modules/handlers.js';
 import { mapSeries, settleAll, withTimeout } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 
@@ -33,18 +34,16 @@ const config = createConfig(initEnv());
 const args = readArgs(['port', 'host']);
 const log = createLogger(config.logger);
 
-assertWorkerConfig(config);
+assertWorkerConfig(config, { taskHandlers: APP_TASK_HANDLERS });
 assertNotificationConfig(config);
-assertScheduleConfig(config);
+assertScheduleConfig(config, { handlers: APP_JOB_HANDLERS });
 assertAlertConfig(config.alert);
 assertUploadConfig(config.upload);
 assertVerificationConfig(config);
 
-// The worker signs the client secret that revokes the grant of a deleted user: a key set wrong stops it here, as it stops
-// the API.
+// The worker signs the client secret that revokes the grant of a deleted user.
 assertOauthConfig(config.oauth);
 
-// The services of the app, made by the same factories as its plugins make them: none of them connects yet.
 const db = createDb(config.db);
 const clients = createRedisClients(config.redis, { log });
 const storage = createStorage(config.upload.storage, { baseUrl: config.app.url });
@@ -64,7 +63,6 @@ const state = {
   isStopping: false,
 };
 
-// The checks of the app and the scheduler, which is down until it has started: the health server comes before it.
 const healthRegistry = createHealthRegistry([
   ...listServiceChecks(context),
   createSchedulerCheck(() => state.scheduler, config.schedule),
@@ -102,7 +100,7 @@ async function start() {
       return false;
     }
 
-    // Redis only speeds the worker up: it starts without it, and its clients go on connecting by themselves.
+    // Not awaited: the worker starts without Redis, and its clients go on connecting by themselves.
     clients.redis.connect();
     clients.cacheRedis.connect();
 
@@ -119,8 +117,8 @@ async function start() {
       return false;
     }
 
-    state.worker = startWorker(context);
-    state.scheduler = startScheduler(context);
+    state.worker = startWorker(context, { taskHandlers: APP_TASK_HANDLERS });
+    state.scheduler = startScheduler(context, { handlers: APP_JOB_HANDLERS });
 
     const { name, version, mode } = config.app;
 
@@ -139,7 +137,6 @@ async function start() {
   }
 }
 
-// Both are told to stop at once, and a stop that fails does not cut short the wait for the other one.
 async function stopWork() {
   await settleAll([state.scheduler?.stop(), state.worker?.stop()]);
 
@@ -169,8 +166,7 @@ async function runStopStep(step) {
   return true;
 }
 
-// Each step runs, also after one that failed. A start under way ends at its next step first: what it opened by then is
-// what closes.
+// A start under way ends at its next step first: what it opened by then is what closes.
 async function stop(reason) {
   if (state.isStopping) {
     return false;

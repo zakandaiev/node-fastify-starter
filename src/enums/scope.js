@@ -2,7 +2,6 @@ export const SCOPE_ALL = '*';
 
 export const SCOPE_SEPARATOR = ':';
 
-// <resource>:* grants every action of its resource, those the catalog gains later too.
 export const SCOPE_WILDCARD = `${SCOPE_SEPARATOR}${SCOPE_ALL}`;
 
 export const SCOPE = Object.freeze({
@@ -14,8 +13,6 @@ export const SCOPE = Object.freeze({
   USERS_MANAGE: 'users:manage',
 });
 
-// What a group may hold: "*" is not here, full access is the flag of a group. The name and the description are an
-// English fallback: the frontend translates by the code.
 export const SCOPE_CATALOG = Object.freeze([
   Object.freeze({ code: SCOPE.GROUPS_ALL, name: 'Groups: everything', description: 'Every action on groups, also those added later' }),
   Object.freeze({ code: SCOPE.GROUPS_READ, name: 'Read groups', description: 'See the groups and the scopes they grant' }),
@@ -27,6 +24,5 @@ export const SCOPE_CATALOG = Object.freeze([
 
 export const SCOPE_CODES = Object.freeze(SCOPE_CATALOG.map((entry) => entry.code));
 
-// What a route may require and an API key may hold: a wildcard grants actions and is none itself, so the catalog growing
-// never widens a key.
+// A wildcard grants actions and is none itself, so the catalog growing never widens an API key.
 export const SCOPE_ACTION_CODES = Object.freeze(SCOPE_CODES.filter((code) => !code.endsWith(SCOPE_WILDCARD)));

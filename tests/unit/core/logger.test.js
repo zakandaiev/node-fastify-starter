@@ -90,7 +90,6 @@ function createTestLogger(level = 'info') {
   return { ...sink, log: createLogger({ level, stream: sink.stream }) };
 }
 
-// The start warns of its own: no provider of the tests has credentials, nobody can sign in.
 async function buildLoggedApp(sink) {
   const fastify = await buildTestApp({ logger: { level: 'info', stream: sink.stream } });
 

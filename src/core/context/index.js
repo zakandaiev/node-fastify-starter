@@ -58,7 +58,6 @@ export function getContext() {
   return context;
 }
 
-// For code that also runs where no context is, such as a listener of a socket event: null there.
 export function findContext() {
   return contextStorage.getStore() ?? null;
 }

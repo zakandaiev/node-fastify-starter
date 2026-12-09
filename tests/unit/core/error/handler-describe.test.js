@@ -40,7 +40,6 @@ const TAKEN_NAME = Object.freeze({
   operatorValue: null,
 });
 
-// The errors routes throw, made anew for each app: the same instance is thrown over HTTP and described by hand.
 const THROWN_ERRORS = Object.freeze([
   () => new DbError("Duplicate entry '***' for key 'uq_users_email'", { kind: DB_ERROR_KIND.UNIQUE, constraint: 'uq_users_email' }),
   () => new AppError(ERROR_CODE.RATE_LIMIT_ERROR, { data: { waitMs: 3000 }, headers: { 'retry-after': '3' } }),
@@ -48,7 +47,6 @@ const THROWN_ERRORS = Object.freeze([
   () => new Error(`The value "${SECRET_VALUE}" cannot be converted`),
 ]);
 
-// As a socket meets data its message schema refuses: the JSON validator of the app, the schema prepared as a route's.
 function createDataError(data) {
   const validate = buildValidator()({ schema: addFiniteGuards(gateExpensiveKeywords(BODY_SCHEMA)) });
 

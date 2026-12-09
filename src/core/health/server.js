@@ -66,7 +66,6 @@ function answer(response, statusCode, body) {
   return true;
 }
 
-// The envelopes of the routes of the app, without the id of a request: this server gives none.
 function answerResult(response, result) {
   return isHealthPassing(result)
     ? answer(response, HTTP_STATUS.OK, JSON.stringify(createEnvelope({ data: result })))
@@ -121,9 +120,6 @@ function close(server, state) {
   return state.closing;
 }
 
-// The health server of a process without Fastify, such as the worker. Without a registry it answers only whether the
-// process is alive; with one it also answers /ready and a route for each check, as the app does. Resolves once it
-// listens, and rejects when it cannot, such as on a port that is taken.
 export async function startHealthServer(options) {
   assertOptions(options);
 

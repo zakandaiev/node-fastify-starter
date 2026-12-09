@@ -6,9 +6,6 @@ function assertWindows(windows, signature) {
   }
 }
 
-// A fixed window for each key: the first max events of a window pass, and the rest of it is counted. An event that
-// passes takes the count of those held back since the last one that passed. The caller owns the map, its keys and its
-// clock.
 export function takeWindowSlot(windows, key, { windowMs, now, max = 1 } = {}) {
   assertWindows(windows, 'takeWindowSlot(windows, key, { windowMs, now, max })');
 
@@ -34,7 +31,6 @@ export function takeWindowSlot(windows, key, { windowMs, now, max = 1 } = {}) {
   return { isAllowed: true, suppressedCount: entry?.suppressedCount ?? 0 };
 }
 
-// Counts into a window without opening it: the next event that passes takes the count with its own.
 export function addWindowCount(windows, key, count) {
   assertWindows(windows, 'addWindowCount(windows, key, count)');
 

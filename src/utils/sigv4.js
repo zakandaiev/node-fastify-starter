@@ -124,7 +124,6 @@ function toCanonicalPath(pathname, usage) {
   return segments.map((segment) => encodeUrlComponent(segment, STRICT)).join(PATH_SEPARATOR);
 }
 
-// The base of every address of a store: a path the signer refuses would fail each call, so it is refused at the start.
 export function isS3Endpoint(value) {
   if (!isBaseUrl(value)) {
     return false;
@@ -185,7 +184,6 @@ function readCanonicalHeaders(headers) {
   };
 }
 
-// Printable ASCII without a space or "/": each part rides in the credential scope, which "/" divides.
 export function isCredentialScopePart(value) {
   return isHeaderToken(value) && !value.includes(SCOPE_SEPARATOR);
 }

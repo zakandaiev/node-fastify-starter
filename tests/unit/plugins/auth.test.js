@@ -67,7 +67,6 @@ const OUT_OF_REACH = 'has security: { auth: true } and is out of reach of the au
 const DATABASE_CONNECTION_TITLE = 'Database connection failed';
 const REFUSED_CODE = 'ECONNREFUSED';
 
-// Long enough for a second alert to reach the receiver: what is not there by then was never sent.
 const SETTLE_MS = 300;
 
 function buildGuardAfter(t, useEarlier) {
@@ -410,8 +409,6 @@ describe('auth plugin: a route that is not guarded', () => {
     const onRequest = [leaveName([], 'own')];
     const seen = {};
 
-    // Added after the plugins, it runs behind the hook of the guard and sees what that one has left. The hooks of the other
-    // plugins (compress, the limiter) are not its matter.
     fastify.addHook('onRoute', (routeOptions) => {
       if (routeOptions.method === 'GET') {
         seen[routeOptions.url] = (routeOptions.onRequest ?? []).filter((hook) => hook === onRequest[0] || hook === authenticate);

@@ -8,7 +8,7 @@ import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { UPSTREAM_FAILURE } from '#enums/upstream-failure.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import {
   createFcmReceiver,
@@ -48,6 +48,7 @@ const TYPE = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
 
 const UUID_HYPHENS_REGEXP = /-/g;
 const SITE_URL = `https://app.test${SITE_PATH}`;
+const FRONTEND_URL = `https://www.app.test${SITE_PATH}`;
 
 const MESSAGING_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 const TOKEN_AUDIENCE = 'https://oauth2.googleapis.com/token';
@@ -85,8 +86,6 @@ function createSubscription(token = REGISTRATION_TOKEN) {
   };
 }
 
-// Answers each path with what answer(n) gives for its n-th call, counted from 1 for each path apart; null is the default
-// of the receiver.
 function answerFcm({ token = () => null, send = () => null } = {}) {
   const counts = { token: 0, send: 0 };
 
@@ -154,7 +153,6 @@ function readSentMessage(receiver, index = 0) {
   return receiver.findSends()[index].body.message;
 }
 
-// The clock the life of a token goes by.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 
@@ -180,7 +178,6 @@ function tokenWayFailureOf(reason, code) {
   return wayFailureOf(reason, code, TOKEN_SERVICE);
 }
 
-// An INVALID_ARGUMENT whose text quotes what the send carried, as an echo of a field would.
 function refuseEcho() {
   return refuseFcmCall(400, 'INVALID_ARGUMENT', `Invalid registration ${REGISTRATION_TOKEN} for "${TITLE}": ${BODY}`, [{
     '@type': 'type.googleapis.com/google.rpc.BadRequest',
@@ -438,6 +435,17 @@ describe('fcmProvider.send(): the message', () => {
     assert.equal(Object.hasOwn(plain.webpush, 'fcm_options'), false);
     assert.deepEqual(bare.data, { type: TYPE });
     assert.equal(Object.hasOwn(bare.webpush, 'fcm_options'), false);
+  });
+
+  test('points the url of the data and the link of a web push to the page on the host of the frontend under APP_SITE_HOST, not on that of the API', async (t) => {
+    const { receiver, send } = await openFcm(t, answerFcm(), { env: SITE_TEST_ENV });
+
+    await send();
+
+    const { data, webpush } = readSentMessage(receiver);
+
+    assert.deepEqual(data, { type: TYPE, url: FRONTEND_URL });
+    assert.deepEqual(webpush.fcm_options, { link: FRONTEND_URL });
   });
 
   test('gives null for the name of the message of an answer without one', async (t) => {

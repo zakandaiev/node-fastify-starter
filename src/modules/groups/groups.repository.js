@@ -127,7 +127,6 @@ export async function updateGroupFields(id, fields) {
   return updated;
 }
 
-// The scopes live in a table of their own: the time of their change is set on the group by hand.
 export async function touchGroup(id) {
   await createQuery(TOUCH_SQL, { id }).cache({ tables: [TABLE.GROUPS] }).execute();
 

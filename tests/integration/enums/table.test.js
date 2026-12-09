@@ -10,7 +10,6 @@ import { describe, test } from 'node:test';
 
 const MIGRATIONS_TABLE = '_migrations';
 
-// The rules by which the server changes the rows of a key itself when the row they reference goes or changes.
 const CHANGING_RULES = Object.freeze(['CASCADE', 'SET NULL']);
 const REFERENCE_SEPARATOR = ', ';
 const NAME_SEPARATOR = '.';
@@ -23,7 +22,6 @@ function isChanging(foreignKey) {
   return CHANGING_RULES.includes(foreignKey.onDelete) || CHANGING_RULES.includes(foreignKey.onUpdate);
 }
 
-// readStructure() spells a reference inside the database as <table>.<column>, one for each column of the key.
 function readReferencedTable(foreignKey) {
   const [first] = foreignKey.references.split(REFERENCE_SEPARATOR);
 
@@ -39,7 +37,6 @@ function readDependents(tables) {
     .map(([referenced, grouped]) => [referenced, unique(grouped.map(([, table]) => table)).toSorted()]));
 }
 
-// readStructure() spells the columns of an index as "avatar_key, id", a part with a prefix or DESC after its name.
 function isFirstInIndex(indexes, column) {
   return Object.values(indexes).some((index) => INDEX_COLUMN_REGEXP.exec(index.columns)[0] === column);
 }

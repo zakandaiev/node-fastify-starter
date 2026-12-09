@@ -3,8 +3,6 @@ import { DEPTH_PLACEHOLDER } from '#utils/sensitive.js';
 import { isArray, isBoolean, isString } from '#utils/type.js';
 import { isDate } from 'node:util/types';
 
-// No key of a plain object starts with this character on its own: an object whose only key it is holds a value
-// JSON has no type for, and an own key that starts with it is written with one more in front.
 const TAG = String.fromCharCode(0);
 const ESCAPED_TAG = `${TAG}${TAG}`;
 
@@ -128,7 +126,6 @@ function nameNumber(value) {
     : String(value);
 }
 
-// An invalid date has no time to write: null stands for it.
 function toTime(date) {
   const time = date.getTime();
 
@@ -226,9 +223,6 @@ const JSON_FORMAT = Object.freeze({
   circularMessage: `${SIGNATURE} cannot keep a circular structure`,
 });
 
-// JSON text that gives back what it was made of: a Date stays a Date, a Buffer a Buffer, and undefined, a BigInt,
-// NaN, Infinity and -0 keep their type. A class instance, a Map or a typed array other than Buffer is refused,
-// not flattened into a plain object.
 export function serializeValue(value) {
   return writeValueText(value, JSON_FORMAT);
 }
@@ -275,9 +269,7 @@ function createTreeReplacer() {
   return toTreeValue;
 }
 
-// What JSON keeps of a value, as a tree of its own: no class instance, no reference met twice, a bigint as its text
-// and a lone surrogate, which a JSON column of the database refuses, as U+FFFD. A cycle throws, unless the ceiling of
-// the depth cuts it first.
+// A JSON column of the database refuses a lone surrogate: the tree holds U+FFFD in its place.
 export function toJsonTree(value) {
   return JSON.parse(JSON.stringify(value, createTreeReplacer()) ?? NO_JSON);
 }
@@ -431,8 +423,6 @@ function restoreSlot(container, key, pending) {
   return true;
 }
 
-// The parsed tree is rewritten in place over an explicit stack. Anything serializeValue() would not have written
-// is refused, not guessed at.
 export function deserializeValue(text) {
   if (!isString(text)) {
     throw new TypeError('deserializeValue(text) requires a string');

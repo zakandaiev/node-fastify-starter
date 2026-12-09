@@ -10,7 +10,6 @@ import { setTelegramWebhook } from '#modules/users/telegram.service.js';
 const LABEL = 'Telegram webhook';
 const HTTPS = 'https';
 
-// The verdict lines are the output; a call that failed on its way writes its own line.
 const LOG_LEVEL = 'warn';
 
 const EXIT_OK = 0;
@@ -37,7 +36,6 @@ function describeAnswer({
     : `❌ ${LABEL} not set: Telegram answered ${status} ${JSON.stringify(answer)}`;
 }
 
-// Gives Telegram the address of the route and its secret, for real: once per deploy whose address or bot token changed.
 export async function runTelegramWebhook({ readConfig, print = console.log } = {}) {
   try {
     const config = readConfig();

@@ -8,7 +8,8 @@ import { TELEGRAM_MAX_LENGTH } from '#core/telegram/bot-api.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
+import { hasCode, UNKNOWN_REGIONAL_LOCALE } from '#root/tests/helper/notification.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { isFunction, isNonEmptyString, isObject } from '#utils/type.js';
 import { isSafeRedirectPath } from '#utils/validate.js';
@@ -29,9 +30,8 @@ const CHANNELS = Object.freeze(Object.values(NOTIFICATION_CHANNEL));
 const LOCALES = Object.freeze(Object.values(LOCALE));
 const KYIV = 'Europe/Kyiv';
 
-// The channels each type is written for: another one gives null, and notify() writes no row of it.
 const SECURITY_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL, NOTIFICATION_CHANNEL.TELEGRAM, NOTIFICATION_CHANNEL.PUSH]);
-const TYPE_CHANNELS = freezeDeep({
+const CORE_TYPE_CHANNELS = freezeDeep({
   [NOTIFICATION_TYPE.USER_WELCOME]: [NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.EMAIL],
   [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: SECURITY_CHANNELS,
   [NOTIFICATION_TYPE.USER_VERIFY_EMAIL]: [NOTIFICATION_CHANNEL.EMAIL],
@@ -43,9 +43,10 @@ const TYPE_CHANNELS = freezeDeep({
   [NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE]: [NOTIFICATION_CHANNEL.WEB],
   [NOTIFICATION_TYPE.USER_API_KEY_CREATED]: SECURITY_CHANNELS,
 });
+const CORE_TYPES = Object.freeze(Object.keys(CORE_TYPE_CHANNELS));
 
-// A message of these is a code: a payload without it, such as that of a row past its final status, has nothing to send.
-const CODE_TYPES = Object.freeze([NOTIFICATION_TYPE.USER_VERIFY_EMAIL, NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
+const CODE_TYPES = Object.freeze(TYPES.filter((type) => hasCode(NOTIFICATION_TEMPLATES[type]?.example)));
+const CORE_CODE_TYPES = Object.freeze([NOTIFICATION_TYPE.USER_VERIFY_EMAIL, NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
 const ADDRESSABLE_TYPES = Object.freeze([
   NOTIFICATION_TYPE.USER_VERIFY_EMAIL,
   NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
@@ -59,10 +60,8 @@ const ESCAPED_PROVIDER = '&lt;b&gt;Acme &amp; &quot;Co&quot;&lt;/b&gt;';
 
 const CODE = '048213';
 
-// What a value left out of a payload would print if a template wrote it as it is.
 const LEAKED_VALUES = Object.freeze(['undefined', 'null', 'NaN', '[object Object]', 'Invalid Date']);
 
-// Every field a template reads, each of a type it does not expect; the second also carries a code a type of a code sends.
 const MISSHAPEN = freezeDeep({
   firstName: 42,
   providerName: {},
@@ -144,17 +143,16 @@ function readJsonBytes(message) {
   return Buffer.byteLength(JSON.stringify(message));
 }
 
-function hasCode(payload) {
-  return isNonEmptyString(payload?.secret?.code);
+function readChannels(type) {
+  return CORE_TYPE_CHANNELS[type] ?? CHANNELS.filter((channel) => isFunction(NOTIFICATION_TEMPLATES[type]?.[channel]));
 }
 
 function listRendered(type, payload) {
   return CODE_TYPES.includes(type) && !hasCode(payload)
     ? []
-    : TYPE_CHANNELS[type];
+    : readChannels(type);
 }
 
-// An SMS is all headline: its one text is what a locked phone shows.
 function readHeadline(message) {
   return message.title ?? message.subject ?? message.text;
 }
@@ -239,24 +237,24 @@ function listParagraphs(text) {
 }
 
 describe('NOTIFICATION_TEMPLATES', () => {
-  test('has a template for every NOTIFICATION_TYPE, and nothing else', () => {
+  test('has a template for every NOTIFICATION_TYPE, and nothing else, the types of the core among them', () => {
     assert.deepEqual(Object.keys(NOTIFICATION_TEMPLATES).sort(), [...TYPES].sort());
-    assert.deepEqual(Object.keys(TYPE_CHANNELS).sort(), [...TYPES].sort());
+    assert.deepEqual(CORE_TYPES.filter((type) => !TYPES.includes(type)), []);
   });
 
   test('gives each template an example payload and a function for each channel it is written for, and none for another: user.verify_email is an email alone, user.email_undeliverable and user.telegram_undeliverable notices of the inbox alone, user.verify_phone an SMS alone', () => {
     Object.entries(NOTIFICATION_TEMPLATES).forEach(([type, template]) => {
       assert.equal(isObject(template.example), true, type);
-      assert.deepEqual(CHANNELS.filter((channel) => isFunction(template[channel])), TYPE_CHANNELS[type], type);
+      assert.deepEqual(CHANNELS.filter((channel) => isFunction(template[channel])), readChannels(type), type);
     });
   });
 
-  test('gives a template whose message is a code an example that carries one', () => {
-    CODE_TYPES.forEach((type) => assert.equal(hasCode(NOTIFICATION_TEMPLATES[type].example), true, type));
+  test('gives the templates of the core whose message is a code, user.verify_email and user.verify_phone, an example that carries one', () => {
+    assert.deepEqual(CORE_TYPES.filter((type) => CODE_TYPES.includes(type)), CORE_CODE_TYPES);
   });
 
-  test('lets only the codes of an address and the change of an address or a chat go to an address of their own: isAddressable is true for user.verify_email, user.email_changed, user.verify_phone and user.telegram_unlinked alone', () => {
-    assert.deepEqual(TYPES.filter((type) => NOTIFICATION_TEMPLATES[type].isAddressable === true), ADDRESSABLE_TYPES);
+  test('lets only the codes of an address and the change of an address or a chat, of the types of the core, go to an address of their own: isAddressable is true for user.verify_email, user.email_changed, user.verify_phone and user.telegram_unlinked alone', () => {
+    assert.deepEqual(CORE_TYPES.filter((type) => NOTIFICATION_TEMPLATES[type].isAddressable === true), ADDRESSABLE_TYPES);
   });
 
   test('findNotificationTemplate() finds a template by its type and nothing by any other key', () => {
@@ -271,7 +269,7 @@ describe('renderNotification(): every template', () => {
   TYPES.forEach((type) => {
     LOCALES.forEach((locale) => {
       test(`renders ${type} in "${locale}" from its example: a message of each channel it is written for, and null of another`, () => {
-        assertRendered(type, NOTIFICATION_TEMPLATES[type].example, { channels: TYPE_CHANNELS[type], locale, label: `${type} ${locale}` });
+        assertRendered(type, NOTIFICATION_TEMPLATES[type].example, { channels: readChannels(type), locale, label: `${type} ${locale}` });
       });
     });
 
@@ -282,7 +280,7 @@ describe('renderNotification(): every template', () => {
     test(`writes ${type} in a language of its own for each locale`, () => {
       const { example } = NOTIFICATION_TEMPLATES[type];
 
-      TYPE_CHANNELS[type].forEach((channel) => {
+      readChannels(type).forEach((channel) => {
         const messages = LOCALES.map((locale) => render({
           type,
           channel,
@@ -310,7 +308,7 @@ describe('renderNotification(): the locale and the zone', () => {
     const ukrainian = renderEmail(NOTIFICATION_TYPE.USER_WELCOME, payload, LOCALE.UK);
 
     assert.deepEqual(renderEmail(NOTIFICATION_TYPE.USER_WELCOME, payload, 'uk-UA'), ukrainian);
-    assert.deepEqual(renderEmail(NOTIFICATION_TYPE.USER_WELCOME, payload, 'de-DE'), english);
+    assert.deepEqual(renderEmail(NOTIFICATION_TYPE.USER_WELCOME, payload, UNKNOWN_REGIONAL_LOCALE), english);
     assert.deepEqual(renderEmail(NOTIFICATION_TYPE.USER_WELCOME, payload, null), english);
   });
 
@@ -665,13 +663,28 @@ describe('user.verify_phone', () => {
     });
   });
 
+  test('binds the code under APP_SITE_HOST to the hostname of the frontend, whose page asks for it, not to the API, and names no port', () => {
+    const cases = [
+      [SITE_TEST_ENV, '@www.app.test'],
+      [{ APP_HOST: 'localhost:4173', APP_SITE_HOST: 'localhost:5173' }, '@localhost'],
+    ];
+
+    cases.forEach(([env, origin]) => {
+      LOCALES.forEach((locale) => {
+        const { text } = renderPhoneCode(locale, { APP_NAME_FORMATTED: SHORT_NAME, ...env });
+
+        assert.equal(text.split('\n').at(-1), `${origin} #${CODE}`, `${locale} ${env.APP_SITE_HOST}`);
+      });
+    });
+  });
+
   test('names the app and asks to share the code with nobody, in the language of the recipient', () => {
     const env = { APP_NAME_FORMATTED: SHORT_NAME };
 
     assert.deepEqual(renderPhoneCode(LOCALE.EN, env), { text: `${CODE} is your Acme code. Do not share it.\n\n@${HOST} #${CODE}` });
     assert.deepEqual(renderPhoneCode(LOCALE.UK, env), { text: `${CODE} — ваш код Acme. Нікому його не кажіть.\n\n@${HOST} #${CODE}` });
     assert.deepEqual(renderPhoneCode('uk-UA', env), renderPhoneCode(LOCALE.UK, env));
-    assert.deepEqual(renderPhoneCode('de-DE', env), renderPhoneCode(LOCALE.EN, env));
+    assert.deepEqual(renderPhoneCode(UNKNOWN_REGIONAL_LOCALE, env), renderPhoneCode(LOCALE.EN, env));
   });
 
   test('cuts the name of the app to fit one segment of 70 characters and keeps the line of the origin', () => {
@@ -950,10 +963,8 @@ describe('user.api_key_created', () => {
 });
 
 describe('renderNotification(): every Telegram message', () => {
-  const TELEGRAM_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.TELEGRAM));
+  const TELEGRAM_TYPES = TYPES.filter((type) => readChannels(type).includes(NOTIFICATION_CHANNEL.TELEGRAM));
 
-  // The page where the reader acts on the message: the sessions for a change somebody else may have made, the settings
-  // of the notifications for the chat itself.
   const TITLE_PATHS = Object.freeze({
     [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: SESSIONS_PATH,
     [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: SESSIONS_PATH,
@@ -973,8 +984,8 @@ describe('renderNotification(): every Telegram message', () => {
     }), config).text;
   }
 
-  test('is written for the security notices of an account: a new sign-in method, a changed email, a linked chat, an unlinked one and a new API key', () => {
-    assert.deepEqual(TELEGRAM_TYPES, [
+  test('is written, of the types of the core, for the security notices of an account: a new sign-in method, a changed email, a linked chat, an unlinked one and a new API key', () => {
+    assert.deepEqual(CORE_TYPES.filter((type) => TELEGRAM_TYPES.includes(type)), [
       NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
       NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
       NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
@@ -983,12 +994,16 @@ describe('renderNotification(): every Telegram message', () => {
     ]);
   });
 
-  test('opens with its title in bold, a link to the page of the site where the reader acts on it, in every language', () => {
+  test('opens with its title in bold, a link to a page of the site, for a type of the core the page where the reader acts on it, in every language', () => {
     TELEGRAM_TYPES.forEach((type) => {
+      const start = Object.hasOwn(TITLE_PATHS, type)
+        ? `<b><a href="${SITE_URL}${TITLE_PATHS[type]}">`
+        : `<b><a href="${SITE_URL}${HOME_PATH}`;
+
       LOCALES.forEach((locale) => {
         const text = renderOn(HOST, type, locale);
 
-        assert.equal(text.startsWith(`<b><a href="${SITE_URL}${TITLE_PATHS[type]}">`), true, `${type} ${locale}: ${text}`);
+        assert.equal(text.startsWith(start), true, `${type} ${locale}: ${text}`);
         assert.match(text, /^<b><a href="[^"]+">[^<]+<\/a><\/b>\n\n[^<]+$/, `${type} ${locale}`);
       });
     });
@@ -1006,7 +1021,7 @@ describe('renderNotification(): every Telegram message', () => {
 });
 
 describe('renderNotification(): every push', () => {
-  const PUSH_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.PUSH));
+  const PUSH_TYPES = TYPES.filter((type) => readChannels(type).includes(NOTIFICATION_CHANNEL.PUSH));
   const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
   const CHANGED = NOTIFICATION_TYPE.USER_EMAIL_CHANGED;
   const KEY_CREATED = NOTIFICATION_TYPE.USER_API_KEY_CREATED;
@@ -1014,7 +1029,6 @@ describe('renderNotification(): every push', () => {
   const IP = '203.0.113.7';
   const KEY_NAME = 'Security: call +1 202 555 0100 now';
 
-  // A lock screen shows a push, and FCM and APNs read it in clear: these fields of a payload never reach it.
   const HIDDEN_FIELDS = freezeDeep({
     [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: ['ip'],
     [NOTIFICATION_TYPE.USER_EMAIL_CHANGED]: ['email', 'ip'],
@@ -1026,12 +1040,12 @@ describe('renderNotification(): every push', () => {
   const UKRAINIAN_LETTER = 'ж';
   const UKRAINIAN_LETTER_BYTES = Buffer.byteLength(UKRAINIAN_LETTER);
 
-  test('is written for the security notices of an account alone: never the welcome, a code or a notice of the inbox', () => {
-    assert.deepEqual(PUSH_TYPES, Object.keys(HIDDEN_FIELDS));
+  test('is written, of the types of the core, for the security notices of an account alone: never the welcome, a code or a notice of the inbox', () => {
+    assert.deepEqual(CORE_TYPES.filter((type) => PUSH_TYPES.includes(type)), Object.keys(HIDDEN_FIELDS));
   });
 
-  test('says what the inbox says of the payload without the fields that name a contact, an address of a request or a text a person typed, in every language', () => {
-    PUSH_TYPES.forEach((type) => {
+  test('says what the inbox says of the payload without the fields that name a contact, an address of a request or a text a person typed, for each type of the core, in every language', () => {
+    Object.keys(HIDDEN_FIELDS).forEach((type) => {
       const { example } = NOTIFICATION_TEMPLATES[type];
 
       LOCALES.forEach((locale) => {
@@ -1088,7 +1102,7 @@ describe('renderNotification(): every push', () => {
 });
 
 describe('renderNotification(): one segment for every SMS', () => {
-  const SMS_TYPES = TYPES.filter((type) => TYPE_CHANNELS[type].includes(NOTIFICATION_CHANNEL.SMS));
+  const SMS_TYPES = TYPES.filter((type) => readChannels(type).includes(NOTIFICATION_CHANNEL.SMS));
   const LONG_ENV = Object.freeze({
     APP_NAME_FORMATTED: 'Northwind Customer Portal for Partners, Suppliers and Every Reseller of Them',
     APP_HOST: 'notifications.eu-central-1.example-company.com',
@@ -1100,8 +1114,8 @@ describe('renderNotification(): one segment for every SMS', () => {
     LONG_ENV,
   ]);
 
-  test('has a template that sends an SMS', () => {
-    assert.deepEqual(SMS_TYPES, [NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
+  test('has one template of the core that sends an SMS, user.verify_phone', () => {
+    assert.deepEqual(CORE_TYPES.filter((type) => SMS_TYPES.includes(type)), [NOTIFICATION_TYPE.USER_VERIFY_PHONE]);
   });
 
   test('gives a template of a code an example of the longest payload it sends: a code of the full length', () => {

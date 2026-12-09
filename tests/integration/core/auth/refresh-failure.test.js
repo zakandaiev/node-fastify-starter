@@ -67,7 +67,6 @@ const LATE_REQUEST = Object.freeze({ headers: Object.freeze({ [HEADER.USER_AGENT
 const SHORT_TIMEOUT = '0.3s';
 const TIMEOUT = '1s';
 
-// Below every limit a test leaves as it is.
 const PROMPT_MS = 2500;
 
 // A timer may fire a little before its time by the other clock.
@@ -76,27 +75,22 @@ const TIMER_SLACK_MS = 5;
 // The server counts the wait for a lock in whole seconds.
 const LOCK_WAIT = Object.freeze({ lockWaitTimeout: '1s' });
 
-// The start refuses a deadline of the rotation that the wait for a lock would reach first.
 const ROTATE_TIMEOUT = '2s';
 
 const POOL_OF_ONE = Object.freeze({ connectionLimit: 1 });
 
-// The first moments at which a refresh asks about its client: the third is behind Redis.
 const ASK = Object.freeze({ BEFORE_UPDATE: 1, BEHIND_UPDATE: 2 });
 
 const LOCK_WAIT_CODE = 'ER_LOCK_WAIT_TIMEOUT';
 
-// A few sessions at the server for each of them.
 const CONCURRENT_TESTS = 3;
 
-// A call that must settle and does not is a test that never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 15000;
 
 const MS_IN_SECOND = 1000;
 
 const SCOPES_READ = `FROM ${TABLE.USER_GROUPS}`;
 
-// What a rotation that has been taken back leaves as it was.
 const TOKEN_COLUMNS = Object.freeze(['refresh_token_hash', 'expires_at', 'revoked_at']);
 
 const AUDIT_IPS_SQL = 'SELECT ip FROM audit_logs WHERE entity_id = :sid';
@@ -139,7 +133,6 @@ async function countAudits(sid) {
   return total;
 }
 
-// An hour less to live than a rotation gives: the end of the row is told from that of the next pair.
 async function openSession(fastify) {
   const { userId, sid, issued } = await signIn(fastify);
 
@@ -150,7 +143,6 @@ async function openSession(fastify) {
   };
 }
 
-// The token is the one that has been replaced.
 async function openReplaced(fastify) {
   const { sid, issued } = await signIn(fastify);
   const current = await refreshIn(fastify, issued.refreshToken);
@@ -160,7 +152,6 @@ async function openReplaced(fastify) {
   };
 }
 
-// What became of each UPDATE of a session the app has sent: the code it failed with, or the rows it has changed.
 function readUpdates(sink) {
   return sink.lines
     .filter((line) => line.sql?.includes('UPDATE sessions'))
@@ -247,7 +238,6 @@ function findUpdate(sid) {
   return findRunning(`UPDATE sessions%${sid}`);
 }
 
-// A refresh on a connection of its own, which its client can close: the server knows by the time leave() resolves.
 async function connectClient(t, fastify, token) {
   const gone = Promise.withResolvers();
 
@@ -281,8 +271,6 @@ function waitForFailure(sink) {
   return waitFor(() => findLogLines(sink, REQUEST_FAILED_MESSAGE)[0], 'the request to fail');
 }
 
-// A client that has gone by the second ask. At the ask of this number the one connection of the pool goes to the gate:
-// the UPDATE that is next waits in the queue until the test opens it.
 function createLeaver(fastify, gate, blockedAsk) {
   const leaver = { askCount: 0, busy: null };
 
@@ -310,7 +298,6 @@ describe('refreshSession with a database it cannot read', { skip: testDb.skip },
     ['does not let the app in', () => ({ APP_DATABASE_PASSWORD: 'a-password-nobody-set' }), { code: 'ER_ACCESS_DENIED_ERROR', isConnectFailure: true }],
   ];
 
-  // The read of the session joins the users.
   const READS = [
     ['session', TABLE.USERS],
     ['scopes', TABLE.USER_GROUPS],
@@ -536,7 +523,6 @@ describe('refreshSession before its UPDATE', { skip: testDb.skip }, () => {
     const session = await openSession(fastify);
     const started = {};
 
-    // The last thing before the UPDATE: the one connection of the pool is taken there.
     function isAbandoned() {
       started.busy = fastify.db.query(gate.statement);
 
@@ -772,7 +758,6 @@ describe('refreshSession when a wait runs out', { skip: testDb.skip, concurrency
     const session = await openSession(fastify);
     const started = {};
 
-    // The connection that is open goes to another statement, and the database answers no new one.
     function isAbandoned() {
       started.busy = fastify.db.query('SELECT 1 AS alive');
       proxy.freeze();
@@ -795,7 +780,6 @@ describe('refreshSession when a wait runs out', { skip: testDb.skip, concurrency
     const session = await openSession(fastify);
     const started = {};
 
-    // The first ask comes when every read is done and the UPDATE is next.
     function isAbandoned() {
       if (!started.joining) {
         proxy.freeze();

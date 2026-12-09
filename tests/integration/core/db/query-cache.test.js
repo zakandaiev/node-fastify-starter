@@ -9,6 +9,7 @@ import { HTTP_STATUS } from '#enums/http-status.js';
 import { SCOPE } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
+import { toBumps } from '#root/tests/helper/cache.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis } from '#root/tests/helper/redis.js';
@@ -51,27 +52,10 @@ const SLUG_SORT = Object.freeze({
     isDefault: true,
   }],
 });
-const USERS_REACH = Object.freeze({
-  [TABLE.USERS]: 1,
-  [TABLE.USER_IDENTITIES]: 1,
-  [TABLE.USER_GROUPS]: 1,
-  [TABLE.SESSIONS]: 1,
-  [TABLE.NOTIFICATIONS]: 1,
-  [TABLE.TASKS]: 1,
-  [TABLE.VERIFICATION_CODES]: 1,
-  [TABLE.SIGN_IN_CODES]: 1,
-  [TABLE.API_KEYS]: 1,
-  [TABLE.API_KEY_SCOPES]: 1,
-  [TABLE.PUSH_SUBSCRIPTIONS]: 1,
-  [TABLE.PROVIDER_TOKENS]: 1,
-});
-const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 
-// The JSON check of the server keeps it and JSON.parse refuses it: the driver fails a statement that has run.
+// The JSON check of the server keeps it and JSON.parse refuses it.
 const UNREADABLE_PROFILE = '[1e]';
 
-// A hundred million rows: far longer than the limit of the test, which the server checks while it reads them, and
-// still over within seconds when a regression drops the limit, instead of holding the run for hours.
 const HEAVY_SQL = 'SELECT COUNT(*) AS total FROM seq_1_to_100000 a JOIN seq_1_to_1000 b';
 const SLOW_SQL = 'SELECT SLEEP(0.3) AS waited';
 const STATEMENT_TIMEOUT = '0.1s';
@@ -79,15 +63,12 @@ const RETRY_AFTER = '60';
 
 let markerCount = 0;
 
-// A prefix of slugs no other test of the file uses: the groups of one test, and what is cached of them,
-// must not answer the next.
 function nextMarker(name) {
   markerCount += 1;
 
   return `${name}-${markerCount}-`;
 }
 
-// The context of a request: a pool of the database of the file and the cache Redis of the file.
 function openWithDatabase(pool = testDb) {
   const context = createContext({ ...testRedis.context, db: pool.db });
 
@@ -102,7 +83,6 @@ function insertGroup(slug, name) {
   return testDb.readRows(INSERT_GROUP_SQL, { slug, name });
 }
 
-// A statement of the pool alone bumps no version: the cache does not learn of this change.
 function renameUnseen(slug, name) {
   return testDb.readRows(RENAME_SQL, { slug, name });
 }
@@ -117,7 +97,6 @@ async function readVersions() {
   return Object.fromEntries(TABLE_NAMES.map((table, index) => [table, Number(versions[index])]));
 }
 
-// The tables of TABLE whose version fn has moved, each with how far: the others stayed as they were.
 async function listBumped(fn) {
   const start = await readVersions();
 
@@ -142,7 +121,6 @@ function renameGroup(slug, name) {
   return createQuery(RENAME_SQL, { slug, name }).cache({ tables: [TABLE.GROUPS] });
 }
 
-// A group with a scope and a member, written by the pool alone: the cache learns of none of it.
 async function insertGroupWithMember(marker) {
   const groupId = uuidv7();
   const userId = uuidv7();
@@ -180,7 +158,6 @@ describe('createQuery and the cache', { skip: testRedis.skip || testDb.skip }, (
     return readCached(TABLE.USER_GROUPS, MEMBER_IDS_SQL, { groupId }, 'userId');
   }
 
-  // The versions are there before the first read: a read of a table that has none yet goes to the database uncached.
   before(async () => {
     await up();
     run = openWithDatabase();
@@ -282,7 +259,7 @@ describe('createQuery and the cache', { skip: testRedis.skip || testDb.skip }, (
       assert.equal((await execute(createQuery(DELETE_GROUP_SQL, { groupId }).cache({ tables: [TABLE.GROUPS] }))).affectedRows(), 1);
     });
 
-    assert.deepEqual(bumps, GROUPS_REACH);
+    assert.deepEqual(bumps, toBumps([TABLE.GROUPS]));
     assert.deepEqual([await readScopes(groupId), await readMemberIds(groupId)], [[], []]);
   });
 
@@ -314,7 +291,7 @@ describe('createQuery and the cache', { skip: testRedis.skip || testDb.skip }, (
       assert.equal((await execute(createQuery(DELETE_USER_SQL, { userId }).cache({ tables: [TABLE.USERS] }))).affectedRows(), 1);
     });
 
-    assert.deepEqual(bumps, USERS_REACH);
+    assert.deepEqual(bumps, toBumps([TABLE.USERS]));
     assert.deepEqual([await readIdentityIds(), await readAuditIds()], [[], [firstAudit]]);
     assert.deepEqual(await testDb.readRows('SELECT actor_id FROM audit_logs WHERE id IN (:ids)', { ids: [firstAudit, secondAudit] }), [{ actor_id: userId }, { actor_id: userId }]);
 
@@ -333,7 +310,7 @@ describe('createQuery and the cache', { skip: testRedis.skip || testDb.skip }, (
       (error) => error.code === DUPLICATE_COLUMN_CODE && error.isExecuted === true,
     ));
 
-    assert.deepEqual(bumps, GROUPS_REACH);
+    assert.deepEqual(bumps, toBumps([TABLE.GROUPS]));
     assert.deepEqual([await readScopes(groupId), await readMemberIds(groupId)], [[], []]);
   });
 

@@ -62,19 +62,14 @@ const ROW_IS_REFERENCED = 1451;
 const ONE_CONNECTION_LIMIT = 'MAX_USER_CONNECTIONS 1';
 const LIMIT_REACHED_REGEXP = /'max_user_connections' resource \(current value: 1\)/;
 
-// What the list of sessions says of one that waits for a lock it has asked GET_LOCK() for.
 const LOCK_WAIT_STATE = 'User lock';
 
-// How long a session that only names a gate in its statement stays listed beside the one that waits at it.
 const TALK_SECONDS = 2;
 const ADD_NOTE_SQL = 'ALTER TABLE teams ADD COLUMN note INT NULL';
 
-// A wait at a gate that tells how it ended. Cut by KILL as soon as the session is found: no test waits this
-// long, the limit only ends a wait that was not cut.
 const HELD_SQL = 'SELECT GET_LOCK(:name, :seconds) AS taken';
 const HELD_SECONDS = 10;
 
-// Far longer than the test runs: the statement ends by the kill of the test.
 const SLEEP_MARK = 'sleeps_for_the_test';
 const SLEEPING_SQL = `SELECT SLEEP(60) AS ${SLEEP_MARK}`;
 
@@ -88,7 +83,6 @@ const TEAMS = Object.freeze({ '0001_teams.up.sql': TEAMS_SQL });
 
 const testDb = await createTestDb();
 
-// Asked for without a test: it stays to the end of the file, where the hook below looks for it.
 const fileNeighbour = testDb.skip
   ? null
   : await testDb.createNeighbour();
@@ -111,13 +105,12 @@ function readDefaults(name) {
   return testDb.readRows(DEFAULTS_SQL, { name });
 }
 
-// What a "verify" that failed leaves beside the database of the file: a name of its prefix and a UUIDv7.
 function nameLeftover() {
   return `${testDb.config.db.migrationReferencePrefix}${LEFTOVER_ID}`;
 }
 
-// The hooks of a file run in the order they were made: this one, made after createTestDb(), finds the server
-// as the hook of the helper has left it. The last test of the file leaves there what that hook is to drop.
+// The hooks of a file run in the order they were made: this one, made after createTestDb(), finds the server as the
+// hook of the helper has left it.
 after(async () => {
   if (testDb.skip) {
     return false;
@@ -156,13 +149,11 @@ async function openAdmin(t) {
   return { connection, createDatabases, createAccounts };
 }
 
-// What an account of a test makes by itself goes with the test, whatever the test got to.
 function dropDatabasesAfter(t, names) {
   t.after(() => Promise.allSettled(names.map((name) => testDb.runAsAdmin(`DROP DATABASE IF EXISTS \`${name}\``))));
 }
 
-// A promise a test has started is waited for before the test ends, also when the test fails before it got
-// to wait for it itself: taken at once, so that a rejection is never one that nobody holds.
+// Taken at once, so that a rejection is never one that nobody holds.
 function settleBeforeEnd(t, promise) {
   const settled = Promise.allSettled([promise]);
 
@@ -175,8 +166,6 @@ function toNamePart(id) {
   return id.replaceAll('-', '_');
 }
 
-// A UUIDv7 of this run only, with the moment of so many minutes ago in it: its first twelve digits, a dash
-// after the eighth.
 function createAgedId(minutes) {
   const moment = (Date.now() - minutes * MS_IN_MINUTE).toString(HEX_RADIX).padStart(MOMENT_DIGITS, '0');
 
@@ -187,15 +176,13 @@ function createAgedName(minutes) {
   return createDatabaseName(createAgedId(minutes));
 }
 
-// What "verify" leaves beside a test database when a pool of the tests runs it: a name of the tests that ends
-// with the UUIDv7 of the reference. A name holds 64 characters, so of the database only its moment stands here.
+// A name holds 64 characters, so of the database only its moment stands here.
 function createAgedReferenceName(databaseMinutes, referenceMinutes) {
   const moment = createAgedId(databaseMinutes).slice(0, MOMENT_LENGTH);
 
   return createDatabaseName(`${moment}-${createAgedId(referenceMinutes)}`);
 }
 
-// A pool of one connection, closed with the test: every statement of it runs in one session.
 function openWorker(t) {
   return testDb.open({ db: { connectionLimit: 1 } }, t);
 }
@@ -206,7 +193,6 @@ async function readSessionId(pool) {
   return id;
 }
 
-// One more session of an account, ended with the test; without an account, a session of the administrator.
 async function connectAs(t, account = {}) {
   const connection = await connectAdmin({ ...testDb.env, ...account });
 
@@ -215,15 +201,12 @@ async function connectAs(t, account = {}) {
   return connection;
 }
 
-// The session that holds the lock of a gate: the one that keeps it closed, or null once the gate is open
-// and no waiter is on its way through.
 async function readGateHolder(gate) {
   const [{ holder }] = await testDb.readRows('SELECT IS_USED_LOCK(:name) AS holder', { name: gate.name });
 
   return holder;
 }
 
-// Every session whose statement carries the name of the gate, whatever it is doing.
 async function listSessionsOf(gate) {
   const rows = await testDb.readRows(
     'SELECT id FROM information_schema.processlist WHERE info LIKE :pattern AND id <> CONNECTION_ID()',
@@ -242,15 +225,14 @@ async function listLockWaiters(ids) {
   return rows.map((row) => row.id);
 }
 
-// findSessionId() finds a session by the text the server lists for it, and that is the rest of a file while
-// the server reads its next statement: this resolves once every one of the sessions stands at its gate.
+// findSessionId() finds a session by the text the server lists for it, and that is the rest of a file while the server
+// reads its next statement.
 function waitForLockWaiters(ids) {
   return waitFor(async () => (await listLockWaiters(ids)).length === ids.length, 'the sessions to wait at their gate');
 }
 
-// Holds a session at a closed gate and tells whether a KILL has cut its wait: GET_LOCK() answers NULL then,
-// not the 0 of a wait that has had its time. A KILL that finds the session on its way to the wait, or one
-// that ends the session, fails the statement instead.
+// GET_LOCK() answers NULL to a KILL that cuts its wait, not the 0 of a wait that has had its time. A KILL that finds
+// the session on its way to the wait, or one that ends the session, fails the statement instead.
 async function waitUntilCut(query, gate) {
   try {
     const [{ taken }] = await query(HELD_SQL, { name: gate.name, seconds: HELD_SECONDS });
@@ -265,7 +247,6 @@ async function waitUntilCut(query, gate) {
   }
 }
 
-// A migration that stops between its two tables for as long as the gate is closed.
 function createHeldMigration(gate) {
   return { '0001_held.up.sql': `${TEAMS_SQL}${gate.statement};\n${MEMBERS_SQL}` };
 }

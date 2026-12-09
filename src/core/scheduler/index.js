@@ -186,7 +186,6 @@ function assertCodesKept(config) {
   return true;
 }
 
-// For the entrypoints as well, before they connect. A job of JOB without settings is off.
 export function assertScheduleConfig(config, { handlers = JOB_HANDLERS } = {}) {
   const sections = [config?.schedule, config?.schedule?.jobs, config?.worker, config?.app, config?.db, config?.verification];
 
@@ -263,9 +262,7 @@ async function abandonRun(row) {
   return true;
 }
 
-// The rows of the runs under way that are not past their deadline. One past it is taken for abandoned whoever holds it:
-// its process stopped or hung, and an outcome that comes later is not recorded. Each is abandoned apart, so only the
-// process whose update changed the row reports it.
+// Each is abandoned apart, so only the process whose update changed the row reports it.
 async function abandonExpiredRuns() {
   const running = await readRunningRuns();
   const expired = running.filter((row) => row.deadlineAt.getTime() <= row.now.getTime());
@@ -328,8 +325,6 @@ function readCursor(job) {
     : null;
 }
 
-// A job that gives up at stop() by throwing the reason of its signal has stopped, not failed: the next run starts from
-// the cursor this one was given.
 async function runHandler(run) {
   const { signal } = run.controller;
   let cursor = null;
@@ -350,7 +345,6 @@ async function runHandler(run) {
   }
 }
 
-// The timer is unref'd: the work of a job keeps the process up by itself, and a deadline over no work ends nothing.
 async function runInTime(run) {
   const { job, controller } = run;
   const timeoutError = createTimeoutError(`The job "${job.name}" ran past its timeout of ${job.settings.timeout}`);
@@ -516,8 +510,6 @@ async function claim(state, job, slot) {
   return true;
 }
 
-// A claim whose row is under way landed, and its run starts as a claimed one does. One whose row is not never landed,
-// or was abandoned with the runs past their deadline.
 function takeUpClaims(state, live) {
   live.filter((row) => state.unknownClaims.has(row.id)).forEach((row) => {
     const job = state.unknownClaims.get(row.id);
@@ -530,8 +522,7 @@ function takeUpClaims(state, live) {
   return true;
 }
 
-// A slot is decided once a row of this process or of another holds it. After stop() nothing is claimed: an undecided
-// slot runs at the next start, a claimed one would end at once.
+// After stop() nothing is claimed: an undecided slot runs at the next start, a claimed one would end at once.
 async function decideSlot(state, { job, slotMs }, live) {
   if (state.isStopped) {
     return false;
@@ -556,8 +547,7 @@ function readDueSlots(state, nowMs) {
     .filter(({ job, slotMs }) => state.decided.get(job.name) !== slotMs);
 }
 
-// By the clock of the database: the slots of every replica start at the same moment. The runs under way are read for a
-// claim whose answer was lost also when no slot is due.
+// By the clock of the database: the slots of every replica start at the same moment.
 async function decideDueSlots(state) {
   const nowMs = (await now()).getTime();
 
@@ -630,7 +620,6 @@ function readState(state) {
   };
 }
 
-// Every job of JOB is in one of the two lists of the start line: one without settings is off.
 function start(context, handlers) {
   const jobs = JOB_NAMES.map((name) => toJob(context.config, handlers, name));
   const state = {
@@ -660,8 +649,6 @@ function start(context, handlers) {
   return Object.freeze({ stop: () => stop(state), readState: () => readState(state) });
 }
 
-// The jobs of config.schedule, each slot of a job run once whatever the number of replicas. Everything runs in the
-// context it is given.
 export function startScheduler(context, { handlers = JOB_HANDLERS } = {}) {
   if (!isObject(context) || !isObject(context.config) || !context.db) {
     throw new TypeError('startScheduler(context, { handlers }) requires the context of the worker, with its database');
@@ -676,7 +663,6 @@ function refuse(reason) {
   return { status: REFUSED_STATUS, reason };
 }
 
-// A signal ends a run as stop() does: its row gets its outcome, not the deadline of an abandoned run.
 async function runStoppable(run, signal) {
   function onAbort() {
     abortRun(run);
@@ -748,7 +734,6 @@ async function claimAndRun(job, signal) {
   };
 }
 
-// The slot of a run by hand is the moment of its claim: a scheduled slot of the job stays as it was.
 export async function runJobOnce(name, { handlers = JOB_HANDLERS, signal } = {}) {
   const signature = 'runJobOnce(name, { handlers, signal })';
 

@@ -1,7 +1,6 @@
--- Every write of a row goes by its id, FORCE INDEX (PRIMARY): the cleanup locks old rows through
--- idx_verification_codes_created and their primary key, and a write that reached them through another index first would
--- take the locks in the reverse order. idx_verification_codes_user serves the codes of a user (the live one, the cooldown,
--- the daily cap) and the foreign key; idx_verification_codes_address the codes an address takes from other users.
+-- Writes go by the id, FORCE INDEX (PRIMARY): the cleanup locks old rows through idx_verification_codes_created and
+-- their primary key, and a write through another index would take the locks in reverse. idx_verification_codes_user
+-- serves the codes of a user and the foreign key; idx_verification_codes_address the codes an address gets from others.
 CREATE TABLE verification_codes (
   id UUID NOT NULL DEFAULT UUID_v7(),
   user_id UUID NULL COMMENT 'NULL once the user is deleted: the code still counts for its mailbox until the cleanup',

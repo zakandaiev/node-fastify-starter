@@ -45,13 +45,10 @@ const SIGNATURE = Object.freeze({
   REMOVE: 'removeUploadedFiles(request)',
 });
 
-// Shaped as the end of the parts: the wait for the next part ends with it past maxBodySize.
 const BODY_OVER = Object.freeze({ done: true, value: undefined });
 
-// Where a request keeps the files it has stored until they are kept or removed; the multipart plugin decorates it.
 export const UPLOAD_STATE = Symbol('upload state');
 
-// The files the whole process reads, decodes and stores at the moment: each of them is held in memory whole.
 const activeFiles = { count: 0 };
 
 function takeUploadSlot(maxActiveFiles) {
@@ -80,8 +77,7 @@ function toBodyError(error) {
     : new AppError(ERROR_CODE.BAD_REQUEST_ERROR, { cause: error });
 }
 
-// Past maxBodySize the parser is fed no more, and the rest of the body is read and dropped before the answer, as that of
-// any form is. onOver is the parser's, which ends the part it was reading: no part of a body fed no more would ever end.
+// onOver is the parser's, which ends the part it was reading: no part of a body fed no more would ever end.
 function meterBody(raw, maxBodySize) {
   const meter = { bytes: 0, isOver: false, onOver: null };
 
@@ -115,8 +111,7 @@ async function waitForEnd(stream) {
 }
 
 // The answer waits for the end of the body: sent before it, it is torn down with the connection, a 502 behind a proxy.
-// What nobody reads, such as a tail after the closing boundary or the form of a request refused before its parse, is read
-// and dropped; config.app.requestTimeout ends a body that never does. True once the body has ended, false when it broke off.
+// config.app.requestTimeout ends a body that never does.
 export async function drainRequest(request) {
   if (!isFunction(request?.raw?.resume)) {
     throw new TypeError(`${SIGNATURE.DRAIN} requires a request with its body`);
@@ -140,8 +135,8 @@ function drainFile(file) {
   return waitForEnd(file);
 }
 
-// Into one buffer, up to the size of its field: past it the rest is read and dropped. The parser itself cuts a file at the
-// largest size of the route and marks it truncated. An error of the stream is one of the body the client sent.
+// The parser cuts a file at the largest maxSize of the route and marks it truncated: in a field of that very size the
+// cut file fits the collector, so only the mark tells.
 async function readFileBytes(file, maxSize) {
   const collector = createByteCollector(maxSize);
   const reading = { isOver: false };
@@ -167,7 +162,6 @@ function findFileField(options, name) {
     : null;
 }
 
-// One entry for a check of a field: the next file it refuses there says nothing new.
 function addEntry(state, field, operator, operatorValue) {
   const isListed = state.validation.some((entry) => entry.column === field.name && entry.operator === operator);
 
@@ -215,8 +209,8 @@ function measureText(value) {
     : JSON.stringify(value));
 }
 
-// The text of a form is held as a JSON body is, within the bodyLimit of the route as a whole. The names count too, those of
-// the file parts and of the nameless ones as well: the parser keeps every part it gives beside the others.
+// The names count too, those of the file parts and of the nameless ones as well: the parser keeps every part it gives
+// beside the others.
 function countText(state, bytes, isCut = false) {
   state.textSize += bytes;
   state.isTextOver = state.isTextOver || isCut || state.textSize > state.bodyLimit;
@@ -331,7 +325,6 @@ async function storeFile(part, field, state) {
 }
 
 // A file without a name is an empty file input, and a field the route does not name is ignored: both are only read.
-// A body that is answered 503 anyway is only read from then on. A name that takes the text past its limit stops the parse.
 async function takeFile(part, state) {
   if (!countText(state, measureName(part.fieldname))) {
     return false;
@@ -384,8 +377,8 @@ function isStopped(state) {
   return state.isTextOver || state.meter.isOver;
 }
 
-// One part after another, each read to its end before the next comes. A body over a limit stops the parse: the parser keeps
-// every field it parses, and once it is fed no more it never gives the next part, so the wait for one gives way.
+// A body over a limit stops the parse: the parser keeps every field it parses, and once it is fed no more it never gives
+// the next part, so the wait for one gives way.
 async function readEachPart(parts, state) {
   if (isStopped(state)) {
     return false;
@@ -407,8 +400,6 @@ function stopAtBodyLimit(state) {
   state.file?.destroy();
 }
 
-// Only the parser throws here: a part keeps what fails on it for later. Its errors are those of the body the client sent.
-// What the parser was not fed is read after it.
 async function readParts(request, state) {
   const parts = request.parts({
     limits: {
@@ -483,16 +474,14 @@ function assertParsed(state) {
 }
 
 // Where the form takes null, as a file field and a nullable one do, "null" is null. Anywhere else it is the text "null",
-// which validation refuses for a number as it refuses null: coerced, null would pass for 0, false or "". Null of a part of
-// JSON is null, as in a JSON body.
+// which validation refuses for a number as it refuses null: coerced, null would pass for 0, false or "".
 function readNull(value, isNullable) {
   return value === NULL_TEXT && isNullable
     ? null
     : value;
 }
 
-// Blank text of a field of numbers is no value, as in a query: coerced, it would pass for 0. A name repeated is the list
-// of its values, whose items are read by the schema of an item.
+// Blank text of a field of numbers is no value, as in a query: coerced, it would pass for 0.
 function toFieldValue(list, field) {
   const values = list.filter((value) => !isBlankNumberText(field, value));
 
@@ -511,9 +500,6 @@ function toFields(values, formFields) {
     .filter(([, value]) => value !== undefined));
 }
 
-// Before validation, which reads the text of the form as the body by the form schema of the route. The files go to
-// request.uploadedFiles, each stored as soon as it is read; those of a body refused here are removed here, since no
-// handler will ever hold them.
 export async function readMultipartBody(request, options) {
   if (!isFunction(request?.parts) || !isObject(options?.fields)) {
     throw new TypeError(`${SIGNATURE.READ} requires a request of the multipart plugin and the result of readFileOptions()`);
@@ -552,9 +538,8 @@ export function keepUploadedFiles(request) {
   return true;
 }
 
-// The service that writes the keys of the files into its rows: they are kept once it has committed, and also when its
-// connection was lost on the way, which may have carried the COMMIT: an orphan file costs less than a row that names a
-// removed one.
+// The files are kept also when the connection of the service was lost on the way, which may have carried the COMMIT:
+// an orphan file costs less than a row that names a removed one.
 export async function commitUploadedFiles(request, run) {
   assertRequest(request, SIGNATURE.COMMIT);
 
@@ -577,8 +562,7 @@ export async function commitUploadedFiles(request, run) {
   }
 }
 
-// Once for a request, whoever asks first: the parser that refuses the body, or the answer of a failed request. A file that
-// fails to go is a line of the log, never a second failure of the request.
+// Once for a request, whoever asks first: the parser that refuses the body, or the answer of a failed request.
 export async function removeUploadedFiles(request) {
   assertRequest(request, SIGNATURE.REMOVE);
 

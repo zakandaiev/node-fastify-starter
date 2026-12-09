@@ -16,7 +16,6 @@ const {
 
 const FIELDS = Object.freeze(['id', 'type', 'title', 'body', 'url', 'isRead', 'readAt', 'createdAt']);
 
-// The columns of the outbox and of the delivery: the API tells none of them.
 const UNTOLD = Object.freeze(['userId', 'channel', 'payload', 'dedupKey', 'status', 'attempts', 'nextAttemptAt', 'claimToken', 'sentAt', 'lastError', 'updatedAt']);
 
 describe('the entity schema of a notification', () => {

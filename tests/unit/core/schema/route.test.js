@@ -173,7 +173,6 @@ const ROUTE_HOOK_NAMES = Object.freeze([
 ]);
 const MARKED_HOOK_NAMES = Object.freeze(['onRequest', 'preParsing', 'onSend']);
 
-// The auth plugin guards auth: true alone: a route with any of these would start open to anyone.
 const MALFORMED_SECURITIES = Object.freeze([
   true,
   false,
@@ -209,7 +208,6 @@ const CODE_PATTERN = '^[a-z]+$';
 const LONG_CODE = 'A'.repeat(1000);
 const TEXT_LIMIT_MESSAGE = 'a request string with a pattern or a format needs a length limit';
 
-// What json() leaves for the API docs once its marker is gone.
 const FREE_JSON = Object.freeze({ type: 'object', additionalProperties: true });
 
 function createItem() {
@@ -408,7 +406,6 @@ function readRow(request, reply) {
   return reply.ok(ROW);
 }
 
-// A route the contract refuses cannot leak anything: null stands for it and counts as filtered.
 async function requestRow(t, data) {
   const fastify = await createApp(t);
 
@@ -3059,7 +3056,6 @@ describe('route contract in the app', () => {
     await assert.rejects(buildTestApp({ app: { healthPrefix: 'health' } }), /prefix/i);
   });
 
-  // Through the private list of Fastify: no plugin of the app declares a route under a prefix to look at instead.
   test('is installed before the first plugin of the app: a route of any of them is checked', async (t) => {
     const fastify = await createApp(t);
     const [first] = fastify[symbols.kHooks].onRoute;

@@ -24,8 +24,6 @@ function acceptValue() {
   return true;
 }
 
-// Without coercion a schema with a "type" refuses Infinity by itself (strictNumbers): a second entry for the same
-// value would only repeat it.
 function compileFinite(isEnabled, parentSchema, { opts }) {
   const isRefusedByType = parentSchema.type !== undefined && !opts.coerceTypes && opts.strictNumbers !== false;
 

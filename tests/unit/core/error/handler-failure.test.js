@@ -213,14 +213,12 @@ function parseResponses(received) {
     .map((text) => parseResponse(text));
 }
 
-// One connection for all of them: an answer to the next request proves that the previous one left it open.
 async function requestInTurn(port, urls) {
   const requests = urls.map((url, index) => toRequest(url, { isLast: index === urls.length - 1 }));
 
   return parseResponses(await sendRawRequest(port, requests.join('')));
 }
 
-// Takes a response of fastify.inject() or one parsed from a socket: it reads only what both have.
 function assertEnvelope(response, {
   statusCode,
   statusMessage,

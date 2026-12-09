@@ -7,6 +7,7 @@ import { HTTP_STATUS } from '#enums/http-status.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { SCOPE } from '#enums/scope.js';
 import { buildTestApp, readRequestId } from '#root/tests/helper/app.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
 import { errorEnvelope, successEnvelope } from '#schemas/common/envelope.js';
 import { json, text } from '#schemas/common/field.js';
@@ -26,7 +27,6 @@ const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
 const JSON_MEDIA_TYPE = 'application/json';
 const FORM_MEDIA_TYPE = 'multipart/form-data';
 
-// A path no route of src/routes takes: the same path there would fail these tests on a duplicate route.
 const PROBE_URL = '/api/v1/docs-probe/users';
 
 const SERVED_MESSAGE = 'API docs are served';
@@ -38,15 +38,13 @@ const SCOPED = Object.freeze({ auth: true, scopes: [[SCOPE.GROUPS_READ, SCOPE.US
 
 const TOKEN_SCHEMES = Object.freeze([{ cookieAuth: [] }, { bearerAuth: [] }]);
 
-const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
-const FORBIDDEN_DESCRIPTION = 'Forbidden: AUTHORIZATION_ERROR, ORIGIN_ERROR';
+const UNAUTHORIZED_DESCRIPTION = describeStatusCodes(HTTP_STATUS.UNAUTHORIZED);
+const FORBIDDEN_DESCRIPTION = describeStatusCodes(HTTP_STATUS.FORBIDDEN);
 
-// What @fastify/swagger writes for a route without a response schema.
 const DEFAULT_ANSWER = Object.freeze({ description: 'Default Response' });
 
 const OUTSIDE_URL = '/outside-probe';
 
-// What the gate, the finite guards and the json marker put into a schema: only the validation reads them.
 const VALIDATION_KEYS = Object.freeze(['allOf', 'finite', 'if', 'json', 'then']);
 
 const OPEN_OBJECT = Object.freeze({ type: 'object', additionalProperties: true });
@@ -86,7 +84,6 @@ const FOUND_RESPONSE = Object.freeze({
   200: successEnvelope({ type: 'object', properties: { isFound: { type: 'boolean' } } }),
 });
 
-// Fastify copies "query" to "querystring" in the schema that validates, never in the one the docs read.
 const SEARCH_SCHEMA = Object.freeze({
   query: {
     type: 'object',
@@ -131,7 +128,6 @@ function answerNothing(request, reply) {
   return reply.noContent();
 }
 
-// Returns the schemas the routes validate with: the hook runs after the one of the app has replaced them.
 function useProbeRoutes(fastify) {
   const validated = [];
 
@@ -290,7 +286,7 @@ describe('swagger plugin', () => {
 
     assert.deepEqual(Object.keys(responses), ['204', '404']);
     assert.deepEqual(responses['204'], { description: 'No Content' });
-    assert.equal(responses['404'].description, 'Not Found: NOT_FOUND_ERROR');
+    assert.equal(responses['404'].description, describeStatusCodes(HTTP_STATUS.NOT_FOUND));
     assert.deepEqual(omit(readMedia(responses['404']).schema, ['description']), errorEnvelope);
     assert.deepEqual(readMedia(responses['404']).example, { status: 'error', code: 'NOT_FOUND_ERROR', message: 'Not found' });
   });
@@ -676,8 +672,8 @@ describe('swagger plugin: captcha', () => {
       assert.match(header.description, /APP_RECAPTCHA_SECRET/);
       assert.deepEqual(pick(operation.responses, ['400', '502']), expected);
     });
-    assert.equal(expected['400'].description, 'Bad Request: BAD_REQUEST_ERROR, CAPTCHA_ERROR');
-    assert.equal(expected['502'].description, 'Bad Gateway: UPSTREAM_ERROR');
+    assert.equal(expected['400'].description, describeStatusCodes(HTTP_STATUS.BAD_REQUEST));
+    assert.equal(expected['502'].description, describeStatusCodes(HTTP_STATUS.BAD_GATEWAY));
     assert.deepEqual(operations.map((operation) => Object.keys(operation.responses)), [['200', '400', '502'], ['200', '400', '401', '502'], ['200', '400', '502']]);
     assert.deepEqual(operations.map((operation) => Object.hasOwn(operation, 'security')), [false, true, false]);
     assert.deepEqual(Object.keys(components.securitySchemes), ['cookieAuth', 'bearerAuth', 'apiKeyAuth']);

@@ -1,7 +1,5 @@
 import { isFunction } from '#utils/type.js';
 
-// What a module keeps in the memory of a process for each app of it, under the client of Redis of the app: two apps of
-// one process keep theirs apart. Without Redis (a script, a test) it is kept under the database of the context.
 export function createAppMemory(create) {
   if (!isFunction(create)) {
     throw new TypeError('createAppMemory(create) requires a function that makes the memory of one app');

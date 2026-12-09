@@ -28,8 +28,6 @@ const REFUSED = toRespError('NOPERM this user has no permissions to run this com
 const PUBLISH_FAILED_MESSAGE = 'Redis publish failed';
 const UUID_REFUSAL = 'wakeStreams(userId) requires the UUID of a user';
 
-// A process as the API runs it, or as the worker does without the hub of streams, with a log the test reads. Its Redis
-// is told to connect, as the entrypoint does: down by default.
 function openProcess(t, { env = REDIS_DOWN_ENV, hasRedis = true, hasStreams = true } = {}) {
   const sink = createLogSink();
   const config = createTestConfig({ env, logger: { level: 'info', stream: sink.stream } });

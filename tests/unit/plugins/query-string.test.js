@@ -41,7 +41,6 @@ async function startApp(t) {
   return fastify;
 }
 
-// What the handler sees, and whether it is still the object the request started with.
 function declareEchoRoutes(fastify) {
   const startQueries = new WeakMap();
 
@@ -58,7 +57,6 @@ function declareEchoRoutes(fastify) {
   fastify.get('/raw', { onRequest: keepStartQuery }, readQuery);
 }
 
-// build() requires a success response: the route takes only the query schema of the result.
 function declareFilterRoute(fastify) {
   const { querystring } = createSchema(ITEM_SCHEMA, paginationSchema)
     .query(['rating', 'price', 'name', 'limit'])

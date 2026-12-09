@@ -13,7 +13,6 @@ import { before, describe, test } from 'node:test';
 const EMAIL = 'john@example.com';
 const PHONE = '+380501234567';
 
-// Never finishes in time: the join has ten billion rows, and the server checks the limit while it reads them.
 const HEAVY_SQL = 'SELECT COUNT(*) AS total FROM seq_1_to_100000 a JOIN seq_1_to_100000 b';
 
 const testDb = await createTestDb();

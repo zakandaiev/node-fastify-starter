@@ -1,4 +1,6 @@
-import { findDisallowedCollations, readStructure } from '#core/db/structure.js';
+import { isWord, readStatements } from '#core/db/lexer.js';
+import { listMigrations, readMigrationFile } from '#core/db/migration-file.js';
+import { compareStructures, findDisallowedCollations, readStructure } from '#core/db/structure.js';
 import { PUSH_TOKEN_MAX_LENGTH } from '#core/notification/push-subscription.js';
 import { OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH } from '#core/outbox/index.js';
 import { COLLATION } from '#enums/collation.js';
@@ -10,7 +12,6 @@ import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { OUTBOX_STATUS } from '#enums/outbox-status.js';
-import { TABLE } from '#enums/table.js';
 import { TASK_TYPE } from '#enums/task-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { createTestDb } from '#root/tests/helper/db.js';
@@ -18,8 +19,9 @@ import {
   assertFitsVarchar,
   bindMigrator,
   listTableNames,
+  readIndexColumns,
+  readTextCollations,
   REPOSITORY_MIGRATIONS,
-  REPOSITORY_SEEDS,
   REPOSITORY_TABLES,
 } from '#root/tests/helper/migration.js';
 import { mapSeries } from '#utils/async.js';
@@ -29,13 +31,12 @@ import { uuidv7, uuidVersion } from '#utils/id.js';
 import { pick } from '#utils/object.js';
 import { PHONE_E164_MAX_LENGTH } from '#utils/string.js';
 import assert from 'node:assert/strict';
+import nodePath from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 
 const { MACHINE, HUMAN } = COLLATION;
 const { SEED } = MIGRATION_TYPE;
 
-// Every text column of these tables: a name and a description are a text for a person, everything else
-// a machine string or a contact.
 const TEXT_COLLATIONS = Object.freeze({
   'users.email': MACHINE,
   'users.phone': MACHINE,
@@ -95,6 +96,7 @@ const TEXT_COLLATIONS = Object.freeze({
   'provider_tokens.client_id': MACHINE,
   'provider_tokens.refresh_token': MACHINE,
 });
+const MACHINE_NAME_REGEXP = /[._](?:id|key|hash|token|email|phone|ip)$/;
 
 const ADMIN_GROUP = Object.freeze({
   slug: 'admin',
@@ -103,174 +105,33 @@ const ADMIN_GROUP = Object.freeze({
   is_superadmin: true,
   is_system: true,
 });
+const CORE_SEED = Object.freeze({ id: '0001_groups', name: 'groups' });
 
-// The table of the migrator keeps applied_at of its own.
+const CREATE_WORDS = Object.freeze(['CREATE']);
+const TABLE_WORDS = Object.freeze(['TABLE']);
+const PASSED_WORDS = Object.freeze(['OR', 'REPLACE', 'IF', 'NOT', 'EXISTS']);
+const NAME_QUOTE = '`';
+
 const MIGRATOR_TABLE = '_migrations';
 const MOMENT_CELLS = Object.freeze({ type: 'datetime(3)', nullable: 'NO', default: 'current_timestamp(3)' });
 const TIMESTAMPS = Object.freeze({
   created_at: { ...MOMENT_CELLS, extra: '' },
   updated_at: { ...MOMENT_CELLS, extra: 'on update current_timestamp(3)' },
 });
+const NULLABLE_MOMENT = Object.freeze({ type: 'datetime(3)', nullable: 'YES', default: 'NULL' });
 
 const LONG_AGO = '2000-01-01 00:00:00.000';
 const LONG_AGO_UTC = '2000-01-01T00:00:00.000Z';
 
 const FAR_AWAY = '2099-01-01 00:00:00.000';
 
-const UNIQUE_EMAIL = Object.freeze({ kind: 'unique', constraint: 'uq_users_email' });
 const FAILED_CHECK = Object.freeze({ name: 'DbError', code: 'ER_CONSTRAINT_FAILED' });
 const UNKNOWN_PARENT = Object.freeze({ name: 'DbError', code: 'ER_NO_REFERENCED_ROW_2' });
 const NULL_REFUSED = Object.freeze({ name: 'DbError', code: 'ER_BAD_NULL_ERROR' });
-
-const {
-  PENDING, PROCESSING, SENT, DONE, FAILED, CANCELLED,
-} = OUTBOX_STATUS;
-
-const OUTBOX_PAYLOAD = Object.freeze({ firstName: 'Anna' });
-const UNIQUE_NOTIFICATION_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_notifications_dedup_key' });
-const UNIQUE_TASK_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_tasks_dedup_key' });
-
-const INSERT_NOTIFICATION_SQL = 'INSERT INTO notifications (id, user_id, channel, type, payload, dedup_key) VALUES (:id, :userId, :channel, :type, :payload, :dedupKey)';
-const INSERT_TASK_SQL = 'INSERT INTO tasks (id, user_id, type, payload, dedup_key) VALUES (:id, :userId, :type, :payload, :dedupKey)';
-const SET_STATUS_SQL = Object.freeze({
-  notifications: 'UPDATE notifications SET status = :status WHERE id = :id',
-  tasks: 'UPDATE tasks SET status = :status WHERE id = :id',
-});
-
-const UNIQUE_JOB_SLOT = Object.freeze({ kind: 'unique', constraint: 'uq_job_runs_job_slot' });
-const INSERT_RUN_SQL = 'INSERT INTO job_runs (id, job, slot, status) VALUES (:id, :job, :slot, :status)';
-const SLOT = '2026-11-29 03:10:00.000';
-const SLOT_MS_LATER = '2026-11-29 03:10:00.001';
-const RUN_RESULT = Object.freeze({ count: 3, isCapped: false, cursor: null });
-
-const ACTOR_MIGRATION = Object.freeze({ id: '0009_audit_logs_actor', name: 'audit_logs_actor' });
-const AVATAR_MIGRATION = Object.freeze({ id: '0010_users_avatar_key', name: 'users_avatar_key' });
-const AVATAR_INDEX_MIGRATION = Object.freeze({ id: '0014_users_avatar_key_index', name: 'users_avatar_key_index' });
-const CODES_MIGRATION = Object.freeze({ id: '0015_verification_codes', name: 'verification_codes' });
-const UNDELIVERABLE_MIGRATION = Object.freeze({ id: '0016_users_email_undeliverable', name: 'users_email_undeliverable' });
-const PHONE_MIGRATION = Object.freeze({ id: '0017_users_phone', name: 'users_phone' });
-const DELIVERY_MIGRATION = Object.freeze({ id: '0018_notifications_delivery', name: 'notifications_delivery' });
-const TELEGRAM_MIGRATION = Object.freeze({ id: '0019_users_telegram', name: 'users_telegram' });
-const MUTED_MIGRATION = Object.freeze({ id: '0020_users_notification_settings', name: 'users_notification_settings' });
-const SIGN_IN_CODES_MIGRATION = Object.freeze({ id: '0021_sign_in_codes', name: 'sign_in_codes' });
-
-const INSERT_CODE_SQL = `
-  INSERT INTO verification_codes (id, user_id, contact_type, address_hash, code_hash, expires_at)
-  VALUES (:id, :userId, :contactType, SHA2(:id, 256), SHA2(:userId, 256), :expiresAt)
-`;
-
-const INSERT_SIGN_IN_CODE_SQL = `
-  INSERT INTO sign_in_codes (user_id, code_hash, code_challenge, expires_at)
-  VALUES (:userId, SHA2(:code, 256), :codeChallenge, :expiresAt)
-`;
-
-// The challenge of RFC 7636, Appendix B: 43 characters of base64url, the whole column.
-const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
-const UNIQUE_CODE_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_sign_in_codes_code_hash' });
-
-const API_KEYS_MIGRATION = Object.freeze({ id: '0022_api_keys', name: 'api_keys' });
-const API_KEY_SCOPES_MIGRATION = Object.freeze({ id: '0023_api_key_scopes', name: 'api_key_scopes' });
-const AUDIT_API_KEY_MIGRATION = Object.freeze({ id: '0024_audit_logs_api_key', name: 'audit_logs_api_key' });
-
-const INSERT_API_KEY_SQL = 'INSERT INTO api_keys (id, user_id, name, key_hash) VALUES (:id, :userId, :name, SHA2(:key, 256))';
-const INSERT_API_KEY_SCOPE_SQL = 'INSERT INTO api_key_scopes (api_key_id, scope) VALUES (:apiKeyId, :scope)';
-const UNIQUE_KEY_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_api_keys_key_hash' });
 const DUPLICATE_ROW = Object.freeze({ name: 'DbError', code: 'ER_DUP_ENTRY' });
-const API_KEY_NAME = 'Nightly import';
 
-const PUSH_SUBSCRIPTIONS_MIGRATION = Object.freeze({ id: '0025_push_subscriptions', name: 'push_subscriptions' });
-const PUSH_MUTED_MIGRATION = Object.freeze({ id: '0026_users_push_muted', name: 'users_push_muted' });
-const WEB_PUSH_MIGRATION = Object.freeze({ id: '0027_push_subscriptions_web_push', name: 'push_subscriptions_web_push' });
+const UNIQUE_EMAIL = Object.freeze({ kind: 'unique', constraint: 'uq_users_email' });
 
-const INSERT_PUSH_SUBSCRIPTION_SQL = `
-  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash)
-  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256))
-`;
-const UNIQUE_PUSH_SESSION = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_session' });
-const UNIQUE_PUSH_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_token_hash' });
-
-// push_subscriptions: the session a device registered under, the provider it is registered with and its token, whole and
-// as the hash that keeps it once.
-const PUSH_SUBSCRIPTION_COLUMNS = Object.freeze({
-  session_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
-  provider: Object.freeze({ type: 'varchar(16)', nullable: 'NO' }),
-  token: Object.freeze({ type: `varchar(${PUSH_TOKEN_MAX_LENGTH})`, nullable: 'NO' }),
-  token_hash: Object.freeze({ type: 'varchar(64)', nullable: 'NO' }),
-});
-
-// push_subscriptions in 0027: the keys of a subscription of Web Push and the hash of the public key of the app it was
-// made for, none of them for FCM, and a token that is the endpoint of Web Push too.
-const NULLABLE_MACHINE_TEXT = Object.freeze({ nullable: 'YES', default: 'NULL', collation: MACHINE });
-const WEB_PUSH_COLUMNS = Object.freeze({
-  p256dh: Object.freeze({
-    ...NULLABLE_MACHINE_TEXT,
-    type: 'varchar(87)',
-    comment: 'The public key of the browser a push of Web Push is encrypted to, in base64url; NULL for FCM',
-  }),
-  auth: Object.freeze({
-    ...NULLABLE_MACHINE_TEXT,
-    type: 'varchar(22)',
-    comment: 'The secret of the browser a push of Web Push is encrypted with, in base64url; NULL for FCM',
-  }),
-  vapid_key_hash: Object.freeze({
-    ...NULLABLE_MACHINE_TEXT,
-    type: 'varchar(64)',
-    comment: 'SHA-256, in hex, of the public key of the app the browser subscribed with: its push service refuses a push signed with another; NULL for FCM',
-  }),
-});
-const FCM_TOKEN_COMMENT = 'What the provider knows the device by, its registration token';
-const PUSH_TOKEN_COMMENT = 'What the provider knows the device by: the registration token of FCM, the endpoint of Web Push';
-
-// The keys of RFC 8291, Appendix A: those a browser gives as it subscribes, and the public key of the application server.
-const WEB_PUSH_KEYS = Object.freeze({
-  p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
-  auth: 'BTBZMqHH6r4Tts7J_aSIgg',
-});
-const WEB_PUSH_APP_KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
-const WEB_PUSH_ENDPOINT = 'https://updates.push.services.mozilla.com/wpush/v2/gAAAAABmExampleEndpointOfABrowser';
-const WEB_PUSH_PROVIDER = 'webpush';
-const INSERT_WEB_PUSH_SUBSCRIPTION_SQL = `
-  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash, p256dh, auth, vapid_key_hash)
-  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256), :p256dh, :auth, :vapidKeyHash)
-`;
-
-const PROVIDER_TOKENS_MIGRATION = Object.freeze({ id: '0028_provider_tokens', name: 'provider_tokens' });
-
-const INSERT_IDENTITY_SQL = 'INSERT INTO user_identities (id, user_id, provider, provider_user_id) VALUES (:id, :userId, :provider, :subject)';
-const INSERT_PROVIDER_TOKEN_SQL = 'INSERT INTO provider_tokens (identity_id, client_id, refresh_token) VALUES (:identityId, :clientId, :refreshToken)';
-const UNIQUE_PROVIDER_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_provider_tokens_identity_client' });
-const TOKEN_PROVIDER = 'apple';
-
-// The clients a provider issues a grant to: the site signs in with its services id, an app of iOS with its bundle id.
-const SITE_CLIENT_ID = 'com.example.web';
-const APP_CLIENT_ID = 'com.example.app';
-
-// provider_tokens: the identity a grant was issued to, the client it was issued to and the refresh token of the grant.
-const PROVIDER_TOKEN_COLUMNS = Object.freeze({
-  identity_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
-  client_id: Object.freeze({
-    type: 'varchar(255)',
-    nullable: 'NO',
-    collation: MACHINE,
-    comment: 'The client the provider issued the token to, which its revocation names: the site or an app',
-  }),
-  refresh_token: Object.freeze({
-    type: 'varchar(1024)',
-    nullable: 'NO',
-    collation: MACHINE,
-    comment: 'The refresh token of the last sign-in of the identity through this client',
-  }),
-});
-
-// audit_logs.api_key_id: the key a record was written by, kept as actor_id is once the key is deleted.
-const AUDIT_API_KEY_COLUMN = Object.freeze({
-  type: 'uuid',
-  nullable: 'YES',
-  default: 'NULL',
-  comment: 'The API key the actor acted by, kept once the key is deleted; NULL for a session and for the system',
-});
-
-// users.email_undeliverable_at: the confirmed email the mail server has refused for good, and none until it does.
 const UNDELIVERABLE_COLUMN = Object.freeze({
   type: 'datetime(3)',
   nullable: 'YES',
@@ -278,9 +139,6 @@ const UNDELIVERABLE_COLUMN = Object.freeze({
   comment: 'When the mail server refused the confirmed email for good; NULL once a delivery or a confirmation succeeds',
 });
 
-const NULLABLE_MOMENT = Object.freeze({ type: 'datetime(3)', nullable: 'YES', default: 'NULL' });
-
-// users.phone and users.phone_verified_at: the longest number E.164 allows, kept only once a code confirms it.
 const PHONE_COLUMNS = Object.freeze({
   phone: Object.freeze({
     type: `varchar(${PHONE_E164_MAX_LENGTH})`,
@@ -291,31 +149,8 @@ const PHONE_COLUMNS = Object.freeze({
   }),
   phone_verified_at: NULLABLE_MOMENT,
 });
-
-// The provider that took a notification and the id it gave it, and the moments its reports tell.
-const DELIVERY_COLUMNS = Object.freeze({
-  provider: Object.freeze({
-    type: 'varchar(32)',
-    nullable: 'YES',
-    default: 'NULL',
-    collation: MACHINE,
-    comment: 'The provider that took the message of a channel with providers; NULL for the others and until it is sent',
-  }),
-  provider_message_id: Object.freeze({
-    type: `varchar(${OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH})`,
-    nullable: 'YES',
-    default: 'NULL',
-    collation: MACHINE,
-    comment: 'The id the provider gave the message, for its support and console',
-  }),
-  delivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message reached its recipient' }),
-  undelivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message never reached its recipient' }),
-});
-
 const PHONE = '+380671234567';
 
-// users.telegram_*: the private chat a deep link linked, when it was linked and when the user blocked the bot, and the
-// hash and the end of the one deep link that is current.
 const TELEGRAM_COLUMNS = Object.freeze({
   telegram_chat_id: Object.freeze({
     type: 'bigint(20)',
@@ -345,19 +180,14 @@ const CHAT_ID_COLUMN = 'telegram_chat_id';
 const CHAT_ID = 2 ** 52 - 1;
 const LINK_HASH = 'ab'.repeat(32);
 
-// users.is_*_muted: the channels the notifications a user may silence skip, none for a new user.
 const MUTED_CELLS = Object.freeze({ type: 'tinyint(1)', nullable: 'NO', default: '0' });
 const MUTED_COLUMNS = Object.freeze({
   is_email_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip email' }),
   is_sms_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip SMS' }),
   is_telegram_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip Telegram' }),
+  is_push_muted: Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip push' }),
 });
 
-// users.is_push_muted: the channel of push, muted in 0026 as those of 0020 are.
-const PUSH_MUTED_COLUMN = 'is_push_muted';
-const PUSH_MUTED_CELLS = Object.freeze({ ...MUTED_CELLS, comment: 'The notifications the user may silence skip push' });
-
-// users.avatar_key: a key of the storage, never a URL, and none until the user has an avatar.
 const AVATAR_KEY_COLUMN = Object.freeze({
   type: 'varchar(64)',
   nullable: 'YES',
@@ -365,20 +195,147 @@ const AVATAR_KEY_COLUMN = Object.freeze({
   comment: 'The key of the avatar in the upload storage, not its URL: the URL follows the address of the app; NULL without an avatar',
 });
 
-// audit_logs.actor_id after 0009, and after its rollback.
-const KEPT_ACTOR = Object.freeze({
-  comment: 'The user who acted, kept once that user is deleted; NULL for the system',
-  indexes: [['PRIMARY', 'id'], ['idx_audit_logs_entity', 'entity_type, entity_id']],
-  foreignKeys: {},
+const KEPT_ACTOR_COMMENT = 'The user who acted, kept once that user is deleted; NULL for the system';
+const AUDIT_INDEXES = Object.freeze([['PRIMARY', 'id'], ['idx_audit_logs_entity', 'entity_type, entity_id']]);
+
+const AUDIT_API_KEY_COLUMN = Object.freeze({
+  type: 'uuid',
+  nullable: 'YES',
+  default: 'NULL',
+  comment: 'The API key the actor acted by, kept once the key is deleted; NULL for a session and for the system',
 });
-const CLEARED_ACTOR = Object.freeze({
-  comment: 'The user who acted; NULL for the system, and once that user is deleted',
-  indexes: [['PRIMARY', 'id'], ['idx_audit_logs_actor', 'actor_id'], ['idx_audit_logs_entity', 'entity_type, entity_id']],
-  foreignKeys: {
-    fk_audit_logs_actor: {
-      columns: 'actor_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'SET NULL',
-    },
-  },
+
+const REFRESH_COLUMNS = Object.freeze(['refresh_token_hash', 'rotated_at', 'user_agent', 'ip', 'updated_at']);
+const TOUCH_COLUMNS = Object.freeze(['last_used_at', 'updated_at']);
+
+const {
+  PENDING, PROCESSING, SENT, DONE, FAILED, CANCELLED,
+} = OUTBOX_STATUS;
+
+const OUTBOX_PAYLOAD = Object.freeze({ firstName: 'Anna' });
+const UNIQUE_NOTIFICATION_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_notifications_dedup_key' });
+const UNIQUE_TASK_KEY = Object.freeze({ kind: 'unique', constraint: 'uq_tasks_dedup_key' });
+
+const INSERT_NOTIFICATION_SQL = 'INSERT INTO notifications (id, user_id, channel, type, payload, dedup_key) VALUES (:id, :userId, :channel, :type, :payload, :dedupKey)';
+const INSERT_TASK_SQL = 'INSERT INTO tasks (id, user_id, type, payload, dedup_key) VALUES (:id, :userId, :type, :payload, :dedupKey)';
+const SET_STATUS_SQL = Object.freeze({
+  notifications: 'UPDATE notifications SET status = :status WHERE id = :id',
+  tasks: 'UPDATE tasks SET status = :status WHERE id = :id',
+});
+
+const DELIVERY_COLUMNS = Object.freeze({
+  provider: Object.freeze({
+    type: 'varchar(32)',
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'The provider that took the message of a channel with providers; NULL for the others and until it is sent',
+  }),
+  provider_message_id: Object.freeze({
+    type: `varchar(${OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH})`,
+    nullable: 'YES',
+    default: 'NULL',
+    collation: MACHINE,
+    comment: 'The id the provider gave the message, for its support and console',
+  }),
+  delivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message reached its recipient' }),
+  undelivered_at: Object.freeze({ ...NULLABLE_MOMENT, comment: 'When a delivery report of the provider said the message never reached its recipient' }),
+});
+
+const UNIQUE_JOB_SLOT = Object.freeze({ kind: 'unique', constraint: 'uq_job_runs_job_slot' });
+const INSERT_RUN_SQL = 'INSERT INTO job_runs (id, job, slot, status) VALUES (:id, :job, :slot, :status)';
+const SLOT = '2026-11-29 03:10:00.000';
+const SLOT_MS_LATER = '2026-11-29 03:10:00.001';
+const RUN_RESULT = Object.freeze({ count: 3, isCapped: false, cursor: null });
+
+const INSERT_CODE_SQL = `
+  INSERT INTO verification_codes (id, user_id, contact_type, address_hash, code_hash, expires_at)
+  VALUES (:id, :userId, :contactType, SHA2(:id, 256), SHA2(:userId, 256), :expiresAt)
+`;
+
+const INSERT_SIGN_IN_CODE_SQL = `
+  INSERT INTO sign_in_codes (user_id, code_hash, code_challenge, expires_at)
+  VALUES (:userId, SHA2(:code, 256), :codeChallenge, :expiresAt)
+`;
+
+// The challenge of RFC 7636, Appendix B.
+const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+const UNIQUE_CODE_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_sign_in_codes_code_hash' });
+
+const INSERT_API_KEY_SQL = 'INSERT INTO api_keys (id, user_id, name, key_hash) VALUES (:id, :userId, :name, SHA2(:key, 256))';
+const INSERT_API_KEY_SCOPE_SQL = 'INSERT INTO api_key_scopes (api_key_id, scope) VALUES (:apiKeyId, :scope)';
+const UNIQUE_KEY_HASH = Object.freeze({ kind: 'unique', constraint: 'uq_api_keys_key_hash' });
+const API_KEY_NAME = 'Nightly import';
+
+const INSERT_PUSH_SUBSCRIPTION_SQL = `
+  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash)
+  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256))
+`;
+const UNIQUE_PUSH_SESSION = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_session' });
+const UNIQUE_PUSH_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_push_subscriptions_token_hash' });
+
+const PUSH_SUBSCRIPTION_COLUMNS = Object.freeze({
+  session_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
+  provider: Object.freeze({ type: 'varchar(16)', nullable: 'NO' }),
+  token: Object.freeze({ type: `varchar(${PUSH_TOKEN_MAX_LENGTH})`, nullable: 'NO' }),
+  token_hash: Object.freeze({ type: 'varchar(64)', nullable: 'NO' }),
+});
+
+const NULLABLE_MACHINE_TEXT = Object.freeze({ nullable: 'YES', default: 'NULL', collation: MACHINE });
+const WEB_PUSH_COLUMNS = Object.freeze({
+  p256dh: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(87)',
+    comment: 'The public key of the browser a push of Web Push is encrypted to, in base64url; NULL for FCM',
+  }),
+  auth: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(22)',
+    comment: 'The secret of the browser a push of Web Push is encrypted with, in base64url; NULL for FCM',
+  }),
+  vapid_key_hash: Object.freeze({
+    ...NULLABLE_MACHINE_TEXT,
+    type: 'varchar(64)',
+    comment: 'SHA-256, in hex, of the public key of the app the browser subscribed with: its push service refuses a push signed with another; NULL for FCM',
+  }),
+});
+const PUSH_TOKEN_COMMENT = 'What the provider knows the device by: the registration token of FCM, the endpoint of Web Push';
+
+// The keys of RFC 8291, Appendix A: those a browser gives as it subscribes, and the public key of the application server.
+const WEB_PUSH_KEYS = Object.freeze({
+  p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+  auth: 'BTBZMqHH6r4Tts7J_aSIgg',
+});
+const WEB_PUSH_APP_KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
+const WEB_PUSH_ENDPOINT = 'https://updates.push.services.mozilla.com/wpush/v2/gAAAAABmExampleEndpointOfABrowser';
+const WEB_PUSH_PROVIDER = 'webpush';
+const INSERT_WEB_PUSH_SUBSCRIPTION_SQL = `
+  INSERT INTO push_subscriptions (user_id, session_id, provider, token, token_hash, p256dh, auth, vapid_key_hash)
+  VALUES (:userId, :sessionId, :provider, :token, SHA2(:token, 256), :p256dh, :auth, :vapidKeyHash)
+`;
+
+const INSERT_IDENTITY_SQL = 'INSERT INTO user_identities (id, user_id, provider, provider_user_id) VALUES (:id, :userId, :provider, :subject)';
+const INSERT_PROVIDER_TOKEN_SQL = 'INSERT INTO provider_tokens (identity_id, client_id, refresh_token) VALUES (:identityId, :clientId, :refreshToken)';
+const UNIQUE_PROVIDER_TOKEN = Object.freeze({ kind: 'unique', constraint: 'uq_provider_tokens_identity_client' });
+const TOKEN_PROVIDER = 'apple';
+
+const SITE_CLIENT_ID = 'com.example.web';
+const APP_CLIENT_ID = 'com.example.app';
+
+const PROVIDER_TOKEN_COLUMNS = Object.freeze({
+  identity_id: Object.freeze({ type: 'uuid', nullable: 'NO' }),
+  client_id: Object.freeze({
+    type: 'varchar(255)',
+    nullable: 'NO',
+    collation: MACHINE,
+    comment: 'The client the provider issued the token to, which its revocation names: the site or an app',
+  }),
+  refresh_token: Object.freeze({
+    type: 'varchar(1024)',
+    nullable: 'NO',
+    collation: MACHINE,
+    comment: 'The refresh token of the last sign-in of the identity through this client',
+  }),
 });
 
 const testDb = await createTestDb();
@@ -417,7 +374,6 @@ function deleteUser(id) {
   return testDb.readRows('DELETE FROM users WHERE id = :id', { id });
 }
 
-// "payload" is the text of the column, JSON for a row the code writes.
 async function createNotification(userId, { dedupKey = null, payload = JSON.stringify(OUTBOX_PAYLOAD) } = {}) {
   const id = uuidv7();
 
@@ -460,7 +416,6 @@ async function createCode(userId) {
   return id;
 }
 
-// A code is a text of the test: the row keeps its hash, as the exchange finds it.
 async function createSignInCode(userId, code = uuidv7()) {
   await testDb.readRows(INSERT_SIGN_IN_CODE_SQL, {
     userId,
@@ -472,7 +427,6 @@ async function createSignInCode(userId, code = uuidv7()) {
   return code;
 }
 
-// A key is a text of the test: the row keeps its hash, as the check of a request finds it.
 async function createApiKey(userId, key = uuidv7()) {
   const id = uuidv7();
 
@@ -490,7 +444,6 @@ function addApiKeyScope(apiKeyId, scope) {
   return testDb.readRows(INSERT_API_KEY_SCOPE_SQL, { apiKeyId, scope });
 }
 
-// A token is a text of the test: the row keeps it with its hash, as a registration writes them.
 function createPushSubscription(userId, sessionId, token = uuidv7()) {
   return testDb.readRows(INSERT_PUSH_SUBSCRIPTION_SQL, {
     userId,
@@ -516,7 +469,6 @@ async function createIdentity(userId) {
   return id;
 }
 
-// A token is a text of the test: the row keeps it whole, as its revocation sends it.
 function createProviderToken(identityId, clientId, refreshToken = uuidv7()) {
   return testDb.readRows(INSERT_PROVIDER_TOKEN_SQL, { identityId, clientId, refreshToken });
 }
@@ -541,7 +493,14 @@ function readIndexes({ indexes }) {
   return Object.entries(indexes).map(([name, { columns }]) => [name, columns]).toSorted();
 }
 
-// A record of what a user did to their own account: its entity tells the record apart whatever its actor becomes.
+function findKeysOn(keys, columns) {
+  return Object.keys(keys).filter((name) => readIndexColumns(keys[name].columns).some((column) => columns.includes(column)));
+}
+
+function findChecksOn(checks, columns) {
+  return Object.keys(checks).filter((name) => columns.some((column) => checks[name].clause.includes(`${NAME_QUOTE}${column}${NAME_QUOTE}`)));
+}
+
 function recordOwnAction(userId) {
   return testDb.readRows("INSERT INTO audit_logs (actor_id, action, entity_type, entity_id) VALUES (:userId, 'user.update', 'users', :userId)", { userId });
 }
@@ -550,6 +509,19 @@ async function readActors() {
   const rows = await testDb.readRows('SELECT entity_id, actor_id FROM audit_logs');
 
   return Object.fromEntries(rows.map((row) => [row.entity_id, row.actor_id]));
+}
+
+function seedCore() {
+  return up({ type: SEED, names: [CORE_SEED.name] });
+}
+
+async function readCreatedTables(upPath) {
+  const { sql } = await readMigrationFile(upPath);
+
+  return readStatements(sql)
+    .map((statement) => statement.filter((token) => !isWord(token, PASSED_WORDS)))
+    .filter(([verb, object]) => isWord(verb, CREATE_WORDS) && isWord(object, TABLE_WORDS))
+    .map(([, , name]) => name.value.replaceAll(NAME_QUOTE, ''));
 }
 
 function readGroups() {
@@ -566,18 +538,6 @@ function readOwnStructure() {
   return testDb.run(() => readStructure(testDb.name));
 }
 
-// The structure readStructure() keys by name has no prototype: the copy compares with a literal.
-async function readActorColumn() {
-  const { columns, indexes, foreignKeys } = (await readOwnStructure()).tables.audit_logs;
-
-  return {
-    comment: columns.actor_id.comment,
-    indexes: Object.entries(indexes).map(([name, cells]) => [name, cells.columns]).toSorted(),
-    foreignKeys: { ...foreignKeys },
-  };
-}
-
-// The cells of each column the expected ones name, as a test compares them.
 function readCells(columns, expected) {
   return Object.fromEntries(Object.entries(expected).map(([column, cells]) => [column, columns[column] && pick(columns[column], Object.keys(cells))]));
 }
@@ -588,10 +548,9 @@ function readColumnsAfter(columnOrder, column, count) {
   return columnOrder.slice(start, start + count);
 }
 
-function readTextCollations({ tables }) {
-  return Object.fromEntries(REPOSITORY_TABLES.flatMap((table) => Object.entries(tables[table].columns)
-    .filter(([, cells]) => cells.collation !== null)
-    .map(([column, cells]) => [`${table}.${column}`, cells.collation])));
+function readEveryTextCollation({ tables }) {
+  return Object.fromEntries(Object.entries(tables).flatMap(([name, table]) => Object.entries(readTextCollations(table))
+    .map(([column, collation]) => [`${name}.${column}`, collation])));
 }
 
 describe('the migrations of the repository', { skip: testDb.skip }, () => {
@@ -634,8 +593,16 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     });
   });
 
-  test('give a name and a description the collation of a text for a person, and every other text column the one of a machine string', async () => {
-    assert.deepEqual(readTextCollations(await readOwnStructure()), TEXT_COLLATIONS);
+  test('give a name and a description of the core the collation of a text for a person, and every other text column of the core the one of a machine string', async () => {
+    assert.deepEqual(pick(readEveryTextCollation(await readOwnStructure()), Object.keys(TEXT_COLLATIONS)), TEXT_COLLATIONS);
+  });
+
+  test('give no text column of any table named as a machine string, an id, a key, a hash, a token, an email, a phone or an IP, the collation of a text for a person', async () => {
+    const humanColumns = Object.entries(readEveryTextCollation(await readOwnStructure()))
+      .filter(([, collation]) => collation === HUMAN)
+      .map(([column]) => column);
+
+    assert.deepEqual(humanColumns.filter((column) => MACHINE_NAME_REGEXP.test(column)), []);
   });
 
   test('keep josé@example.com and jose@example.com apart: both are written and each finds itself alone, the same one twice is refused, two users without an email are not', async () => {
@@ -679,6 +646,155 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(setStatus('deleted'), FAILED_CHECK);
     await assert.rejects(testDb.readRows("INSERT INTO users (id, status) VALUES (:id, 'ACTIVE')", { id: uuidv7() }), FAILED_CHECK);
     assert.deepEqual(await testDb.readRows('SELECT status FROM users'), [{ status: USER_STATUS.BLOCKED }]);
+  });
+
+  test('keep when the mail server refused the confirmed email of a user for good, right after its confirmation and none for a new user', async () => {
+    const id = await createUser('anna@example.com');
+    const { columns, columnOrder } = (await readOwnStructure()).tables.users;
+
+    function readMark() {
+      return testDb.readRows('SELECT email_undeliverable_at FROM users WHERE id = :id', { id });
+    }
+
+    assert.deepEqual(pick(columns.email_undeliverable_at, Object.keys(UNDELIVERABLE_COLUMN)), UNDELIVERABLE_COLUMN);
+    assert.equal(columnOrder[columnOrder.indexOf('email_verified_at') + 1], 'email_undeliverable_at');
+    assert.deepEqual(await readMark(), [{ email_undeliverable_at: null }]);
+
+    await testDb.readRows('UPDATE users SET email_undeliverable_at = :moment WHERE id = :id', { id, moment: LONG_AGO });
+
+    assert.deepEqual(await readMark(), [{ email_undeliverable_at: parseStrictUtc(LONG_AGO_UTC) }]);
+  });
+
+  test('keep the phone of a user in E.164 and when a code confirmed it, right after the undeliverable mark of the email and none for a new user; no index takes it, so two users may hold one number', async () => {
+    const [first, second] = await mapSeries([1, 2], () => createUser());
+    const { users } = (await readOwnStructure()).tables;
+
+    function readPhones() {
+      return testDb.readRows('SELECT id, phone, phone_verified_at FROM users ORDER BY id');
+    }
+
+    assert.deepEqual(readCells(users.columns, PHONE_COLUMNS), PHONE_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'email_undeliverable_at', 2), Object.keys(PHONE_COLUMNS));
+    assert.deepEqual(findKeysOn(users.indexes, Object.keys(PHONE_COLUMNS)), []);
+    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: null, phone_verified_at: null })));
+
+    await testDb.readRows('UPDATE users SET phone = :phone, phone_verified_at = :moment', { phone: PHONE, moment: LONG_AGO });
+
+    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: PHONE, phone_verified_at: parseStrictUtc(LONG_AGO_UTC) })));
+  });
+
+  test('keep the private chat of Telegram a deep link linked, when it was linked and when the user blocked the bot, and the hash and the end of the one deep link that is current, right after the phone and none for a new user; no index or check takes them but the unique index of the chat, the one of the hash and the check of the chat id', async () => {
+    const [first, second] = await mapSeries([1, 2], () => createUser());
+    const { users } = (await readOwnStructure()).tables;
+    const columns = Object.keys(TELEGRAM_COLUMNS);
+
+    function readTelegram() {
+      return testDb.readRows(`SELECT id, ${columns.join(', ')} FROM users ORDER BY id`);
+    }
+
+    assert.deepEqual(readCells(users.columns, TELEGRAM_COLUMNS), TELEGRAM_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'phone_verified_at', columns.length), columns);
+    TELEGRAM_INDEXES.forEach(([name, indexColumns]) => assert.deepEqual(pick(users.indexes[name], ['columns', 'unique']), { columns: indexColumns, unique: 'YES' }, name));
+    assert.deepEqual(findKeysOn(users.indexes, columns).toSorted(), TELEGRAM_INDEXES.map(([name]) => name));
+    assert.deepEqual(users.checks[CHAT_ID_COLUMN], CHAT_ID_CHECK);
+    assert.deepEqual(findChecksOn(users.checks, columns), [CHAT_ID_COLUMN]);
+    assert.deepEqual(await readTelegram(), [first, second].map((id) => ({ id, ...NO_TELEGRAM })));
+
+    await testDb.readRows(
+      'UPDATE users SET telegram_chat_id = :chatId, telegram_linked_at = :moment, telegram_undeliverable_at = :moment, telegram_link_hash = :hash, telegram_link_expires_at = :moment WHERE id = :id',
+      {
+        id: first, chatId: CHAT_ID, hash: LINK_HASH, moment: LONG_AGO,
+      },
+    );
+
+    const moment = parseStrictUtc(LONG_AGO_UTC);
+
+    assert.deepEqual(await readTelegram(), [
+      {
+        id: first,
+        telegram_chat_id: CHAT_ID,
+        telegram_linked_at: moment,
+        telegram_undeliverable_at: moment,
+        telegram_link_hash: LINK_HASH,
+        telegram_link_expires_at: moment,
+      },
+      { id: second, ...NO_TELEGRAM },
+    ]);
+  });
+
+  test('link a chat of Telegram to one account alone, by a positive id, and a deep link to one user alone: any number of users have neither', async () => {
+    const [linked, other, bare] = await mapSeries([1, 2, 3], () => createUser());
+
+    function setChat(id, chatId) {
+      return testDb.readRows('UPDATE users SET telegram_chat_id = :chatId WHERE id = :id', { id, chatId });
+    }
+
+    function setLink(id, hash) {
+      return testDb.readRows('UPDATE users SET telegram_link_hash = :hash WHERE id = :id', { id, hash });
+    }
+
+    await setChat(linked, CHAT_ID);
+    await setLink(linked, LINK_HASH);
+
+    await assert.rejects(setChat(other, CHAT_ID), UNIQUE_CHAT);
+    await assert.rejects(setLink(other, LINK_HASH), UNIQUE_LINK);
+    await mapSeries([0, -1, -CHAT_ID], (chatId) => assert.rejects(setChat(other, chatId), FAILED_CHECK));
+    await setChat(other, 1);
+    assert.deepEqual(
+      await testDb.readRows('SELECT id, telegram_chat_id, telegram_link_hash FROM users ORDER BY id'),
+      [
+        { id: linked, telegram_chat_id: CHAT_ID, telegram_link_hash: LINK_HASH },
+        { id: other, telegram_chat_id: 1, telegram_link_hash: null },
+        { id: bare, telegram_chat_id: null, telegram_link_hash: null },
+      ],
+    );
+  });
+
+  test('keep whether a user muted email, SMS, Telegram and push, right after the time zone and none muted for a new user, never NULL; no index takes them', async () => {
+    const id = await createUser();
+    const { users } = (await readOwnStructure()).tables;
+    const columns = Object.keys(MUTED_COLUMNS);
+
+    function readMuted() {
+      return testDb.readRows(`SELECT ${columns.join(', ')} FROM users WHERE id = :id`, { id });
+    }
+
+    assert.deepEqual(readCells(users.columns, MUTED_COLUMNS), MUTED_COLUMNS);
+    assert.deepEqual(readColumnsAfter(users.columnOrder, 'timezone', columns.length), columns);
+    assert.deepEqual(findKeysOn(users.indexes, columns), []);
+    assert.deepEqual(await readMuted(), [{
+      is_email_muted: false, is_sms_muted: false, is_telegram_muted: false, is_push_muted: false,
+    }]);
+
+    await testDb.readRows('UPDATE users SET is_sms_muted = TRUE, is_push_muted = TRUE WHERE id = :id', { id });
+
+    assert.deepEqual(await readMuted(), [{
+      is_email_muted: false, is_sms_muted: true, is_telegram_muted: false, is_push_muted: true,
+    }]);
+    await mapSeries(columns, (column) => assert.rejects(testDb.readRows(`UPDATE users SET ${column} = NULL WHERE id = :id`, { id }), NULL_REFUSED, column));
+  });
+
+  test('keep the avatar of a user as the key of its file, after the time zone and the muted channels, and none for a new user', async () => {
+    const id = await createUser();
+    const key = `${uuidv7()}.webp`;
+    const { columns, columnOrder } = (await readOwnStructure()).tables.users;
+
+    assert.deepEqual(pick(columns.avatar_key, Object.keys(AVATAR_KEY_COLUMN)), AVATAR_KEY_COLUMN);
+    assert.deepEqual(readColumnsAfter(columnOrder, 'timezone', 5), [...Object.keys(MUTED_COLUMNS), 'avatar_key']);
+    assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: null }]);
+
+    await testDb.readRows('UPDATE users SET avatar_key = :key WHERE id = :id', { id, key });
+
+    assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: key }]);
+  });
+
+  test('index the users by the key of their avatar, beside the other indexes of the core, for the storage cleanup that asks which keys of a batch a user still names', async () => {
+    assert.partialDeepStrictEqual(readIndexes((await readOwnStructure()).tables.users), [
+      ['PRIMARY', 'id'],
+      ['idx_users_avatar_key', 'avatar_key'],
+      ['uq_users_email', 'email'],
+      ...TELEGRAM_INDEXES,
+    ]);
   });
 
   test('let an account of a provider belong to one user: a user may have several, and the provider with the id there is unique', async () => {
@@ -733,248 +849,39 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     }]);
   });
 
-  test('take the foreign key and the index off the actor of a record in 0009, so that a record keeps an actor who is no user; its rollback sets such an actor to NULL, brings both back as the migrations before it make them, and a later delete clears the actor again', async () => {
-    const [deleted, kept] = await Promise.all([createUser(), createUser()]);
+  test('keep on a record an actor who is no user, one deleted since or one who never was: no foreign key and no index take the actor, beside the indexes of the core', async () => {
+    const deleted = await createUser();
     const stranger = uuidv7();
 
     await recordOwnAction(deleted);
-    await recordOwnAction(kept);
     await recordOwnAction(stranger);
     await deleteUser(deleted);
 
-    assert.deepEqual(await readActorColumn(), KEPT_ACTOR);
-    assert.deepEqual(await readActors(), { [deleted]: deleted, [kept]: kept, [stranger]: stranger });
+    const audits = (await readOwnStructure()).tables.audit_logs;
 
-    assert.deepEqual(await down({ names: [ACTOR_MIGRATION.name] }), { files: [`${ACTOR_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(await readActorColumn(), CLEARED_ACTOR);
-    assert.deepEqual(await readActors(), { [deleted]: null, [kept]: kept, [stranger]: null });
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length,
-      differences: [],
-      notes: [`not applied, and so not compared: ${ACTOR_MIGRATION.id}`],
-    });
-
-    await deleteUser(kept);
-
-    assert.deepEqual(await readActors(), { [deleted]: null, [kept]: null, [stranger]: null });
-    await assert.rejects(recordOwnAction(uuidv7()), UNKNOWN_PARENT);
+    assert.equal(audits.columns.actor_id.comment, KEPT_ACTOR_COMMENT);
+    assert.partialDeepStrictEqual(readIndexes(audits), AUDIT_INDEXES);
+    assert.deepEqual([...findKeysOn(audits.indexes, ['actor_id']), ...findKeysOn(audits.foreignKeys, ['actor_id'])], []);
+    assert.deepEqual(await readActors(), { [deleted]: deleted, [stranger]: stranger });
   });
 
-  test('keep the avatar of a user in 0010 as the key of its file, after the time zone and the muted channels of 0020 and 0026, and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
-    const id = await createUser();
-    const key = `${uuidv7()}.webp`;
-    const { columns, columnOrder } = (await readOwnStructure()).tables.users;
-
-    assert.deepEqual(pick(columns.avatar_key, Object.keys(AVATAR_KEY_COLUMN)), AVATAR_KEY_COLUMN);
-    assert.deepEqual(readColumnsAfter(columnOrder, 'timezone', 5), [...Object.keys(MUTED_COLUMNS), PUSH_MUTED_COLUMN, 'avatar_key']);
-    assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: null }]);
-
-    await testDb.readRows('UPDATE users SET avatar_key = :key WHERE id = :id', { id, key });
-
-    assert.deepEqual(await testDb.readRows('SELECT avatar_key FROM users WHERE id = :id', { id }), [{ avatar_key: key }]);
-    assert.deepEqual(await down({ names: [AVATAR_MIGRATION.name] }), { files: [`${AVATAR_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual((await readOwnStructure()).tables.users.columnOrder, columnOrder.filter((column) => column !== 'avatar_key'));
-    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
-  });
-
-  test('index the users by the key of their avatar in 0014, for the storage cleanup that asks which keys of a batch a user still names; its rollback takes that index off, and nothing else', async () => {
-    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [
-      ['PRIMARY', 'id'],
-      ['idx_users_avatar_key', 'avatar_key'],
-      ['uq_users_email', 'email'],
-      ...TELEGRAM_INDEXES,
-    ]);
-    assert.deepEqual(await down({ names: [AVATAR_INDEX_MIGRATION.name] }), { files: [`${AVATAR_INDEX_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(readIndexes((await readOwnStructure()).tables.users), [['PRIMARY', 'id'], ['uq_users_email', 'email'], ...TELEGRAM_INDEXES]);
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length,
-      differences: [],
-      notes: [`not applied, and so not compared: ${AVATAR_INDEX_MIGRATION.id}`],
-    });
-  });
-
-  test('keep in 0016 when the mail server refused the confirmed email of a user for good, right after its confirmation and none for a new user; its rollback takes the column off, and nothing else of the table', async () => {
-    const email = 'anna@example.com';
-    const id = await createUser(email);
-    const { columns, columnOrder } = (await readOwnStructure()).tables.users;
-
-    function readMark() {
-      return testDb.readRows('SELECT email_undeliverable_at FROM users WHERE id = :id', { id });
-    }
-
-    assert.deepEqual(pick(columns.email_undeliverable_at, Object.keys(UNDELIVERABLE_COLUMN)), UNDELIVERABLE_COLUMN);
-    assert.equal(columnOrder[columnOrder.indexOf('email_verified_at') + 1], 'email_undeliverable_at');
-    assert.deepEqual(await readMark(), [{ email_undeliverable_at: null }]);
-
-    await testDb.readRows('UPDATE users SET email_undeliverable_at = :moment WHERE id = :id', { id, moment: LONG_AGO });
-
-    assert.deepEqual(await readMark(), [{ email_undeliverable_at: parseStrictUtc(LONG_AGO_UTC) }]);
-    assert.deepEqual(await down({ names: [UNDELIVERABLE_MIGRATION.name] }), { files: [`${UNDELIVERABLE_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual((await readOwnStructure()).tables.users.columnOrder, columnOrder.filter((column) => column !== 'email_undeliverable_at'));
-    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users'), [{ id, email }]);
-  });
-
-  test('keep in 0017 the phone of a user in E.164 and when a code confirmed it, right after the undeliverable mark of the email and none for a new user; no index takes it, so two users may hold one number; its rollback takes both columns off, and nothing else of the table', async () => {
-    const email = 'anna@example.com';
-    const first = await createUser(email);
-    const second = await createUser();
-    const { users } = (await readOwnStructure()).tables;
-
-    function readPhones() {
-      return testDb.readRows('SELECT id, phone, phone_verified_at FROM users ORDER BY id');
-    }
-
-    assert.deepEqual(readCells(users.columns, PHONE_COLUMNS), PHONE_COLUMNS);
-    assert.deepEqual(readColumnsAfter(users.columnOrder, 'email_undeliverable_at', 2), Object.keys(PHONE_COLUMNS));
-    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: null, phone_verified_at: null })));
-
-    await testDb.readRows('UPDATE users SET phone = :phone, phone_verified_at = :moment', { phone: PHONE, moment: LONG_AGO });
-
-    assert.deepEqual(await readPhones(), [first, second].map((id) => ({ id, phone: PHONE, phone_verified_at: parseStrictUtc(LONG_AGO_UTC) })));
-    assert.deepEqual(await down({ names: [PHONE_MIGRATION.name] }), { files: [`${PHONE_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.users;
-
-    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(PHONE_COLUMNS, column)));
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
-    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users ORDER BY id'), [{ id: first, email }, { id: second, email: null }]);
-  });
-
-  test('keep in 0018 the provider that took a notification and the id it gave it, right after its channel, and when a report said it reached its recipient or never will, right after sent_at; none for a new row, and no index of them: a report finds its row by its id; its rollback takes the four columns off, and nothing else of the table', async () => {
+  test('keep on a record the API key it was written by, right after its actor and none for a record without one, kept once the key is deleted; no index and no foreign key take it', async () => {
     const userId = await createUser();
-    const id = await createNotification(userId);
-    const { notifications } = (await readOwnStructure()).tables;
-    const messageId = `SM${'0'.repeat(32)}`;
+    const { id } = await createApiKey(userId);
+    const { audit_logs: audits } = (await readOwnStructure()).tables;
 
-    function readDelivery() {
-      return testDb.readRows('SELECT provider, provider_message_id, delivered_at, undelivered_at FROM notifications WHERE id = :id', { id });
-    }
+    await testDb.readRows("INSERT INTO audit_logs (actor_id, api_key_id, action, entity_type, entity_id) VALUES (:userId, :id, 'user.block', 'users', :userId)", { userId, id });
+    await recordOwnAction(userId);
+    await testDb.readRows('DELETE FROM api_keys WHERE id = :id', { id });
 
-    assert.deepEqual(readCells(notifications.columns, DELIVERY_COLUMNS), DELIVERY_COLUMNS);
-    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'channel', 2), ['provider', 'provider_message_id']);
-    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'sent_at', 2), ['delivered_at', 'undelivered_at']);
-    assert.deepEqual(await readDelivery(), [{
-      provider: null, provider_message_id: null, delivered_at: null, undelivered_at: null,
-    }]);
-
-    await testDb.readRows(
-      'UPDATE notifications SET provider = :provider, provider_message_id = :messageId, delivered_at = :moment WHERE id = :id',
-      {
-        id, provider: NOTIFICATION_PROVIDER.TWILIO, messageId, moment: LONG_AGO,
-      },
-    );
-
-    assert.deepEqual(await readDelivery(), [{
-      provider: NOTIFICATION_PROVIDER.TWILIO, provider_message_id: messageId, delivered_at: parseStrictUtc(LONG_AGO_UTC), undelivered_at: null,
-    }]);
-    assert.deepEqual(await down({ names: [DELIVERY_MIGRATION.name] }), { files: [`${DELIVERY_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.notifications;
-
-    assert.deepEqual(rolledBack.columnOrder, notifications.columnOrder.filter((column) => !Object.hasOwn(DELIVERY_COLUMNS, column)));
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(notifications));
-    assert.deepEqual(await testDb.readRows('SELECT id, user_id, status FROM notifications'), [{ id, user_id: userId, status: PENDING }]);
-  });
-
-  test('keep in 0019 the private chat of Telegram a deep link linked, when it was linked and when the user blocked the bot, and the hash and the end of the one deep link that is current, right after the phone and none for a new user; its rollback takes the five columns, their check and their two indexes off, and nothing else of the table', async () => {
-    const email = 'anna@example.com';
-    const [first, second] = await mapSeries([email, null], (address) => createUser(address));
-    const { users } = (await readOwnStructure()).tables;
-
-    function readTelegram() {
-      return testDb.readRows(`SELECT id, ${Object.keys(TELEGRAM_COLUMNS).join(', ')} FROM users ORDER BY id`);
-    }
-
-    assert.deepEqual(readCells(users.columns, TELEGRAM_COLUMNS), TELEGRAM_COLUMNS);
-    assert.deepEqual(readColumnsAfter(users.columnOrder, 'phone_verified_at', 5), Object.keys(TELEGRAM_COLUMNS));
-    TELEGRAM_INDEXES.forEach(([name, columns]) => assert.deepEqual(pick(users.indexes[name], ['columns', 'unique']), { columns, unique: 'YES' }, name));
-    assert.deepEqual(users.checks[CHAT_ID_COLUMN], CHAT_ID_CHECK);
-    assert.deepEqual(await readTelegram(), [first, second].map((id) => ({ id, ...NO_TELEGRAM })));
-
-    await testDb.readRows(
-      'UPDATE users SET telegram_chat_id = :chatId, telegram_linked_at = :moment, telegram_undeliverable_at = :moment, telegram_link_hash = :hash, telegram_link_expires_at = :moment WHERE id = :id',
-      {
-        id: first, chatId: CHAT_ID, hash: LINK_HASH, moment: LONG_AGO,
-      },
-    );
-
-    const moment = parseStrictUtc(LONG_AGO_UTC);
-
-    assert.deepEqual(await readTelegram(), [
-      {
-        id: first,
-        telegram_chat_id: CHAT_ID,
-        telegram_linked_at: moment,
-        telegram_undeliverable_at: moment,
-        telegram_link_hash: LINK_HASH,
-        telegram_link_expires_at: moment,
-      },
-      { id: second, ...NO_TELEGRAM },
+    assert.deepEqual(readCells(audits.columns, { api_key_id: AUDIT_API_KEY_COLUMN }), { api_key_id: AUDIT_API_KEY_COLUMN });
+    assert.deepEqual(readColumnsAfter(audits.columnOrder, 'actor_id', 1), ['api_key_id']);
+    assert.partialDeepStrictEqual(readIndexes(audits), AUDIT_INDEXES);
+    assert.deepEqual([...findKeysOn(audits.indexes, ['api_key_id']), ...findKeysOn(audits.foreignKeys, ['api_key_id'])], []);
+    assert.deepEqual(await testDb.readRows('SELECT action, api_key_id FROM audit_logs ORDER BY id'), [
+      { action: 'user.block', api_key_id: id },
+      { action: 'user.update', api_key_id: null },
     ]);
-    assert.deepEqual(await down({ names: [TELEGRAM_MIGRATION.name] }), { files: [`${TELEGRAM_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.users;
-
-    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(TELEGRAM_COLUMNS, column)));
-    assert.deepEqual(readIndexes(rolledBack), [['PRIMARY', 'id'], ['idx_users_avatar_key', 'avatar_key'], ['uq_users_email', 'email']]);
-    assert.deepEqual(Object.keys(rolledBack.checks).toSorted(), Object.keys(users.checks).filter((name) => name !== CHAT_ID_COLUMN).toSorted());
-    assert.deepEqual(await testDb.readRows('SELECT id, email FROM users ORDER BY id'), [{ id: first, email }, { id: second, email: null }]);
-  });
-
-  test('link a chat of Telegram to one account alone, by a positive id, and a deep link to one user alone, in 0019: any number of users have neither', async () => {
-    const [linked, other, bare] = await mapSeries([1, 2, 3], () => createUser());
-
-    function setChat(id, chatId) {
-      return testDb.readRows('UPDATE users SET telegram_chat_id = :chatId WHERE id = :id', { id, chatId });
-    }
-
-    function setLink(id, hash) {
-      return testDb.readRows('UPDATE users SET telegram_link_hash = :hash WHERE id = :id', { id, hash });
-    }
-
-    await setChat(linked, CHAT_ID);
-    await setLink(linked, LINK_HASH);
-
-    await assert.rejects(setChat(other, CHAT_ID), UNIQUE_CHAT);
-    await assert.rejects(setLink(other, LINK_HASH), UNIQUE_LINK);
-    await mapSeries([0, -1, -CHAT_ID], (chatId) => assert.rejects(setChat(other, chatId), FAILED_CHECK));
-    await setChat(other, 1);
-    assert.deepEqual(
-      await testDb.readRows('SELECT id, telegram_chat_id, telegram_link_hash FROM users ORDER BY id'),
-      [
-        { id: linked, telegram_chat_id: CHAT_ID, telegram_link_hash: LINK_HASH },
-        { id: other, telegram_chat_id: 1, telegram_link_hash: null },
-        { id: bare, telegram_chat_id: null, telegram_link_hash: null },
-      ],
-    );
-  });
-
-  test('keep in 0020 whether a user muted email, SMS and Telegram, right after the time zone and none muted for a new user, never NULL; its rollback takes the three columns off, and nothing else of the table', async () => {
-    const id = await createUser();
-    const { users } = (await readOwnStructure()).tables;
-    const columns = Object.keys(MUTED_COLUMNS);
-
-    function readMuted() {
-      return testDb.readRows(`SELECT ${columns.join(', ')} FROM users WHERE id = :id`, { id });
-    }
-
-    assert.deepEqual(readCells(users.columns, MUTED_COLUMNS), MUTED_COLUMNS);
-    assert.deepEqual(readColumnsAfter(users.columnOrder, 'timezone', 3), columns);
-    assert.deepEqual(await readMuted(), [{ is_email_muted: false, is_sms_muted: false, is_telegram_muted: false }]);
-
-    await testDb.readRows('UPDATE users SET is_sms_muted = TRUE WHERE id = :id', { id });
-
-    assert.deepEqual(await readMuted(), [{ is_email_muted: false, is_sms_muted: true, is_telegram_muted: false }]);
-    await mapSeries(columns, (column) => assert.rejects(testDb.readRows(`UPDATE users SET ${column} = NULL WHERE id = :id`, { id }), NULL_REFUSED, column));
-    assert.deepEqual(await down({ names: [MUTED_MIGRATION.name] }), { files: [`${MUTED_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.users;
-
-    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => !Object.hasOwn(MUTED_COLUMNS, column)));
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
-    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
   });
 
   test('make a session live, not of dev mode and active since its sign-in', async () => {
@@ -1010,13 +917,11 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.equal(tables.sessions.indexes.idx_sessions_user.columns, 'user_id');
   });
 
-  test('index a session by nothing that a refresh writes but its end: no statement looks a session up by its hash', async () => {
+  test('give a session the indexes of the core, on nothing that a refresh writes but its end: no statement looks a session up by its hash', async () => {
     const { tables } = await readOwnStructure();
 
-    assert.deepEqual(
-      Object.entries(tables.sessions.indexes).map(([name, { columns }]) => [name, columns]).toSorted(),
-      [['PRIMARY', 'id'], ['idx_sessions_expires', 'expires_at'], ['idx_sessions_user', 'user_id']],
-    );
+    assert.partialDeepStrictEqual(readIndexes(tables.sessions), [['PRIMARY', 'id'], ['idx_sessions_expires', 'expires_at'], ['idx_sessions_user', 'user_id']]);
+    assert.deepEqual(findKeysOn(tables.sessions.indexes, REFRESH_COLUMNS), []);
   });
 
   test('delete a group with its scopes and memberships, and leave its members', async () => {
@@ -1132,21 +1037,51 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(createTask(userId, { payload: null }), NULL_REFUSED);
   });
 
-  test('index the rows of the worker by their status and the moment they are due, a notification by its user and channel for the inbox and a task by its user for its foreign key, and each by its key of dedup', async () => {
+  test('give the rows of the worker the indexes of the core: by their status and the moment they are due, a notification by its user and channel for the inbox and a task by its user for its foreign key, and each by its key of dedup', async () => {
     const { tables } = await readOwnStructure();
 
-    assert.deepEqual(readIndexes(tables.notifications), [
+    assert.partialDeepStrictEqual(readIndexes(tables.notifications), [
       ['PRIMARY', 'id'],
       ['idx_notifications_inbox', 'user_id, channel, created_at'],
       ['idx_notifications_ready', 'status, next_attempt_at'],
       ['uq_notifications_dedup_key', 'dedup_key'],
     ]);
-    assert.deepEqual(readIndexes(tables.tasks), [
+    assert.partialDeepStrictEqual(readIndexes(tables.tasks), [
       ['PRIMARY', 'id'],
       ['idx_tasks_ready', 'status, next_attempt_at'],
       ['idx_tasks_user', 'user_id'],
       ['uq_tasks_dedup_key', 'dedup_key'],
     ]);
+  });
+
+  test('keep the provider that took a notification and the id it gave it, right after its channel, and when a report said it reached its recipient or never will, right after sent_at; none for a new row, and no index of them: a report finds its row by its id', async () => {
+    const userId = await createUser();
+    const id = await createNotification(userId);
+    const { notifications } = (await readOwnStructure()).tables;
+    const messageId = `SM${'0'.repeat(32)}`;
+
+    function readDelivery() {
+      return testDb.readRows('SELECT provider, provider_message_id, delivered_at, undelivered_at FROM notifications WHERE id = :id', { id });
+    }
+
+    assert.deepEqual(readCells(notifications.columns, DELIVERY_COLUMNS), DELIVERY_COLUMNS);
+    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'channel', 2), ['provider', 'provider_message_id']);
+    assert.deepEqual(readColumnsAfter(notifications.columnOrder, 'sent_at', 2), ['delivered_at', 'undelivered_at']);
+    assert.deepEqual(findKeysOn(notifications.indexes, Object.keys(DELIVERY_COLUMNS)), []);
+    assert.deepEqual(await readDelivery(), [{
+      provider: null, provider_message_id: null, delivered_at: null, undelivered_at: null,
+    }]);
+
+    await testDb.readRows(
+      'UPDATE notifications SET provider = :provider, provider_message_id = :messageId, delivered_at = :moment WHERE id = :id',
+      {
+        id, provider: NOTIFICATION_PROVIDER.TWILIO, messageId, moment: LONG_AGO,
+      },
+    );
+
+    assert.deepEqual(await readDelivery(), [{
+      provider: NOTIFICATION_PROVIDER.TWILIO, provider_message_id: messageId, delivered_at: parseStrictUtc(LONG_AGO_UTC), undelivered_at: null,
+    }]);
   });
 
   test('take a status of a run only as running, done, failed or skipped, each spelled so: the statuses of the outbox are not among them', async () => {
@@ -1188,10 +1123,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await testDb.readRows('SELECT result FROM job_runs WHERE id = :id', { id }), [{ result: RUN_RESULT }]);
   });
 
-  test('index a run by its job and slot, unique, by its status for the runs under way and by its slot for the cleanup', async () => {
+  test('give a run the indexes of the core: by its job and slot, unique, by its status for the runs under way and by its slot for the cleanup', async () => {
     const { tables } = await readOwnStructure();
 
-    assert.deepEqual(readIndexes(tables.job_runs), [
+    assert.partialDeepStrictEqual(readIndexes(tables.job_runs), [
       ['PRIMARY', 'id'],
       ['idx_job_runs_slot', 'slot'],
       ['idx_job_runs_status', 'status'],
@@ -1199,7 +1134,7 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     ]);
   });
 
-  test('make a code of 0015 untried and not used when it is written, keep the codes of a deleted user without the user and touch no code of another, and take none for a user who is not there', async () => {
+  test('make a code untried and not used when it is written, keep the codes of a deleted user without the user and touch no code of another, and take none for a user who is not there', async () => {
     const [deleted, other] = await Promise.all([createUser(), createUser()]);
     const id = await createCode(deleted);
     const otherId = await createCode(other);
@@ -1216,10 +1151,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(createCode(deleted), UNKNOWN_PARENT);
   });
 
-  test('index a code by its user and by the mailbox it went to, each with the moment it was sent, and by that moment alone for the cleanup; the rollback of 0015 drops the table, and nothing else', async () => {
+  test('give a code the indexes of the core: by its user and by the mailbox it went to, each with the moment it was sent, and by that moment alone for the cleanup', async () => {
     const { verification_codes: codes } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(codes), [
+    assert.partialDeepStrictEqual(readIndexes(codes), [
       ['PRIMARY', 'id'],
       ['idx_verification_codes_address', 'address_hash, created_at'],
       ['idx_verification_codes_created', 'created_at'],
@@ -1230,17 +1165,9 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
         columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'SET NULL',
       },
     });
-    assert.deepEqual(await down({ names: [CODES_MIGRATION.name] }), { files: [`${CODES_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.VERIFICATION_CODES)].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 1,
-      differences: [],
-      notes: [`not applied, and so not compared: ${CODES_MIGRATION.id}`],
-    });
   });
 
-  test('keep in 0021 a sign-in code by the hash of its code, unique, and the whole challenge of the app, with a UUIDv7 and the moment of its writing; delete the codes of a user with the user and no code of another, and take none for a user who is not there', async () => {
+  test('keep a sign-in code by the hash of its code, unique, and the whole challenge of the app, with a UUIDv7 and the moment of its writing; delete the codes of a user with the user and no code of another, and take none for a user who is not there', async () => {
     const [deleted, other] = await Promise.all([createUser(), createUser()]);
     const code = await createSignInCode(deleted);
 
@@ -1260,10 +1187,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(createSignInCode(null), NULL_REFUSED);
   });
 
-  test('index a sign-in code by its hash, unique, by its user for the foreign key, and by its end for the cleanup; the rollback of 0021 drops the table, and nothing else', async () => {
+  test('give a sign-in code the indexes of the core: by its hash, unique, by its user for the foreign key, and by its end for the cleanup', async () => {
     const { sign_in_codes: codes } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(codes), [
+    assert.partialDeepStrictEqual(readIndexes(codes), [
       ['PRIMARY', 'id'],
       ['idx_sign_in_codes_expires', 'expires_at'],
       ['idx_sign_in_codes_user', 'user_id'],
@@ -1274,17 +1201,9 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
         columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
       },
     });
-    assert.deepEqual(await down({ names: [SIGN_IN_CODES_MIGRATION.name] }), { files: [`${SIGN_IN_CODES_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.SIGN_IN_CODES)].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 1,
-      differences: [],
-      notes: [`not applied, and so not compared: ${SIGN_IN_CODES_MIGRATION.id}`],
-    });
   });
 
-  test('keep in 0022 an API key by the hash of its key, unique, with its name, a UUIDv7, the moment of its writing and no use yet; delete the keys of a user with the user and no key of another, and take none for a user who is not there', async () => {
+  test('keep an API key by the hash of its key, unique, with its name, a UUIDv7, the moment of its writing and no use yet; delete the keys of a user with the user and no key of another, and take none for a user who is not there', async () => {
     const [deleted, other] = await Promise.all([createUser(), createUser()]);
     const { id, key } = await createApiKey(deleted);
 
@@ -1306,33 +1225,23 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     await assert.rejects(createApiKey(null), NULL_REFUSED);
   });
 
-  test('index an API key by its hash, unique, and by its user with the moment of its making for the list, the cap and the foreign key, and by nothing a touch writes; the rollback of 0022 with 0023, which refers to it, drops both tables, and nothing else', async () => {
+  test('give an API key the indexes of the core: by its hash, unique, and by its user with the moment of its making for the list, the cap and the foreign key, none on what a touch writes', async () => {
     const { api_keys: keys } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(keys), [
+    assert.partialDeepStrictEqual(readIndexes(keys), [
       ['PRIMARY', 'id'],
       ['idx_api_keys_user', 'user_id, created_at'],
       ['uq_api_keys_key_hash', 'key_hash'],
     ]);
+    assert.deepEqual(findKeysOn(keys.indexes, TOUCH_COLUMNS), []);
     assert.deepEqual({ ...keys.foreignKeys }, {
       fk_api_keys_user: {
         columns: 'user_id', references: 'users.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
       },
     });
-    assert.deepEqual(await down({ names: [API_KEY_SCOPES_MIGRATION.name, API_KEYS_MIGRATION.name] }), {
-      files: [`${API_KEY_SCOPES_MIGRATION.id}.down.sql`, `${API_KEYS_MIGRATION.id}.down.sql`],
-      isDryRun: false,
-    });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => ![TABLE.API_KEYS, TABLE.API_KEY_SCOPES].includes(table))].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 2,
-      differences: [],
-      notes: [`not applied, and so not compared: ${API_KEYS_MIGRATION.id}, ${API_KEY_SCOPES_MIGRATION.id}`],
-    });
   });
 
-  test('keep in 0023 each scope of an API key once, and delete them with the key, also with a key that goes with its user; its rollback drops the table, and nothing else', async () => {
+  test('keep each scope of an API key once, and delete them with the key, also with a key that goes with its user', async () => {
     const userId = await createUser();
     const [first, second] = await mapSeries([1, 2], () => createApiKey(userId));
 
@@ -1353,52 +1262,15 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
 
     const { api_key_scopes: scopes } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(scopes), [['PRIMARY', 'api_key_id, scope']]);
+    assert.partialDeepStrictEqual(readIndexes(scopes), [['PRIMARY', 'api_key_id, scope']]);
     assert.deepEqual({ ...scopes.foreignKeys }, {
       fk_api_key_scopes_api_key: {
         columns: 'api_key_id', references: 'api_keys.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
       },
     });
-    assert.deepEqual(await down({ names: [API_KEY_SCOPES_MIGRATION.name] }), { files: [`${API_KEY_SCOPES_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.API_KEY_SCOPES)].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 1,
-      differences: [],
-      notes: [`not applied, and so not compared: ${API_KEY_SCOPES_MIGRATION.id}`],
-    });
   });
 
-  test('keep in 0024 the API key a record was written by, right after its actor and none for a record without one, kept once the key is deleted; no index and no foreign key take it; its rollback takes the column off, and nothing else of the table', async () => {
-    const userId = await createUser();
-    const { id } = await createApiKey(userId);
-    const { audit_logs: audits } = (await readOwnStructure()).tables;
-
-    await testDb.readRows("INSERT INTO audit_logs (actor_id, api_key_id, action, entity_type, entity_id) VALUES (:userId, :id, 'user.block', 'users', :userId)", { userId, id });
-    await recordOwnAction(userId);
-    await testDb.readRows('DELETE FROM api_keys WHERE id = :id', { id });
-
-    assert.deepEqual(readCells(audits.columns, { api_key_id: AUDIT_API_KEY_COLUMN }), { api_key_id: AUDIT_API_KEY_COLUMN });
-    assert.deepEqual(readColumnsAfter(audits.columnOrder, 'actor_id', 1), ['api_key_id']);
-    assert.deepEqual(readIndexes(audits), KEPT_ACTOR.indexes);
-    assert.deepEqual({ ...audits.foreignKeys }, {});
-    assert.deepEqual(await testDb.readRows('SELECT action, api_key_id FROM audit_logs ORDER BY id'), [
-      { action: 'user.block', api_key_id: id },
-      { action: 'user.update', api_key_id: null },
-    ]);
-    assert.deepEqual(await down({ names: [AUDIT_API_KEY_MIGRATION.name] }), { files: [`${AUDIT_API_KEY_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.audit_logs;
-
-    assert.deepEqual(rolledBack.columnOrder, audits.columnOrder.filter((column) => column !== 'api_key_id'));
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(audits));
-    assert.deepEqual(await testDb.readRows('SELECT action, actor_id FROM audit_logs ORDER BY id'), [
-      { action: 'user.block', actor_id: userId },
-      { action: 'user.update', actor_id: userId },
-    ]);
-  });
-
-  test('keep in 0025 a device of a session with its provider and its whole token, by the hash of the token, with a UUIDv7 and the moment of its writing; one device for a session, a token for one session alone, and none for a session that is not there', async () => {
+  test('keep a device of a session with its provider and its whole token, by the hash of the token, with a UUIDv7 and the moment of its writing; one device for a session, a token for one session alone, and none for a session that is not there', async () => {
     const [userId, other] = await Promise.all([createUser(), createUser()]);
     const [taken, free] = await mapSeries(['aa', 'bb'], (pair) => createSession(userId, pair.repeat(32)));
     const otherSession = await createSession(other, 'cc'.repeat(32));
@@ -1423,7 +1295,7 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await readPushSessions(userId), [taken, free].toSorted());
   });
 
-  test('delete in 0025 the device of a session with the session and the devices of a user with the user, and no device of another', async () => {
+  test('delete the device of a session with the session and the devices of a user with the user, and no device of another', async () => {
     const [deleted, other] = await Promise.all([createUser(), createUser()]);
     const [ended, kept] = await mapSeries(['aa', 'bb'], (pair) => createSession(deleted, pair.repeat(32)));
     const otherSession = await createSession(other, 'cc'.repeat(32));
@@ -1438,10 +1310,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await testDb.readRows('SELECT user_id, session_id FROM push_subscriptions'), [{ user_id: other, session_id: otherSession }]);
   });
 
-  test('index a device by its session and by the hash of its token, each unique, and by its user for the read of a send and the foreign key; the rollback of 0025 with 0027, which alters it, drops the table, and nothing else', async () => {
+  test('give a device the indexes of the core: by its session and by the hash of its token, each unique, and by its user for the read of a send and the foreign key', async () => {
     const { push_subscriptions: devices } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(devices), [
+    assert.partialDeepStrictEqual(readIndexes(devices), [
       ['PRIMARY', 'id'],
       ['idx_push_subscriptions_user', 'user_id'],
       ['uq_push_subscriptions_session', 'session_id'],
@@ -1455,45 +1327,9 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
         columns: 'session_id', references: 'sessions.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
       },
     });
-    assert.deepEqual(await down({ names: [WEB_PUSH_MIGRATION.name, PUSH_SUBSCRIPTIONS_MIGRATION.name] }), {
-      files: [`${WEB_PUSH_MIGRATION.id}.down.sql`, `${PUSH_SUBSCRIPTIONS_MIGRATION.id}.down.sql`],
-      isDryRun: false,
-    });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.PUSH_SUBSCRIPTIONS)].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 1,
-      differences: [],
-      notes: [`not applied, and so not compared: ${PUSH_SUBSCRIPTIONS_MIGRATION.id}, ${WEB_PUSH_MIGRATION.id}`],
-    });
   });
 
-  test('keep in 0026 whether a user muted push, right after the muted channels of 0020, none muted for a new user and never NULL; its rollback takes the column off, and nothing else of the table', async () => {
-    const id = await createUser();
-    const { users } = (await readOwnStructure()).tables;
-
-    function readMuted() {
-      return testDb.readRows(`SELECT ${PUSH_MUTED_COLUMN} FROM users WHERE id = :id`, { id });
-    }
-
-    assert.deepEqual(readCells(users.columns, { [PUSH_MUTED_COLUMN]: PUSH_MUTED_CELLS }), { [PUSH_MUTED_COLUMN]: PUSH_MUTED_CELLS });
-    assert.deepEqual(readColumnsAfter(users.columnOrder, 'is_telegram_muted', 1), [PUSH_MUTED_COLUMN]);
-    assert.deepEqual(await readMuted(), [{ [PUSH_MUTED_COLUMN]: false }]);
-
-    await testDb.readRows(`UPDATE users SET ${PUSH_MUTED_COLUMN} = TRUE WHERE id = :id`, { id });
-
-    assert.deepEqual(await readMuted(), [{ [PUSH_MUTED_COLUMN]: true }]);
-    await assert.rejects(testDb.readRows(`UPDATE users SET ${PUSH_MUTED_COLUMN} = NULL WHERE id = :id`, { id }), NULL_REFUSED);
-    assert.deepEqual(await down({ names: [PUSH_MUTED_MIGRATION.name] }), { files: [`${PUSH_MUTED_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.users;
-
-    assert.deepEqual(rolledBack.columnOrder, users.columnOrder.filter((column) => column !== PUSH_MUTED_COLUMN));
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(users));
-    assert.deepEqual(await testDb.readRows('SELECT id FROM users'), [{ id }]);
-  });
-
-  test('keep in 0027 the keys of a subscription of Web Push and the hash of the key of the app it was made for, right after the hash of the token, none of them for FCM, and name the endpoint in the comment of the token; its rollback takes the three columns off and gives the token its comment back, and nothing else of the table', async () => {
+  test('keep the keys of a subscription of Web Push and the hash of the key of the app it was made for, right after the hash of the token, none of them for FCM and no index on them, and name the endpoint in the comment of the token', async () => {
     const userId = await createUser();
     const [fcmSession, webSession] = await mapSeries(['aa', 'bb'], (pair) => createSession(userId, pair.repeat(32)));
     const vapidKeyHash = sha256(WEB_PUSH_APP_KEY);
@@ -1511,6 +1347,7 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
 
     assert.deepEqual(readCells(devices.columns, WEB_PUSH_COLUMNS), WEB_PUSH_COLUMNS);
     assert.deepEqual(readColumnsAfter(devices.columnOrder, 'token_hash', 3), Object.keys(WEB_PUSH_COLUMNS));
+    assert.deepEqual(findKeysOn(devices.indexes, Object.keys(WEB_PUSH_COLUMNS)), []);
     assert.equal(devices.columns.token.comment, PUSH_TOKEN_COMMENT);
     assert.deepEqual(await testDb.readRows('SELECT session_id, p256dh, auth, vapid_key_hash FROM push_subscriptions ORDER BY session_id'), [
       {
@@ -1520,20 +1357,9 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
         session_id: webSession, p256dh: WEB_PUSH_KEYS.p256dh, auth: WEB_PUSH_KEYS.auth, vapid_key_hash: vapidKeyHash,
       },
     ]);
-    assert.deepEqual(await down({ names: [WEB_PUSH_MIGRATION.name] }), { files: [`${WEB_PUSH_MIGRATION.id}.down.sql`], isDryRun: false });
-
-    const rolledBack = (await readOwnStructure()).tables.push_subscriptions;
-
-    assert.deepEqual(rolledBack.columnOrder, devices.columnOrder.filter((column) => !Object.hasOwn(WEB_PUSH_COLUMNS, column)));
-    assert.deepEqual(pick(rolledBack.columns.token, ['type', 'nullable', 'collation', 'comment']), {
-      ...pick(devices.columns.token, ['type', 'nullable', 'collation']),
-      comment: FCM_TOKEN_COMMENT,
-    });
-    assert.deepEqual(readIndexes(rolledBack), readIndexes(devices));
-    assert.deepEqual(await readPushSessions(userId), [fcmSession, webSession].toSorted());
   });
 
-  test('keep in 0028 the refresh token of an identity for each client its provider issued one to, whole, with a UUIDv7 and the moment of its writing; the same client of an identity twice is refused, another client of it and that client of another identity are not, and none is kept for an identity that is not there', async () => {
+  test('keep the refresh token of an identity for each client its provider issued one to, whole, with a UUIDv7 and the moment of its writing; the same client of an identity twice is refused, another client of it and that client of another identity are not, and none is kept for an identity that is not there', async () => {
     const userId = await createUser();
     const [identityId, otherIdentityId] = await mapSeries([1, 2], () => createIdentity(userId));
     const refreshToken = uuidv7();
@@ -1557,7 +1383,7 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await readTokenClients(otherIdentityId), [SITE_CLIENT_ID]);
   });
 
-  test('delete in 0028 the tokens of an identity with the identity, and those of a user with the user through their identities, and no token of another', async () => {
+  test('delete the tokens of an identity with the identity, and those of a user with the user through their identities, and no token of another', async () => {
     const [deleted, other] = await Promise.all([createUser(), createUser()]);
     const [unlinked, kept] = await mapSeries([1, 2], () => createIdentity(deleted));
     const otherIdentityId = await createIdentity(other);
@@ -1576,10 +1402,10 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(await testDb.readRows('SELECT identity_id, client_id FROM provider_tokens'), [{ identity_id: otherIdentityId, client_id: SITE_CLIENT_ID }]);
   });
 
-  test('index a token by its identity and client, unique, which serves the foreign key to user_identities, and by nothing else; the rollback of 0028 drops the table, and nothing else', async () => {
+  test('give a token the index of the core by its identity and client, unique, which serves the foreign key to user_identities', async () => {
     const { provider_tokens: tokens } = (await readOwnStructure()).tables;
 
-    assert.deepEqual(readIndexes(tokens), [
+    assert.partialDeepStrictEqual(readIndexes(tokens), [
       ['PRIMARY', 'id'],
       ['uq_provider_tokens_identity_client', 'identity_id, client_id'],
     ]);
@@ -1587,14 +1413,6 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
       fk_provider_tokens_identity: {
         columns: 'identity_id', references: 'user_identities.id', onUpdate: 'RESTRICT', onDelete: 'CASCADE',
       },
-    });
-    assert.deepEqual(await down({ names: [PROVIDER_TOKENS_MIGRATION.name] }), { files: [`${PROVIDER_TOKENS_MIGRATION.id}.down.sql`], isDryRun: false });
-    assert.deepEqual(await listTableNames(testDb), ['_migrations', ...REPOSITORY_TABLES.filter((table) => table !== TABLE.PROVIDER_TOKENS)].toSorted());
-    assert.deepEqual(await verify(), {
-      database: testDb.name,
-      tableCount: REPOSITORY_TABLES.length - 1,
-      differences: [],
-      notes: [`not applied, and so not compared: ${PROVIDER_TOKENS_MIGRATION.id}`],
     });
   });
 
@@ -1613,16 +1431,46 @@ describe('the migrations of the repository', { skip: testDb.skip }, () => {
     assert.deepEqual(created.updated_at, created.created_at);
     assert.ok(changed.updated_at >= created.created_at, 'updated_at is the moment of the change');
   });
+
+  test('roll back one at a time from the last once the seed is rolled back: each takes off the tables its up file creates and leaves the database the migrations before it build, down to an empty database', async () => {
+    await seedCore();
+    await down({ type: SEED });
+
+    const migrations = await listMigrations();
+    const leftByDowns = await mapSeries(migrations.toReversed(), async ({
+      id, name, upPath, downPath,
+    }) => {
+      const created = await readCreatedTables(upPath);
+
+      assert.deepEqual(await down({ names: [name] }), { files: [nodePath.basename(downPath)], isDryRun: false });
+
+      const tables = await listTableNames(testDb);
+
+      assert.deepEqual(created.filter((table) => tables.includes(table)), [], id);
+
+      return readOwnStructure();
+    });
+
+    assert.deepEqual(await listTableNames(testDb), ['_migrations']);
+
+    await mapSeries(migrations.slice(0, -1), async ({ name }, index) => {
+      await up({ names: [name] });
+
+      const leftByDown = leftByDowns[migrations.length - index - 2];
+
+      assert.deepEqual(compareStructures(leftByDown, await readOwnStructure()), [], migrations[index + 1].id);
+    });
+  });
 });
 
-describe('the seed of the repository', { skip: testDb.skip }, () => {
+describe('the seed of the core', { skip: testDb.skip }, () => {
   beforeEach(async () => {
     await testDb.reset();
     await up();
   });
 
   test('makes the system group admin with full access, and neither a user nor a scope', async () => {
-    assert.deepEqual(await up({ type: SEED }), { files: REPOSITORY_SEEDS.map((id) => `${id}.up.sql`), isDryRun: false, ahead: [] });
+    assert.deepEqual(await seedCore(), { files: [`${CORE_SEED.id}.up.sql`], isDryRun: false, ahead: [] });
     assert.deepEqual(await readGroups(), [ADMIN_GROUP]);
     assert.deepEqual(
       await testDb.readRows('SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM group_scopes) AS scopes'),
@@ -1631,18 +1479,18 @@ describe('the seed of the repository', { skip: testDb.skip }, () => {
   });
 
   test('may run again over its own group: one group stays, its full access comes back, and its name and description stay as they were changed', async () => {
-    await up({ type: SEED });
+    await seedCore();
     await testDb.readRows("UPDATE groups SET name = 'Адміністратори', description = NULL, is_superadmin = FALSE, is_system = FALSE WHERE slug = 'admin'");
     await testDb.readRows("DELETE FROM _migrations WHERE type = 'seed'");
-    await up({ type: SEED });
+    await seedCore();
 
     assert.deepEqual(await readGroups(), [{ ...ADMIN_GROUP, name: 'Адміністратори', description: null }]);
   });
 
   test('is rolled back with its group, after which the migrations roll back to an empty database', async () => {
-    await up({ type: SEED });
+    await seedCore();
 
-    assert.deepEqual(await down({ type: SEED }), { files: REPOSITORY_SEEDS.map((id) => `${id}.down.sql`), isDryRun: false });
+    assert.deepEqual(await down({ type: SEED }), { files: [`${CORE_SEED.id}.down.sql`], isDryRun: false });
     assert.deepEqual(await readGroups(), []);
     assert.deepEqual((await down()).files, REPOSITORY_MIGRATIONS.toReversed().map((id) => `${id}.down.sql`));
     assert.deepEqual(await listTableNames(testDb), ['_migrations']);

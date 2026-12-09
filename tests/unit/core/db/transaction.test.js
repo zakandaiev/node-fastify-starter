@@ -38,8 +38,6 @@ function createConflict() {
   return new DbError('Deadlock found when trying to get lock', { kind: DB_ERROR_KIND.DEADLOCK, code: 'ER_LOCK_DEADLOCK' });
 }
 
-// The driver is a stub here: a ROLLBACK or a START TRANSACTION that fails on a live connection cannot be staged.
-// A step waits for its gate, when it has one, and then fails, when it has a failure.
 function createStubDriver(failures = {}, gates = {}) {
   const calls = [];
   const aborted = [];
@@ -244,7 +242,6 @@ describe('withTransaction: the deadline', { timeout: HANG_TIMEOUT_MS }, () => {
     return runInContext(context, () => withTransaction(fn, options));
   }
 
-  // Lets a step that has no deadline take twice as long as one, and then opens its gate.
   async function passDeadline(timers, gate) {
     await nextLoop();
     timers.tick(2 * DEADLINE_MS);
@@ -544,7 +541,6 @@ describe('withTransaction: the deadline', { timeout: HANG_TIMEOUT_MS }, () => {
   });
 });
 
-// Fails with the errors it is given, one a run, and then gives its result.
 function createRun(t, ...errors) {
   const failures = [...errors];
 
@@ -561,7 +557,6 @@ describe('retryOnce', () => {
   const MESSAGE = 'The work is run once more';
   const RACE_CODE = 'ER_DUP_ENTRY';
 
-  // What a second run gets past: the unique key a first run has lost to another session.
   function createRace() {
     return new DbError('Duplicate entry', { kind: DB_ERROR_KIND.UNIQUE, code: RACE_CODE });
   }

@@ -18,7 +18,7 @@ const CLIENT_CODES = Object.freeze({
 });
 
 // The frontend reads 401 and 403 as the end of a session or a block: only authentication and authorization
-// answer with them, through AppError. The same status on an error of a plugin is a plain bad request.
+// answer with them, through AppError.
 const RESERVED_STATUSES = Object.freeze([HTTP_STATUS.UNAUTHORIZED, HTTP_STATUS.FORBIDDEN]);
 
 function isErrorStatus(value) {
@@ -86,7 +86,6 @@ export function classifyError(error) {
     return describe(error.code);
   }
 
-  // Another row holds the value the client sent: the client's to fix, as a field that breaks a rule.
   if (findUniqueViolation(error)) {
     return describe(ERROR_CODE.VALIDATION_ERROR);
   }
@@ -95,7 +94,6 @@ export function classifyError(error) {
     return classifyByStatus(getErrorStatus(error));
   }
 
-  // No object can have such an id: a poll of the client must not take it for a temporary failure.
   return error.validationContext === PARAMS_CONTEXT
     ? describe(ERROR_CODE.NOT_FOUND_ERROR)
     : describe(ERROR_CODE.VALIDATION_ERROR);

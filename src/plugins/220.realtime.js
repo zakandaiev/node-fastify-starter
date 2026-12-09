@@ -8,7 +8,7 @@ import fp from 'fastify-plugin';
 
 const UNREADABLE_MESSAGE = 'A wake of the streams cannot be read';
 
-// The handler runs outside any context, as the bus calls it: it only tells the hub whose streams to wake.
+// The handler runs outside any context, as the bus calls it.
 function createWakeHandler(fastify, hub) {
   return function wakeUserStreams(message) {
     const userId = readWakeMessage(message);
@@ -23,8 +23,8 @@ function createWakeHandler(fastify, hub) {
   };
 }
 
-// The streams of the process. Their close comes after that of the closing plugin, which refuses a new one by then, and
-// ends each stream before server.close() waits for its connection.
+// The close of the streams comes after that of the closing plugin, which refuses a new one by then, and ends each
+// stream before server.close() waits for its connection.
 async function useRealtime(fastify) {
   assertRealtimeConfig(fastify.config);
 

@@ -4,7 +4,7 @@ import { assertScheduleConfig, runJobOnce, startScheduler } from '#core/schedule
 import { JOB } from '#enums/job.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { convertMsToString, convertStringToMs } from '#utils/date.js';
-import { omit } from '#utils/object.js';
+import { omit, pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
@@ -17,14 +17,12 @@ const DURATION_KEYS = Object.freeze(['tickInterval', 'tickStaleAfter', 'finishGr
 const UNREADABLE_DURATIONS = Object.freeze(['1 minute', undefined, 15]);
 const NOT_COUNTS = Object.freeze([0, -1, 1.5, '10', null, undefined]);
 const NOT_DURATIONS = Object.freeze(['0s', '30 days', 30, null, undefined]);
-
-const DEFAULT_JOBS = createTestConfig().schedule.jobs;
+const JOB_LIST = Object.values(JOB).join(', ');
 
 function runNothing() {
   return assert.fail('A check of the config ran a job');
 }
 
-// The handlers of the jobs, as they are written: what each of them requires of its settings, and the switch of the canary.
 const HANDLERS = Object.freeze({
   [JOB.OUTBOX_STUCK_CHECK]: { run: runNothing },
   [JOB.SESSION_CLEANUP]: { run: runNothing, requires: CLEANUP_SETTINGS },
@@ -38,12 +36,12 @@ const HANDLERS = Object.freeze({
   [JOB.ALERT_CANARY]: { run: runNothing, isEnabled: () => false, offReason: OFF_REASON },
 });
 
-// A database that fails the test on its first statement: what is checked here must be decided before one goes.
+const DEFAULT_JOBS = pick(createTestConfig().schedule.jobs, Object.keys(HANDLERS));
+
 const NO_DB = Object.freeze({
   query: () => assert.fail('A statement went to the database'),
 });
 
-// Each job of "jobs" over the settings of the app, merged key by key; null takes the job out.
 function withJobs(jobs = {}) {
   return Object.fromEntries(Object.entries({ ...DEFAULT_JOBS, ...jobs })
     .filter(([, settings]) => settings !== null)
@@ -63,12 +61,12 @@ function openContext(config) {
 }
 
 describe('assertScheduleConfig', () => {
-  test('takes the config of the app with the handlers of its jobs', () => {
-    assert.equal(assertScheduleConfig(createTestConfig(), { handlers: HANDLERS }), true);
+  test('takes the config of the app with the jobs of the core and their handlers', () => {
+    assert.equal(assertScheduleConfig(configWith(), { handlers: HANDLERS }), true);
   });
 
   test('requires the result of createConfig() and handlers by the name of the job', () => {
-    const config = createTestConfig();
+    const config = configWith();
 
     [
       undefined,
@@ -107,9 +105,9 @@ describe('assertScheduleConfig', () => {
   });
 
   test('refuses a job that is none of JOB and a job of JOB that has no handler', () => {
-    assertRefused({ jobs: { 'task.purge': { schedule: { every: '1h' }, timeout: '1m' } } }, /^config\.schedule\.jobs has "task\.purge", which is none of JOB: outbox\.stuck_check, /);
+    assertRefused({ jobs: { 'task.purge': { schedule: { every: '1h' }, timeout: '1m' } } }, `config.schedule.jobs has "task.purge", which is none of JOB: ${JOB_LIST}`);
     assertRefused({}, /^config\.schedule\.jobs\["alert\.canary"\] has no handler to run it$/, omit(HANDLERS, [JOB.ALERT_CANARY]));
-    assert.throws(() => assertScheduleConfig(createTestConfig(), { handlers: {} }), /^TypeError: config\.schedule\.jobs\["outbox\.stuck_check"\] has no handler to run it$/);
+    assert.throws(() => assertScheduleConfig(configWith(), { handlers: {} }), /^TypeError: config\.schedule\.jobs\["outbox\.stuck_check"\] has no handler to run it$/);
   });
 
   test('refuses a handler without run, with a setting it cannot require, with a switch that gives no reason, or that says it resumes with no boolean', () => {
@@ -131,7 +129,7 @@ describe('assertScheduleConfig', () => {
       { run: runNothing, isResumable: null },
     ].forEach((handler) => assertRefused({}, message, { ...HANDLERS, [name]: handler }));
     [true, false].forEach((isResumable) => {
-      assert.equal(assertScheduleConfig(createTestConfig(), { handlers: { ...HANDLERS, [name]: { run: runNothing, isResumable } } }), true);
+      assert.equal(assertScheduleConfig(configWith(), { handlers: { ...HANDLERS, [name]: { run: runNothing, isResumable } } }), true);
     });
   });
 
@@ -222,7 +220,7 @@ describe('assertScheduleConfig', () => {
 
 describe('startScheduler', () => {
   test('requires the context of a worker with its database, and checks its config before it starts anything', () => {
-    const config = createTestConfig();
+    const config = configWith();
     const log = createLogger(config.logger);
 
     [undefined, {}, createContext({ config, log })].forEach((context) => {
@@ -237,7 +235,7 @@ describe('runJobOnce', () => {
   test('requires the name of a job of JOB', async () => {
     await Promise.all(['task.purge', undefined, null, 'TASK_CLEANUP'].map((name) => assert.rejects(
       runJobOnce(name, { handlers: HANDLERS }),
-      /^TypeError: runJobOnce\(name, \{ handlers, signal \}\) requires the name of a job: outbox\.stuck_check, /,
+      { name: 'TypeError', message: `runJobOnce(name, { handlers, signal }) requires the name of a job: ${JOB_LIST}` },
     )));
   });
 

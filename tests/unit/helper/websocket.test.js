@@ -29,7 +29,6 @@ const COOKIE = 'sid=abc; other=1';
 const GREETING_WITHOUT_HEADERS = Object.freeze({ origin: null, cookie: null });
 const GREETING = Object.freeze({ origin: ORIGIN, cookie: COOKIE });
 
-// One payload in each length form: the 7 bits alone, then a length in 2 and in 8 more bytes.
 const PAYLOAD_SIZES = Object.freeze([10, 300, 70000]);
 const FRAME_HEADS = Object.freeze([
   [0x82, 0x80 + 10],

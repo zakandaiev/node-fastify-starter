@@ -116,7 +116,6 @@ function measure(fn) {
   return { result, elapsedMs: performance.now() - startedAt };
 }
 
-// As LIKE reads a pattern: "%" is any run of characters, "_" any one, and a backslash makes the next one literal.
 function likeToRegExp(pattern) {
   const source = pattern.replace(LIKE_TOKEN_REGEXP, (match, escaped) => LIKE_WILDCARDS.get(match) ?? escapeRegExp(escaped ?? match));
 
@@ -604,7 +603,6 @@ describe('cutAddressTails', () => {
     assert.ok(performance.now() - startedAt < TIME_LIMIT_MS);
   });
 
-  // A public route runs it on the body of an anonymous client: a few milliseconds each would let one client hold a process.
   test('costs a hostile text of 64 KiB no more than two milliseconds of the processor', () => {
     const letters = 'a'.repeat(64 * 1024);
     const texts = [letters, `"/'/\`/${letters}${String.fromCharCode(0x4E2D)}`, '"/x '.repeat(16 * 1024)];

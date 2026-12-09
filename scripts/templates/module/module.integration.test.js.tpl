@@ -1,4 +1,6 @@
 import { PAGINATION } from '#config/pagination.js';
+import { COLLATION } from '#enums/collation.js';
+import { TABLE } from '#enums/table.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import {
   create{{Singular}},
@@ -9,9 +11,11 @@ import {
 } from '#modules/{{module}}/{{module}}.service.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createDownDb, createTestDb, REFUSED_CONNECTION_CODE } from '#root/tests/helper/db.js';
+import { assertDescribesTable } from '#root/tests/helper/entity.js';
 import { assertAppError, assertTypeError, REFUSAL } from '#root/tests/helper/error.js';
-import { bindMigrator } from '#root/tests/helper/migration.js';
+import { bindMigrator, readTableStructure, readTextCollations } from '#root/tests/helper/migration.js';
 import { createUser } from '#root/tests/helper/session.js';
+import { properties as {{singular}}Properties } from '#schemas/entity/{{entity}}.js';
 import { mapSeries } from '#utils/async.js';
 import { toDate } from '#utils/date.js';
 import { uuidv7, uuidVersion } from '#utils/id.js';
@@ -21,6 +25,9 @@ import { inspect } from 'node:util';
 
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
+
+const {{SINGULAR}}_UNTOLD_COLUMNS = Object.freeze(['user_id']);
+const {{SINGULAR}}_TEXT_COLLATIONS = Object.freeze({ title: COLLATION.HUMAN });
 
 const SIGNATURE = Object.freeze({
   LIST: 'list{{Plural}}({ userId, payload })',
@@ -101,6 +108,24 @@ function listWrites(userId, id) {
     () => remove{{Singular}}({ userId, id }),
   ];
 }
+
+describe('the table of {{nouns}}', { skip: testDb.skip }, () => {
+  let table;
+
+  before(async () => {
+    await up();
+
+    table = await readTableStructure(testDb, TABLE.{{TABLE}});
+  });
+
+  test('is told by its entity schema: a property for every column, in its order, with its type, its NULL and its length, but for its user, told not at all', () => {
+    assertDescribesTable({{singular}}Properties, table, {{SINGULAR}}_UNTOLD_COLUMNS);
+  });
+
+  test('gives each text column the collation its migration names: a text for a person or a machine string', () => {
+    assert.deepEqual(readTextCollations(table), {{SINGULAR}}_TEXT_COLLATIONS);
+  });
+});
 
 describe('the service of {{nouns}}', { skip: testDb.skip }, () => {
   before(() => up());

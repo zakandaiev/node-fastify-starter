@@ -4,12 +4,13 @@ import { assertUploadConfig, FILE_OPTIONS, readFileOptions } from '#core/upload/
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { MIME_WHITELIST } from '#utils/mime.js';
-import { convertStringToBytes } from '#utils/string.js';
+import { convertStringToBytes, escapeRegExp } from '#utils/string.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const UPLOAD = createUploadConfig();
 const { AVATAR } = IMAGE_PROFILE;
+const PROFILE_NAMES = Object.keys(UPLOAD.image.profiles).join(', ');
 
 const PDF = 'application/pdf';
 const GIF = 'image/gif';
@@ -25,6 +26,7 @@ const NOT_OBJECTS = [undefined, null, 'files', 1, [], [{ fields: {} }]];
 const NOT_COUNTS = [null, 0, -1, 1.5, '2', Number.NaN, Infinity, 2 ** 53];
 const NOT_SIZES = [undefined, null, 5, '', '5', '5mb', '5 MiB', '-5MB', 'big'];
 
+const UNREAD_KEY_MESSAGE = /^config\.upload names "maxFilesize", which nothing reads: it takes (.+)$/;
 const SIZE_MESSAGE = /requires a size with a unit B, KB, MB, GB or TB, such as "5MB": received /;
 const OBJECT_MESSAGE = /^"files" requires an object such as \{ fields: \{ avatar: /;
 const FIELDS_MESSAGE = /^"files" requires fields, a map of the file fields of the body$/;
@@ -61,10 +63,13 @@ describe('assertUploadConfig', () => {
     });
   });
 
-  test('refuses a key nothing reads, such as a misspelt limit', () => {
-    assert.throws(() => assertUploadConfig(withUpload({ maxFilesize: '5MB' })), {
-      name: 'TypeError',
-      message: 'config.upload names "maxFilesize", which nothing reads: it takes storage, maxFileSize, maxTotalSize, maxBodySize, maxPartHeaderSize, maxParts, maxActiveFiles, avatarMaxSize, image',
+  test('refuses a key nothing reads, such as a misspelt limit, and names every key of the section', () => {
+    assert.throws(() => assertUploadConfig(withUpload({ maxFilesize: '5MB' })), (error) => {
+      assert.ok(error instanceof TypeError, error.message);
+      assert.match(error.message, UNREAD_KEY_MESSAGE);
+      assert.deepEqual(UNREAD_KEY_MESSAGE.exec(error.message)[1].split(', ').toSorted(), Object.keys(UPLOAD).toSorted());
+
+      return true;
     });
   });
 
@@ -259,16 +264,16 @@ describe('readFileOptions', () => {
   test('refuses images without a profile, a profile without images and a profile the config does not have', () => {
     assert.throws(() => readFileOptions(withField({ maxSize: '1MB', mime: ['image/png', PDF] }), UPLOAD), {
       name: 'TypeError',
-      message: '"files.fields.avatar" takes images without a profile to encode them by: give image, one of avatar',
+      message: `"files.fields.avatar" takes images without a profile to encode them by: give image, one of ${PROFILE_NAMES}`,
     });
     assert.throws(() => readFileOptions(withField({ ...DOCUMENT_FIELD, image: AVATAR }), UPLOAD), {
       name: 'TypeError',
       message: '"files.fields.avatar" names an image profile, and mime names no image to encode by it',
     });
-    ['cover', 'toString', '', null, 1].forEach((image) => {
+    ['no-such-profile', 'toString', '', null, 1].forEach((image) => {
       assert.throws(() => readFileOptions(withField({ ...AVATAR_FIELD, image }), UPLOAD), {
         name: 'TypeError',
-        message: /^"files\.fields\.avatar" names the image profile .*, which config\.upload\.image does not have: it has avatar$/,
+        message: new RegExp(`^"files\\.fields\\.avatar" names the image profile .*, which config\\.upload\\.image does not have: it has ${escapeRegExp(PROFILE_NAMES)}$`),
       }, String(image));
     });
     assert.equal(readFileOptions(withField({ maxSize: '1MB', mime: ['image/png', PDF], image: AVATAR }), UPLOAD).fields.avatar.profile, AVATAR);

@@ -8,8 +8,6 @@ const LOOPBACK = '127.0.0.1';
 const FORM_MEDIA_TYPE = 'application/x-www-form-urlencoded';
 const JSON_MEDIA_TYPE = 'application/json';
 
-// Never a real account: the providers of the tests point at the receiver below. The SID and the token have the formats
-// the env schema takes.
 export const TWILIO_TEST_ENV = Object.freeze({
   APP_SMS_TWILIO_ACCOUNT_SID: `AC${'0123456789abcdef'.repeat(2)}`,
   APP_SMS_TWILIO_AUTH_TOKEN: 'fedcba9876543210'.repeat(2),
@@ -24,7 +22,6 @@ export const KYIVSTAR_TEST_ENV = Object.freeze({
 
 export const SMS_TEST_ENV = Object.freeze({ ...TWILIO_TEST_ENV, ...KYIVSTAR_TEST_ENV });
 
-// The paths the receiver answers, as the providers build them from the addresses below.
 export const SMS_PATH = Object.freeze({
   TWILIO_MESSAGES: `/twilio/Accounts/${TWILIO_TEST_ENV.APP_SMS_TWILIO_ACCOUNT_SID}/Messages.json`,
   KYIVSTAR_TOKEN: '/kyivstar/idp/oauth2/token',
@@ -51,7 +48,6 @@ function readBody(text, contentType = '') {
   }
 }
 
-// What the receiver answers when a test does not: each provider takes the message, the gateway gives its token.
 export function answerSmsByDefault(request) {
   if (request.path === SMS_PATH.TWILIO_MESSAGES) {
     return { status: 201, body: { sid: `SM${TWILIO_SID_HEX}`, status: 'queued', error_code: null } };
@@ -93,8 +89,6 @@ function recordRequests(requests, respond) {
     const chunks = [];
 
     request.on('data', (chunk) => chunks.push(chunk));
-    // respond may give a promise of its answer: a test holds the answer back until it has done what has to come first,
-    // such as a lock on the row the send is for.
     request.on('end', async () => {
       const bytes = Buffer.concat(chunks);
       const text = bytes.toString('utf8');
@@ -115,8 +109,6 @@ function recordRequests(requests, respond) {
   return handleRequest;
 }
 
-// The sms section of a config whose providers of the env point at the receiver: createTestConfig() merges it over the
-// notification section of the tests.
 export function readSmsSection(receiver, { env = SMS_TEST_ENV, ...sms } = {}) {
   const base = createTestConfig({ env }).notification.sms;
   const providers = Object.fromEntries(Object.entries(base.providers).map(([id, settings]) => [
@@ -129,7 +121,6 @@ export function readSmsSection(receiver, { env = SMS_TEST_ENV, ...sms } = {}) {
   return { ...base, providers, ...sms };
 }
 
-// A local receiver of every SMS provider, so that no test sends anything for real.
 export async function createSmsReceiver(t, respond = answerSmsByDefault) {
   const requests = [];
   const sockets = new Set();
@@ -157,9 +148,7 @@ export async function createSmsReceiver(t, respond = answerSmsByDefault) {
   };
 }
 
-// The signature Twilio puts on a request, as its documentation describes it: base64 of HMAC-SHA1 with the auth token
-// over the address and every parameter, sorted by name, name and value one after another. Written here apart from the
-// code under test.
+// As the documentation of Twilio describes its signature, apart from the code under test.
 export function signTwilioRequest(url, params, authToken = TWILIO_TEST_ENV.APP_SMS_TWILIO_AUTH_TOKEN) {
   const data = Object.keys(params)
     .toSorted()

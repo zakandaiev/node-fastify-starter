@@ -49,7 +49,6 @@ const FORM_SCHEMA = freezeDeep({
 const QUERY = freezeDeep({ type: 'object', properties: { lang: { type: 'string', maxLength: 8 } } });
 const RESPONSE = freezeDeep({ 204: { type: 'null' } });
 
-// Two scopes with a parser, one of them keeping the text of a form, and a JSON route of the app outside both.
 async function buildFormApp(t) {
   const fastify = await buildTestApp();
   const received = [];
@@ -57,7 +56,6 @@ async function buildFormApp(t) {
 
   t.after(() => fastify.close());
 
-  // By its name, as the provider that checks a signature over the text reads it.
   function echo(request) {
     received.push(request.url);
 

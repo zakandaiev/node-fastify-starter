@@ -47,7 +47,6 @@ const ANSWERED_ACTION_MAX_LENGTH = 100;
 const MIN_SCORE = 0;
 const MAX_SCORE = 1;
 
-// What an UpstreamError of siteverify names as the check its answer failed.
 const CHECK = Object.freeze({
   JSON: 'json',
   SUCCESS: 'success',
@@ -57,7 +56,6 @@ const CHECK = Object.freeze({
 
 const VERIFY_SIGNATURE = 'verifyCaptcha(token, { action })';
 
-// The secret travels in the body of every check: over TLS only.
 export function assertCaptchaConfig(captchaConfig) {
   const { secret, verifyUrl, lowScore } = captchaConfig ?? {};
 
@@ -76,7 +74,6 @@ export function assertCaptchaConfig(captchaConfig) {
   return true;
 }
 
-// The frontend passes the same action to Google: a route that named one off the list would refuse every request.
 export function assertCaptchaAction(action, name = 'security.captcha') {
   if (!ACTIONS.includes(action)) {
     throw new TypeError(`${name} requires an action of src/enums/captcha-action.js: ${ACTIONS.join(', ')}`);
@@ -221,9 +218,6 @@ function readVerdict({ status, text, durationMs }, { action, config }) {
   return judgeAnswer(answer, { action, config });
 }
 
-// Resolves with { isPassed: true, score, isLowScore }, or with { isPassed: false, reason } and what tells the reason in
-// the log, for a token a new one mends. Any other answer and a failure of the way there is UPSTREAM_ERROR with an
-// UpstreamError that names the call, its status and the check: the secret, the key or Google is at fault.
 export async function verifyCaptcha(token, { action } = {}) {
   assertCaptchaAction(action, VERIFY_SIGNATURE);
 

@@ -26,11 +26,9 @@ const EXCEEDED = Object.freeze({ kind: 'rate-limit-exceeded', title: 'Rate limit
 const BANNED = Object.freeze({ kind: 'rate-limit-ban', title: 'Rate limit ban reached' });
 const KEY_SEPARATOR = ':';
 
-// The max a function of the route gave the request it counted: the report must not ask the function again, which may
-// be async and may fail where nobody holds it.
+// The report must not ask a max function of the route again: it may be async and fail where nobody holds it.
 const APPLIED_MAX = Symbol('applied max');
 
-// Retry-After goes with the error alone; the counters of a client are no business of its answers.
 const NO_HEADERS = Object.freeze({
   'x-ratelimit-limit': false,
   'x-ratelimit-remaining': false,
@@ -43,7 +41,6 @@ function buildLimitError(request, context) {
   return new AppError(ERROR_CODE.RATE_LIMIT_ERROR, { headers: { [HEADER.RETRY_AFTER]: String(convertMsToWholeSeconds(context.ttl)) } });
 }
 
-// The limit a request ran into: that of its route, whose max may depend on the request, or that of its tier.
 function describeLimit(request, bucket, rateLimitConfig) {
   const routeLimit = request.routeOptions.config?.rateLimit;
 
@@ -61,8 +58,7 @@ function describeLimit(request, bucket, rateLimitConfig) {
   };
 }
 
-// The line and the alert are one for a route and a key in reportWindow in this process, and the alert is deduped across
-// processes by the same key. The key is no field name: the logger hides the value of a field whose name holds "key".
+// The key is no field name: the logger hides the value of a field whose name holds "key".
 function createExcessReporter(rateLimitConfig) {
   const reported = new Map();
   const windowMs = convertStringToMs(rateLimitConfig.reportWindow);
@@ -129,9 +125,7 @@ function limitRoute(routeOptions, rateLimitConfig) {
 }
 
 // The hook of the plugin is put on each route, behind its own onRequest hooks and before those of auth and the guard: a
-// request without a token is counted too. A route keyed by its body is counted in preValidation instead, behind the
-// global hooks of that step and its own. The limiter of a route replaces the global one, never adds to it. A store that
-// fails lets the request through.
+// request without a token is counted too.
 async function useRateLimit(fastify) {
   const rateLimitConfig = fastify.config.rateLimit;
 

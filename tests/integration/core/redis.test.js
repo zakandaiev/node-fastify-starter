@@ -24,13 +24,11 @@ const testRedis = await createTestRedis();
 
 const LABEL = 'Proxied Redis';
 
-// Short deadlines, so that a test of a hang takes a fraction of a second.
 const SHORT_DEADLINES = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '0.6s' });
 const COMMAND_TIMEOUT_MS = 300;
 const FAST_FAILURE_MS = 100;
 const TIMEOUT_SLACK_MS = 400;
 
-// A client of the file's prefix that talks to Redis through a proxy the test can freeze and cut.
 async function openProxied(t, sections = {}, { label = LABEL } = {}) {
   const proxy = await createTcpProxy(t, getServiceAddress('redis'));
   const sink = createLogSink();
@@ -54,7 +52,7 @@ async function openReadyProxied(t, sections) {
   return opened;
 }
 
-// The "ready" events from now on: right after a connection is cut, the status still reads "ready" for a moment.
+// Right after a connection is cut, the status still reads "ready" for a moment.
 function countReadyEvents(redis) {
   const ready = { count: 0 };
 
@@ -178,8 +176,7 @@ describe('createRedis on a Redis', { skip: testRedis.skip }, () => {
     await waitUntilReady(redis);
   });
 
-  // The connections are cut before the proxy thaws: the bytes it held die with them, as they would with a server
-  // that never read them. What could reach Redis after that is only a command sent again.
+  // The connections are cut before the proxy thaws: the bytes it held die with them.
   test('a command its caller saw time out is not sent again after the reconnect', async (t) => {
     const { redis, run, proxy } = await openReadyProxied(t);
     const ready = countReadyEvents(redis);

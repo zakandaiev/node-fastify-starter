@@ -38,8 +38,6 @@ const IDENTIFIER_MAX_LENGTH = 64;
 const INDEX_NAME_AFFIXES = Object.freeze(['idx_', '_user']);
 const TABLE_MAX_LENGTH = IDENTIFIER_MAX_LENGTH - INDEX_NAME_AFFIXES.join('').length;
 
-// English, for the last word of the name: the rules miss the nouns of the exceptions, and null is a plural without a
-// singular of its own. A plural neither knows is given by --singular.
 const SINGULAR_RULES = Object.freeze([
   [/([^aeiou])ies$/, '$1y'],
   [/(ss|sh|ch|x)es$/, '$1'],
@@ -78,12 +76,7 @@ const FILES = Object.freeze([
   { template: 'module.integration.test.js.tpl', path: ({ module }) => `tests/integration/modules/${module}.test.js` },
 ]);
 
-const USERS_REACH = Object.freeze({ what: 'table a delete of users reaches', anchor: '\n});\nconst GROUPS_REACH', text: '\n  [TABLE.{{TABLE}}]: 1,' });
-
-// The lists kept by hand that a new table joins, in the order they are written. A text goes right before its anchor, which
-// occurs once in its file; a line goes at the end of the lines between "after" and "until", or before the first that sorts
-// after it when the list is sorted, each line one entry. A list that changed its shape stops the run before anything is
-// written, and the test of this script fails with it.
+// A list that changed its shape stops the run before anything is written, and the test of this script fails with it.
 const PATCHES = Object.freeze([
   {
     path: 'src/enums/table.js',
@@ -99,66 +92,7 @@ const PATCHES = Object.freeze([
     entry: /^ {4}TABLE\.[A-Z0-9_]+,$/,
     text: '    TABLE.{{TABLE}},',
   },
-  {
-    path: 'tests/unit/enums/table.test.js',
-    what: 'table',
-    anchor: '\n    });\n    assert.ok(Object.isFrozen(TABLE));',
-    text: '\n      {{TABLE}}: \'{{table}}\',',
-  },
-  {
-    path: 'tests/unit/enums/table.test.js',
-    what: 'table a delete of users reaches',
-    after: '      [TABLE.USERS]: [\n',
-    until: '      ],\n',
-    entry: /^ {8}TABLE\.[A-Z0-9_]+,$/,
-    text: '        TABLE.{{TABLE}},',
-    readKey: readListKey,
-  },
-  {
-    path: 'tests/helper/migration.js',
-    what: 'migration',
-    anchor: '\n]);\nexport const REPOSITORY_SEEDS',
-    text: '\n  \'{{migration}}\',',
-  },
-  {
-    path: 'tests/helper/migration.js',
-    what: 'table',
-    anchor: '\n]);\n\n// The words of the migrator',
-    text: '\n  \'{{table}}\',',
-  },
-  {
-    path: 'tests/integration/migrations.test.js',
-    what: 'text column',
-    anchor: '\n});\n\nconst ADMIN_GROUP',
-    text: '\n  \'{{table}}.title\': HUMAN,',
-  },
-  { path: 'tests/integration/core/cache.test.js', ...USERS_REACH },
-  { path: 'tests/integration/core/db/helper-cache.test.js', ...USERS_REACH },
-  { path: 'tests/integration/core/db/query-cache.test.js', ...USERS_REACH },
-  {
-    path: 'tests/integration/schemas/entity.test.js',
-    what: 'entity schema',
-    after: '} from \'#root/tests/helper/migration.js\';\n',
-    until: 'import { camelToSnakeKey',
-    entry: /^import \{ [^}]+ \} from '#schemas\/entity\/[a-z0-9-]+\.js';$/,
-    text: 'import { properties as {{singular}}Properties } from \'#schemas/entity/{{entity}}.js\';',
-    readKey: readImportSource,
-  },
-  {
-    path: 'tests/integration/schemas/entity.test.js',
-    what: 'list of the columns the API hides',
-    anchor: '\n\n// What a type of a column says of its property',
-    text: '\n\nconst {{SINGULAR}}_UNTOLD_COLUMNS = Object.freeze([\'user_id\']);',
-  },
-  {
-    path: 'tests/integration/schemas/entity.test.js',
-    what: 'test of an entity schema',
-    anchor: '  test(\'name in unique the unique indexes of their tables',
-    template: 'entity.case.tpl',
-  },
 ]);
-
-const IMPORT_SOURCE_REGEXP = /from '([^']+)';$/;
 
 function singularize(word) {
   if (Object.hasOwn(SINGULAR_EXCEPTIONS, word)) {
@@ -305,14 +239,6 @@ async function planFile(root, file, values) {
   return { path: toRootPath(root, file.path(values)), content: fillTemplate(template, values) };
 }
 
-function readListKey(line) {
-  return line.trim().toLowerCase();
-}
-
-function readImportSource(line) {
-  return IMPORT_SOURCE_REGEXP.exec(line)[1];
-}
-
 function splitAtAnchor(text, anchor, { path, what }) {
   const parts = text.split(anchor);
 
@@ -346,29 +272,15 @@ function readListLines(rest, patch) {
   return { lines, end };
 }
 
-// A sorted list keeps the places of its entries.
 function insertIntoList(text, patch, line) {
   const [head, rest] = splitAtAnchor(text, patch.after, patch);
   const { lines, end } = readListLines(rest, patch);
-  const index = patch.readKey
-    ? lines.findIndex((existing) => patch.readKey(existing) > patch.readKey(line))
-    : -1;
 
-  lines.splice(index === -1 ? lines.length : index, 0, line);
-
-  return `${head}${patch.after}${lines.join(LINE_BREAK)}${LINE_BREAK}${rest.slice(end)}`;
+  return `${head}${patch.after}${[...lines, line].join(LINE_BREAK)}${LINE_BREAK}${rest.slice(end)}`;
 }
 
-async function readPatchText(patch, values) {
-  const text = patch.template
-    ? await readFile(nodePath.join(TEMPLATE_DIRECTORY, patch.template), ENCODING)
-    : patch.text;
-
-  return fillTemplate(text, values);
-}
-
-async function applyPatch(text, patch, values) {
-  const addition = await readPatchText(patch, values);
+function applyPatch(text, patch, values) {
+  const addition = fillTemplate(patch.text, values);
 
   if (text.includes(addition.trim())) {
     throw new Error(`${patch.path} holds the new ${patch.what} already: ${JSON.stringify(addition.trim())}`);
@@ -393,7 +305,7 @@ async function readPatchedFile(root, path, what) {
 
 async function planPatchedFile(root, path, patches, values) {
   const original = await readPatchedFile(root, path, patches[0].what);
-  const content = await patches.reduce(async (text, patch) => applyPatch(await text, patch, values), original);
+  const content = patches.reduce((text, patch) => applyPatch(text, patch, values), original);
 
   return { path: toRootPath(root, path), content };
 }
@@ -452,8 +364,6 @@ function printPlan({ root, print, isDryRun }, { files, patches }) {
   patches.forEach(({ path }) => print(`✅ ${LABEL} ${changed}: ${toProjectPath(root, path)}`));
 }
 
-// Resolves with the exit code and never rejects: whatever went wrong is the last line it prints. A plan that fails
-// writes nothing.
 export async function runMakeModule({ args = argv.slice(2), root = absPath.root, print = console.log } = {}) {
   try {
     const options = readOptions(args);

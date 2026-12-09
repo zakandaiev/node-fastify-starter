@@ -18,6 +18,7 @@ import {
   joinGroup,
   runInApp,
   runInTransaction,
+  UNKNOWN_SCOPE,
 } from '#root/tests/helper/session.js';
 import { uuidv7 } from '#utils/id.js';
 import { freezeDeep } from '#utils/object.js';
@@ -75,12 +76,11 @@ const NOT_REQUIREMENTS = Object.freeze([
   undefined,
   [],
   SCOPE.USERS_MANAGE,
-  ['users:write'],
+  [UNKNOWN_SCOPE],
   [SCOPE.USERS_ALL],
   [SCOPE_ALL],
 ]);
 
-// No literal holds a hole: the linter refuses a sparse array.
 const NOT_SCOPE_LISTS = Object.freeze([
   undefined,
   null,
@@ -105,7 +105,6 @@ function read(userId) {
   return runInApp(fastify, () => readUserScopes(userId));
 }
 
-// As a flow judges its actor: the row of the actor locked first, in the transaction of the action.
 function judge(actorId, terms) {
   return runInTransaction(fastify, async () => {
     const [actor = null] = await lockUsers([actorId]);
@@ -185,7 +184,6 @@ describe('readUserScopes', { skip: testRedis.skip || testDb.skip }, () => {
     assert.deepEqual([await read(userId), await read(memberId)], [['users:read', 'users:write'], ['users:read', 'users:write']]);
   });
 
-  // By statements that move no version of a table: a read that was cached would not learn of them.
   test('is read anew each time: a scope and a group that are taken away are gone at once', async () => {
     const userId = await createUser(fastify);
     const groupId = await grantScopes(fastify, userId, ['users:read', 'users:write']);

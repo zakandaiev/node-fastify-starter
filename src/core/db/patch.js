@@ -13,8 +13,6 @@ function assertAllowed(allowed) {
   return true;
 }
 
-// A key that is missing or undefined leaves its column alone, null writes NULL: JSON has no undefined, but code
-// that builds the body may put one there.
 export function buildPatch(body, { allowed } = {}) {
   if (!isObject(body)) {
     throw new TypeError(`${SIGNATURE} requires body to be a plain object`);

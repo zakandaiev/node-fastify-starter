@@ -2,8 +2,10 @@ import { createContext } from '#core/context/index.js';
 import { createDb } from '#core/db/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { readLastRowLeaseMs } from '#core/outbox/drain.js';
+import { TASK_HANDLERS } from '#core/task/drain.js';
 import { assertWorkerConfig, startWorker } from '#core/worker/index.js';
 import { TASK_TYPE } from '#enums/task-type.js';
+import { APP_TASK_HANDLERS } from '#modules/handlers.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { convertMsToString, convertStringToMs } from '#utils/date.js';
 import assert from 'node:assert/strict';
@@ -19,7 +21,6 @@ function runNothing() {
   return assert.fail('A check of the config ran a task');
 }
 
-// A handler for each type of TASK_TYPE, a type of a module too, as the worker is given them.
 const TASK_HANDLER_MAP = Object.freeze(Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, runNothing])));
 
 function configWith({ worker = {}, notification = {}, db = {} } = {}) {
@@ -32,6 +33,14 @@ function checkConfig(config) {
 
 function assertRefused(sections, message) {
   assert.throws(() => checkConfig(configWith(sections)), { name: 'TypeError', message }, JSON.stringify(sections));
+}
+
+function readOutcome(check) {
+  try {
+    return check();
+  } catch (error) {
+    return error;
+  }
 }
 
 describe('assertWorkerConfig', () => {
@@ -103,7 +112,7 @@ describe('assertWorkerConfig', () => {
     assert.equal(checkConfig(configWith({ worker: { stopTimeout: '30.001s' }, db: { transactionTimeout: '30s' } })), true);
   });
 
-  test('takes a map with a function for each type of TASK_TYPE and refuses another, after the settings; the map of the core by default', () => {
+  test('takes a map with a function for each type of TASK_TYPE and refuses another, after the settings; the map of the core by default, and the map of the app', () => {
     const config = createTestConfig();
     const refused = [null, {}, { ...TASK_HANDLER_MAP, 'user.unknown': runNothing }, { ...TASK_HANDLER_MAP, [TYPE]: 'runNothing' }];
 
@@ -112,7 +121,8 @@ describe('assertWorkerConfig', () => {
     });
     assert.throws(() => assertWorkerConfig(configWith({ worker: { batchSize: 0 } }), { taskHandlers: {} }), /batchSize, maxAttempts/);
     assert.equal(checkConfig(config), true);
-    assert.equal(assertWorkerConfig(config), true);
+    assert.deepEqual(readOutcome(() => assertWorkerConfig(config)), readOutcome(() => assertWorkerConfig(config, { taskHandlers: TASK_HANDLERS })));
+    assert.equal(assertWorkerConfig(config, { taskHandlers: APP_TASK_HANDLERS }), true);
   });
 });
 

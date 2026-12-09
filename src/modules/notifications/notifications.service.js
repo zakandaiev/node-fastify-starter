@@ -58,7 +58,6 @@ function toNotification({ payload, readAt, ...row }, { locale, timezone }) {
   };
 }
 
-// The language and the time zone of the user are read once for the whole page, from their row: the token has neither.
 export async function listNotifications(userId, payload) {
   assertUuid(userId, 'listNotifications(userId, payload)', 'a user');
 
@@ -74,7 +73,6 @@ async function renderNotifications(userId, rows) {
   return rows.map((row) => toNotification(row, user));
 }
 
-// The inbox as the feed of a stream: its rows by the moment they were made, each event a notification as the list gives it.
 export const notificationFeed = Object.freeze({
   event: REALTIME_EVENT.NOTIFICATION,
   findAnchor({ userId, cursorId }) {
@@ -128,8 +126,7 @@ async function toChannelSetting(channel, user, config) {
   };
 }
 
-// The user as a send reads them: their contacts, their marks and their flags, with the chat of Telegram, which no read of
-// the profile gives.
+// The user as a send reads them, with the chat of Telegram, which no read of the profile gives.
 export async function listNotificationChannels(userId) {
   assertUuid(userId, 'listNotificationChannels(userId)', 'a user');
 

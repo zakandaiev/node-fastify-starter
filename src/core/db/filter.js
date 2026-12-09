@@ -238,7 +238,6 @@ function toPlaceholder(key, suffix = '') {
   return `${PLACEHOLDER_PREFIX}${key}${suffix}`;
 }
 
-// A day is two bounds even when the filter is no range: it binds the placeholders of the halves of one.
 function isBoundedFilter(filter) {
   return filter.operator === FILTER_OPERATOR.RANGE || filter.type === FILTER_TYPE.DATE;
 }
@@ -284,8 +283,6 @@ function findSharedName(definitions, readNames) {
     : { ...clash, owner: claims.find((claim) => claim.name === clash.name).key };
 }
 
-// A parameter is a key of the query and a placeholder a key of the binding: one name may be a parameter
-// of one filter and a placeholder of another.
 function assertDistinctNames(definitions) {
   const parameter = findSharedName(definitions, (definition) => definition.parameters);
 

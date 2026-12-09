@@ -1,4 +1,6 @@
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
+import { waitFor } from '#root/tests/helper/async.js';
+import { scanKeys, toScanPattern } from '#root/tests/helper/redis.js';
 import { once } from 'node:events';
 import http from 'node:http';
 
@@ -8,13 +10,11 @@ const WEBHOOK_PATH = '/hook/webhook-secret';
 const SLACK_PATH = '/hook/slack-secret';
 const DISCORD_PATH = '/hook/discord-secret';
 
-// Never a real bot or chat: the channels of the tests point at the receiver below.
 export const TELEGRAM_TEST_ENV = Object.freeze({
   APP_ALERT_TELEGRAM_BOT_TOKEN: '123456789:test-token_for-the-receiver',
   APP_ALERT_TELEGRAM_CHAT_ID: '-1001234567890',
 });
 
-// The alerts of a service that stopped and of one that slows down: a dedupe key of its own and a class each.
 export function failureOf(service) {
   return { title: `${service} is down`, dedupeKey: `upstream:${service}:network` };
 }
@@ -23,7 +23,6 @@ export function warningOf(service) {
   return { title: `${service} is slow`, dedupeKey: `upstream:${service}:slow`, throttleClass: THROTTLE_CLASS.WARNING };
 }
 
-// The suppressed alerts of a class that the messages of the webhook carried, together.
 export function sumSuppressed(bodies, throttleClass) {
   return bodies
     .filter((body) => body.throttleClass === throttleClass)
@@ -38,17 +37,25 @@ function readBody(text) {
   }
 }
 
-// A throttle window this short never holds an alert back: what is left out is left out by dedupe.
+// The shortest window still holds back an alert of its class sent within a millisecond or two of the one before: a test
+// that sends such alerts in a row awaits waitForWindowsEnd() between them.
 export const NO_THROTTLE = '0.001s';
 
-// The answer of a webhook that takes the message.
+// A slot ends on the clock of the Redis server, which can step back by seconds (a server in WSL does): the test waits
+// for the server to drop the slots, not for the length of the window on the clock of this process.
+export function waitForWindowsEnd(admin, keyPrefix) {
+  return waitFor(
+    async () => (await scanKeys(admin, toScanPattern(`${keyPrefix}alert:throttle:`))).length === 0,
+    'the slots of the throttle windows to end',
+  );
+}
+
 export const ACCEPTED = Object.freeze({ status: 204 });
 
 export function accept() {
   return ACCEPTED;
 }
 
-// What the receiver answers when a test does not: the Bot API takes the message, a webhook answers 204.
 export function answerByDefault(request) {
   return request.path.startsWith(TELEGRAM_PATH_PREFIX)
     ? { status: 200, body: { ok: true, result: { message_id: 1 } } }
@@ -67,7 +74,6 @@ export function readUrls(receiver) {
   return receiver.requests.map((request) => readBlock(request.body, 'Url'));
 }
 
-// Answers the requests of these numbers, counted from 1, with "answer", and the rest by default.
 export function answerOn(numbers, answer) {
   const received = { count: 0 };
 
@@ -107,7 +113,6 @@ function recordRequests(requests, respond) {
     const chunks = [];
 
     request.on('data', (chunk) => chunks.push(chunk));
-    // respond may give a promise of its answer: a test does what has to happen while the sender waits for the alert.
     request.on('end', async () => {
       const received = {
         method: request.method,
@@ -145,7 +150,6 @@ function describeReceiver(url, requests) {
   };
 }
 
-// A local receiver for every channel of alerts, so that no test sends anything for real.
 export async function createAlertReceiver(t, respond = answerByDefault) {
   const requests = [];
   const sockets = new Set();

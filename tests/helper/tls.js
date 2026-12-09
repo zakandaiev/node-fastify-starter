@@ -33,7 +33,6 @@ const LONG_LENGTH = 0x80;
 const BYTE_VALUES = 256;
 const VALIDITY = '1d';
 
-// "2026-11-27T10:20:30.000Z" is the UTCTime "261127102030Z".
 const UTC_TIME_REGEXP = /^\d{2}(\d{2})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/;
 const UTC_TIME_ZONE = 'Z';
 
@@ -77,9 +76,8 @@ function toAltNames(host) {
   return encode(TAG.EXTENSIONS, encode(TAG.SEQUENCE, encode(TAG.SEQUENCE, SUBJECT_ALT_NAME, encode(TAG.OCTET_STRING, encode(TAG.SEQUENCE, name)))));
 }
 
-// node:crypto signs but writes no certificate, so a file of one would have to be committed: this is an X.509 v3 in DER by
-// hand, of an Ed25519 key that signs itself, from the start of the day for a day. The key and the certificate come in
-// PEM, for a TLS server of a host name or an IPv4 address.
+// node:crypto signs but writes no certificate: this is an X.509 v3 in DER by hand, for a host name or an IPv4
+// address.
 export function createCertificate(host) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const now = nowUtc();
@@ -112,8 +110,6 @@ export function trustCertificate(t, cert) {
   t.after(() => tls.setDefaultCACertificates(authorities));
 }
 
-// An https server of a certificate made for it alone, which no client trusts: the handshake fails before a request, and
-// "requests" stays empty unless one gets through.
 export async function createUntrustedServer(t) {
   const requests = [];
   const server = https.createServer(createCertificate(LOOPBACK), (request, response) => {

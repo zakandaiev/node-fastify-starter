@@ -14,7 +14,7 @@ import {
 import { AppError } from '#core/error/index.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { toDate } from '#utils/date.js';
@@ -28,7 +28,6 @@ const CALLBACK_PATH = '/api/v1/auth/mock/callback';
 const HTTP_ENV = Object.freeze({ APP_PROTOCOL: 'http' });
 const HTTPS_ENV = Object.freeze({ APP_PROTOCOL: 'https' });
 
-// What createAuthorization() gives: 32 bytes each, in base64url.
 const STATE = encodeBase64Url(Buffer.alloc(32, 0x5a));
 const VERIFIER = encodeBase64Url(Buffer.alloc(32, 0xa5));
 const OTHER_STATE = encodeBase64Url(Buffer.alloc(32, 0x69));
@@ -38,8 +37,7 @@ const LOGIN_STATE = `${STATE}.${VERIFIER}.login`;
 const LINK_STATE = `${STATE}.${VERIFIER}.link.${SID}`;
 const TARGET = '/settings?tab=accounts#list';
 
-// The challenge of an app is 32 bytes too. Its last character carries two bits that must be zero: "x" in place of "w"
-// decodes to the same bytes, and is no form an encoder writes.
+// The last character carries two bits that must be zero: "x" in place of "w" decodes to the same bytes.
 const CHALLENGE = encodeBase64Url(Buffer.alloc(32, 0x3c));
 const NON_CANONICAL_CHALLENGE = `${CHALLENGE.slice(0, -1)}x`;
 const NATIVE_STATE = `${STATE}.${VERIFIER}.native.${CHALLENGE}`;
@@ -47,7 +45,8 @@ const NATIVE_LINKS = Object.freeze(['com.example.app:/oauth', 'https://link.exam
 const NATIVE_ENV = Object.freeze({ ...HTTP_ENV, APP_NATIVE_REDIRECT_URIS: NATIVE_LINKS.join(',') });
 const NATIVE_CONFIG = createTestConfig({ env: NATIVE_ENV });
 
-// What readFormName() gives: a part the provider did not post is null.
+const SITE_CONFIG = createTestConfig({ env: SITE_TEST_ENV });
+
 const POSTED_NAME = Object.freeze({ firstName: 'Anna', lastName: 'Kovalenko' });
 const FIRST_NAME_ONLY = Object.freeze({ firstName: 'Anna', lastName: null });
 
@@ -75,7 +74,6 @@ const START_QUERY = Object.freeze({
   },
 });
 
-// Targets the flow refuses for being inside the pages of signing in and out, in any spelling a page reads alike.
 const SECTION_TARGETS = Object.freeze([
   '/auth',
   '/auth/',
@@ -91,7 +89,6 @@ const SECTION_TARGETS = Object.freeze([
   '/auth%2flogout',
 ]);
 
-// Targets isSafeRedirectPath() refuses, and paths whose escapes do not decode.
 const UNSAFE_TARGETS = Object.freeze([
   '//evil.example.com',
   '/\\evil.example.com',
@@ -115,7 +112,6 @@ function readCookies(response) {
   return response.cookies.map((cookie) => ({ ...cookie }));
 }
 
-// A flow cookie as setFlowCookies() sets it over http.
 function toSetCookie(name, value) {
   return {
     name,
@@ -125,7 +121,6 @@ function toSetCookie(name, value) {
   };
 }
 
-// The value of the name cookie as setPostedNameCookie() writes it, or as a browser may forge it.
 function toNameCookie(state, name) {
   return `${state}.${encodeBase64Url(JSON.stringify(name))}`;
 }
@@ -134,13 +129,10 @@ function toCookieHeader(cookies) {
   return Object.entries(cookies).map(([name, value]) => `${name}=${value}`).join('; ');
 }
 
-// A request as toFailureLocation() reads it: the config of its server, its cookies and its query.
 function toRequest(config, { cookies = {}, query = {} } = {}) {
   return { server: { config }, headers: { cookie: toCookieHeader(cookies) }, query };
 }
 
-// Routes for the functions, outside the API prefix: a start and a callback that fail as the real ones may, the callback
-// both as the GET and as the POST a provider of form_post answers with.
 async function buildApp(t, { env = HTTP_ENV, ...sections } = {}) {
   const fastify = await buildTestApp({ ...sections, env: { ...REDIS_DOWN_ENV, ...(await createDownEnv()), ...env } });
 
@@ -643,6 +635,12 @@ describe('toSuccessLocation', () => {
     assert.equal(toSuccessLocation(config, { target: '/settings?linked=old', linkedProviderId: 'mock' }), 'https://app.test/settings?linked=mock');
   });
 
+  test('sends the browser to the frontend of APP_SITE_HOST: to successPath, to the target, and with linked=<id> for a link', () => {
+    assert.equal(toSuccessLocation(SITE_CONFIG), 'https://www.app.test/');
+    assert.equal(toSuccessLocation(SITE_CONFIG, { target: TARGET }), `https://www.app.test${TARGET}`);
+    assert.equal(toSuccessLocation(SITE_CONFIG, { target: TARGET, linkedProviderId: 'mock' }), 'https://www.app.test/settings?tab=accounts&linked=mock#list');
+  });
+
   test('requires a target isAllowedTarget() takes, or null, and the id of the linked provider or null', () => {
     [{ target: '/auth/logout' }, { target: '//evil.example.com' }, { linkedProviderId: '' }, { linkedProviderId: 42 }].forEach((options) => {
       assert.throws(() => toSuccessLocation(config, options), { name: 'TypeError', message: /^toSuccessLocation\(config, \{ target, linkedProviderId \}\) requires/ }, JSON.stringify(options));
@@ -720,6 +718,16 @@ describe('toFailureLocation', () => {
     cases.forEach(([query, location]) => assert.equal(toFailureLocation('AUTHENTICATION_ERROR', toRequest(config, { query })), location, JSON.stringify(query)));
   });
 
+  test('tells the failure on the frontend of APP_SITE_HOST: of a sign-in on failurePath, of a link on the page it started from, by its flow cookies or by the query of its start', () => {
+    const cases = [
+      [{}, 'https://www.app.test/auth/login?authError=AUTHENTICATION_ERROR'],
+      [{ cookies: { oauthState: LINK_STATE, oauthRedirect: encodeBase64Url(TARGET) } }, 'https://www.app.test/settings?tab=accounts&authError=AUTHENTICATION_ERROR#list'],
+      [{ query: { link: true, redirect: '/settings' } }, 'https://www.app.test/settings?authError=AUTHENTICATION_ERROR'],
+    ];
+
+    cases.forEach(([request, location]) => assert.equal(toFailureLocation('AUTHENTICATION_ERROR', toRequest(SITE_CONFIG, request)), location, JSON.stringify(request)));
+  });
+
   test('tells the failure of a native sign-in at its deep link: at the callback by its flow cookies, at the start by a listed redirectUri of its query, beside anything the schema of the start refuses', () => {
     const cases = [
       [{ cookies: { oauthState: NATIVE_STATE, oauthRedirect: encodeBase64Url(NATIVE_LINKS[1]) } }, NATIVE_LINKS[1]],
@@ -735,7 +743,6 @@ describe('toFailureLocation', () => {
   });
 
   test('tells the failure on the pages of the site for a redirectUri that is not listed or no text, which it never throws on, and for a native flow whose deep link is not listed', () => {
-    // NATIVE_CONFIG is of an app on plain http.
     const failurePage = 'http://app.test/auth/login?authError=VALIDATION_ERROR';
     const cases = [
       [NATIVE_CONFIG, { query: { redirectUri: 'com.example.app:/other' } }, failurePage],
@@ -777,6 +784,10 @@ describe('toCallbackLocation', () => {
   test('sends the browser to the path on the host of the app, over its protocol, with the parameters given', () => {
     assert.equal(toCallbackLocation(config, CALLBACK_PATH, { code: 'abc', state: STATE }), `https://app.test${CALLBACK_PATH}?code=abc&state=${STATE}`);
     assert.equal(toCallbackLocation(httpConfig, CALLBACK_PATH, { state: STATE, error: 'access_denied' }), `http://app.test${CALLBACK_PATH}?state=${STATE}&error=access_denied`);
+  });
+
+  test('stays on the host of the API beside the frontend of APP_SITE_HOST: the flow cookies the GET reads live there alone', () => {
+    assert.equal(toCallbackLocation(SITE_CONFIG, CALLBACK_PATH, { code: 'abc', state: STATE }), `https://app.test${CALLBACK_PATH}?code=abc&state=${STATE}`);
   });
 
   test('leaves out a parameter that is undefined or null, as a field the form left out, and the query once none is left', () => {
@@ -830,6 +841,12 @@ describe('toFormFailureLocation', () => {
       routeOptions: { url: CALLBACK_PATH },
       body: { code: 'abc', state: STATE, user: JSON.stringify({ name: POSTED_NAME }) },
     };
+
+    assert.equal(toFormFailureLocation('ORIGIN_ERROR', request), `https://app.test${CALLBACK_PATH}?error=ORIGIN_ERROR`);
+  });
+
+  test('stays on the host of the API beside the frontend of APP_SITE_HOST: the GET it sends the POST on to reads the flow cookies there', () => {
+    const request = { ...toRequest(SITE_CONFIG), routeOptions: { url: CALLBACK_PATH } };
 
     assert.equal(toFormFailureLocation('ORIGIN_ERROR', request), `https://app.test${CALLBACK_PATH}?error=ORIGIN_ERROR`);
   });

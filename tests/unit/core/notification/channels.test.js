@@ -65,13 +65,20 @@ const SMTP_ENV = Object.freeze({
 const PHONE = '+380671234567';
 const OTHER_PHONE = '+380501234567';
 const FOREIGN_PHONE = '+447700900123';
+const HOME_CODES = Object.freeze(['380']);
 const PHONE_ADDRESS_KEY = 'phone';
 const TELEGRAM_ADDRESS_KEY = 'telegramChatId';
 
 const CONFIG = createTestConfig();
 const SMTP_CONFIG = createTestConfig({ env: SMTP_ENV });
-const SMS_CONFIG = createTestConfig({ env: SMS_TEST_ENV });
+const SMS_CONFIG = withCallingCodes(SMS_TEST_ENV, HOME_CODES);
 const SMTP_SMS_CONFIG = createTestConfig({ env: { ...SMTP_ENV, ...SMS_TEST_ENV } });
+
+function withCallingCodes(env, callingCodes) {
+  const base = createTestConfig({ env });
+
+  return createTestConfig({ env, notification: { sms: { ...base.notification.sms, callingCodes } } });
+}
 
 const PERMANENT = Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: EMAIL_FAILURE_REASON.INVALID_RECIPIENT });
 const TEMPORARY = Object.freeze({ kind: CHANNEL_FAILURE.TEMPORARY, reason: null });
@@ -96,8 +103,7 @@ function readSmtpOptions(env, sections = {}) {
   return createEmailTransportOptions(config.notification.email, config);
 }
 
-// As nodemailer forms an error of a session: the code of the step, the command, the reply and its code, the recipients
-// the server refused when the envelope failed on them, and the code of node:tls or node:net it replaced.
+// As nodemailer forms an error of a session.
 function createSmtpError({
   code,
   command,
@@ -391,12 +397,6 @@ describe('smsChannel', () => {
   const VERIFIED = Object.freeze({ phone: PHONE, phoneVerifiedAt: VERIFIED_AT });
   const FOREIGN_CODES = Object.freeze(['380', '44']);
 
-  function withCallingCodes(env, callingCodes) {
-    const base = createTestConfig({ env });
-
-    return createTestConfig({ env, notification: { sms: { ...base.notification.sms, callingCodes } } });
-  }
-
   test('is on with the settings of any SMS provider its failover names, and is not immediate', () => {
     const unlisted = createTestConfig({ env: SMS_TEST_ENV, notification: { sms: { ...SMS_CONFIG.notification.sms, failover: [] } } });
 
@@ -462,7 +462,6 @@ describe('smsChannel', () => {
   });
 
   test('sends to no number outside config.notification.sms.callingCodes, a confirmed number included: a list changed since the number was confirmed holds for it too', () => {
-    assert.deepEqual(SMS_CONFIG.notification.sms.callingCodes, ['380']);
     assert.equal(smsChannel.isSendable(PHONE, SMS_CONFIG), true);
     assert.equal(smsChannel.isSendable(FOREIGN_PHONE, SMS_CONFIG), false);
     assert.equal(smsChannel.isSendable(FOREIGN_PHONE, withCallingCodes(SMS_TEST_ENV, FOREIGN_CODES)), true);

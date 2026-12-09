@@ -46,8 +46,6 @@ function assertEvent({
   }
 }
 
-// One block of text/event-stream, ended by a blank line. Each line of data goes as a field of its own, which the browser
-// joins back with a line break. A block with an id or a retry alone sets them for the stream and dispatches no event.
 export function formatServerEvent({
   id,
   event,

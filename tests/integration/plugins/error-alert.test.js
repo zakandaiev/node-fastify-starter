@@ -17,7 +17,6 @@ const testDb = await createTestDb();
 const SERVER_ERROR_TITLE = 'Server error (5xx)';
 const DATABASE_CONNECTION_TITLE = 'Database connection failed';
 
-// An alert that should not go out has this long to reach the receiver.
 const SETTLE_MS = 300;
 
 async function openApp(t, { receiver, env = {} }) {

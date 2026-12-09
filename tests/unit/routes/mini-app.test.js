@@ -37,7 +37,6 @@ const ANNA = Object.freeze({ id: 5301947663, first_name: 'Anna', last_name: 'Kov
 const STALE_FACTOR = 2;
 const FILLER = 'x';
 
-// initData is no token of the app: its refusal asks for no Bearer token.
 const REFUSED_INIT_DATA = Object.freeze({ ...UNAUTHENTICATED, challenge: undefined });
 
 async function buildApp(t, { env = TELEGRAM_BOT_ENV, ...sections } = {}) {

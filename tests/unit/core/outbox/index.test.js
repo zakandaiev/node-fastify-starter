@@ -23,7 +23,6 @@ import { describe, test } from 'node:test';
 
 const SAMPLES = 200;
 
-// A delay is rounded to a whole millisecond.
 const ROUNDING_MS = 1;
 
 const BACKOFF = Object.freeze(['1m', '5m', '15m']);

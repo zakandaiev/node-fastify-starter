@@ -18,8 +18,7 @@ function readText(error) {
     : String(error);
 }
 
-// For a script that prints a failure in one line: the words of the database behind a 503 a request would be answered
-// with; of an error of the arguments, which Node writes in several, the first; of any other the whole, since the server
+// Of an error of the arguments, which Node writes in several lines, the first; of any other the whole, since the server
 // and the lexer quote a piece of a file with its line breaks. Anything can be thrown, a getter that throws among it.
 export function describeError(error) {
   try {

@@ -84,8 +84,7 @@ function toPublicJwk(bytes) {
   };
 }
 
-// An uncompressed point of P-256 in base64url, as a browser gives p256dh and applicationServerKey: a compressed point
-// would pass ECDH, and the JWK alone never sees the prefix.
+// A compressed point would pass ECDH, and the JWK alone never sees the prefix.
 export function isWebPushKey(value) {
   const bytes = decodeBase64Url(value);
 
@@ -144,13 +143,12 @@ export function toVapidKeyHash(publicKey) {
   return sha256(publicKey);
 }
 
-// The d of a new key in base64url: getPrivateKey() of ECDH drops the zeros a key may start with, the JWK keeps all 32
-// bytes.
+// getPrivateKey() of ECDH drops the zeros a key may start with; the d of a JWK keeps all 32 bytes.
 export function createWebPushPrivateKey() {
   return generateKeyPairSync(EC_KEY_TYPE, { namedCurve: CURVE }).privateKey.export({ format: JWK_FORMAT }).d;
 }
 
-// null for what is no P-256 scalar of 32 bytes in base64url: setPrivateKey() takes a key of any length.
+// setPrivateKey() takes a key of any length.
 export function readWebPushPublicKey(privateKey) {
   const bytes = decodeBase64Url(privateKey);
 
@@ -165,7 +163,7 @@ export function readWebPushPublicKey(privateKey) {
   }
 }
 
-// What signs a VAPID token: a JWK of P-256 is refused without x and y, the point its d makes.
+// A JWK of P-256 is refused without x and y, the point its d makes.
 export function createVapidSigningKey(privateKey) {
   const publicKey = readWebPushPublicKey(privateKey);
 

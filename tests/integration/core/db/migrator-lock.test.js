@@ -34,27 +34,20 @@ const { SEED } = MIGRATION_TYPE;
 const LOCK_PREFIX = 'migrator:';
 const FILE_LOCK_PREFIX = 'migrator-file:';
 
-// What the list of sessions shows of a rival that asks for the lock of a running file, of a migrator that waits
-// for the lock of the database and of a file that waits for the table of ADD_NAME.
 const RIVAL_MARK = 'asked_by_a_rival';
 const LOCK_WAIT_MARK = 'GET_LOCK';
 const TABLE_WAIT_MARK = 'ADD COLUMN name';
 
-// And of any session: a statement at work, or none.
 const BUSY = 'Query';
 const IDLE = 'Sleep';
 
-// The longest a rival waits on the server for a lock: a test that broke on its way ends in seconds.
 const WAIT_SECONDS_MAX = 10;
 
 const SHORT_LOCK_TIMEOUT = '0.2s';
 
-// A limit the server keeps on every statement of an account, far above what a migrator takes for a statement
-// of its own, and the value that stands for no limit.
 const STATEMENT_LIMIT_SECONDS = 5;
 const NO_LIMIT = 0;
 
-// The same limit below a lock timeout, for a run that does nothing but wait for the lock.
 const SHORT_STATEMENT_LIMIT_SECONDS = 1;
 const LONGER_LOCK_TIMEOUT = '2s';
 
@@ -64,19 +57,14 @@ const CLOCK_TOLERANCE = 0.8;
 // lock_wait_timeout counts whole seconds: a shorter wait for a table the server does not know.
 const TABLE_LOCK_TIMEOUT = '1s';
 
-// What the config may give for that wait and what the session of a file must hold then: whole seconds, rounded
-// up, since 0 would tell the server not to wait at all.
 const TABLE_LOCK_WAITS = Object.freeze([
   { timeout: '7s', seconds: 7 },
   { timeout: '0.2s', seconds: 1 },
 ]);
 
-// An idle limit a file held at a gate outlasts, and one no server gives its sessions by itself.
 const SHORT_IDLE_TIMEOUT = '1s';
 const RUN_IDLE_TIMEOUT = '90m';
 
-// A wait for a lock the pool gives up at, a moment by which it has, and what holds the row of a file up: a dump, and a
-// session that has changed the rows.
 const LOCK_WAIT_TIMEOUT = '1s';
 const PAST_LOCK_WAIT_MS = 1300;
 const RECORD_HOLDS = Object.freeze([
@@ -87,7 +75,6 @@ const RECORD_HOLDS = Object.freeze([
   }],
 ]);
 
-// What a migrator holds at once: the connection with the lock of the database and the one of a file.
 const MIGRATOR_CONNECTIONS = 2;
 
 const USERS = Object.freeze({
@@ -109,25 +96,19 @@ const UNRECORDED = 'has run to its end, but that could not be recorded: the conn
 const UNRECORDED_BY_SERVER = 'has run to its end, but that could not be recorded: Query execution was interrupted; the row is left dirty. Record it by hand:';
 const HELD_ROW_CHANGED = 'The row of 0002_held in _migrations is not what the migrator left: it was changed while the migrator worked';
 
-// What the list of sessions shows of the write that closes the row of an up file and of a down file.
 const CLOSE_UP_MARK = 'SET is_dirty = FALSE, duration_ms';
 const CLOSE_DOWN_MARK = 'DELETE FROM _migrations';
 
-// The statement that records an up file by hand carries the time the file took.
 const HELD_APPLIED_REGEXP = /^UPDATE _migrations SET is_dirty = FALSE, duration_ms = \d+, applied_at = CURRENT_TIMESTAMP\(3\) WHERE type = 'migration' AND version = 2 AND is_dirty = TRUE$/;
 
 const LOCK_LOST_REGEXP = /^The connection the migrator keeps its lock on was lost \(.+\): run the command again$/;
 const NOT_SENT = 'was not run: the connection the migrator keeps its lock on was lost before the file was sent. Run the command again; should it call the migration dirty, the mark is all that was written, and this takes it back:';
 
-// What the migrator writes into its table, written by hand where a test stands for a write that reached the table
-// while its answer was lost with the connection: the mark of an up file and of a down file, and the row of a held
-// file closed after its up and after its down file.
 const LATER_MARKED_SQL = `INSERT INTO _migrations (version, name, type, checksum, batch, is_dirty) VALUES (3, 'later', 'migration', '${sha256(LATER['0003_later.up.sql'])}', 1, TRUE)`;
 const USERS_MARKED_SQL = "UPDATE _migrations SET is_dirty = TRUE WHERE type = 'migration' AND version = 1 AND is_dirty = FALSE";
 const HELD_APPLIED_SQL = "UPDATE _migrations SET is_dirty = FALSE, duration_ms = 0, applied_at = CURRENT_TIMESTAMP(3) WHERE type = 'migration' AND version = 2 AND is_dirty = TRUE";
 const HELD_ROLLED_BACK_SQL = "DELETE FROM _migrations WHERE type = 'migration' AND version = 2 AND is_dirty = TRUE";
 
-// What takes those two marks back, as a refusal prints it.
 const LATER_UNMARK_SQL = "DELETE FROM _migrations WHERE type = 'migration' AND version = 3 AND is_dirty = TRUE";
 const USERS_UNMARK_SQL = "UPDATE _migrations SET is_dirty = FALSE WHERE type = 'migration' AND version = 1 AND is_dirty = TRUE";
 const HELD_UNMARK_SQL = "UPDATE _migrations SET is_dirty = FALSE WHERE type = 'migration' AND version = 2 AND is_dirty = TRUE";
@@ -139,8 +120,7 @@ const SEED_FAILURE = "0001_people.up.sql: statement 3 failed: Duplicate entry '*
 const SEED_KILLED_REGEXP = /^Error: 0001_people\.up\.sql: failed: .*; the seed is left dirty$/;
 const SEED_UNMARK_SQL = "DELETE FROM _migrations WHERE type = 'seed' AND version = 1 AND is_dirty = TRUE";
 
-// What a rival writes before it runs into the held seed: of two transactions that wait for each other the server
-// ends the one that has written less, and that must be the seed.
+// Of two transactions that wait for each other the server ends the one that has written less: that must be the seed.
 const RIVAL_IDS = Object.freeze([2, 3, 4, 5, 6, 7, 8, 9]);
 const RIVAL_ROWS_SQL = `INSERT INTO users (id, email) VALUES ${RIVAL_IDS.map((id) => `(${id}, 'rival@example.com')`).join(', ')}`;
 const RIVAL_FIRST_ROW_SQL = "INSERT INTO users (id, email) VALUES (1, 'rival@example.com')";
@@ -148,8 +128,6 @@ const SEED_DEADLOCK_REGEXP = /^Error: 0001_people\.up\.sql: statement 3 failed: 
 
 const ADD_NAME = 'ALTER TABLE users ADD COLUMN name VARCHAR(100) NULL;\n';
 
-// What a file may begin with that is not one definition, and the tables the database holds once such a statement
-// has given up on the table "users": the first two had made a table of their own before they waited.
 const NAMES_THEN_ADD_NAME = `CREATE TABLE names (id INT PRIMARY KEY);\n  ${ADD_NAME}`;
 const ROUTINE = Object.freeze({
   '0002_routine.up.sql': `CREATE PROCEDURE add_names()\nBEGIN\n  ${NAMES_THEN_ADD_NAME}END;\n`,
@@ -165,7 +143,6 @@ const PROBE = Object.freeze({
   '0001_probe.down.sql': 'DROP TABLE probe;\n',
 });
 
-// Each file writes down the session it runs in and the sessions that hold the two locks while it runs.
 const WITNESS_SQL = `INSERT INTO witnesses (session_id, file_lock, database_lock) SELECT CONNECTION_ID(), IS_USED_LOCK(CONCAT('${FILE_LOCK_PREFIX}', DATABASE())), IS_USED_LOCK(CONCAT('${LOCK_PREFIX}', DATABASE()));\n`;
 const WITNESSES = Object.freeze({
   '0001_witnesses.up.sql': `CREATE TABLE witnesses (id INT AUTO_INCREMENT PRIMARY KEY, session_id BIGINT NOT NULL, file_lock BIGINT NULL, database_lock BIGINT NULL);\n${WITNESS_SQL}`,
@@ -179,15 +156,12 @@ const COMMAND_SQL = 'SELECT command FROM information_schema.processlist WHERE id
 
 const testDb = await createTestDb();
 
-// A second database of this file, for the migrator nobody here must wait for.
 const otherDb = await createTestDb();
 
 const {
   up, down, verify, readStates,
 } = bindMigrator(testDb);
 
-// The files below stop at the gate of their test (createGate) until the test opens it: a run caught in the middle
-// of a file, with no sleep to wait out. The up file has made its table by then, and its row is marked.
 function heldUp(gate) {
   return {
     '0002_held.up.sql': `CREATE TABLE held (id INT PRIMARY KEY);\n${gate.statement};\nINSERT INTO held (id) VALUES (1);\n`,
@@ -202,14 +176,10 @@ function heldDown(gate) {
   };
 }
 
-// A seed of plain writes, stopped after its first row: one transaction with nothing committed. With the first
-// row as its last statement too, it fails there on the key.
 function heldSeed(gate, lastRow = SECOND_ROW) {
   return { 'seed/0001_people.up.sql': `${FIRST_ROW}${gate.statement};\n${lastRow}` };
 }
 
-// The sessions that hold the lock of the database and the lock of a running file, null for a lock that is free,
-// and the session that answers: the only one a pool of one connection has.
 async function readLocks(pool = testDb) {
   const { database } = pool.config.db;
   const [locks] = await pool.readRows(LOCKS_SQL, {
@@ -224,7 +194,6 @@ function waitForFreeLock(name) {
   return waitFor(async () => (await readLocks())[name] === null, `the ${name} to be free`);
 }
 
-// The idle limit of the only session of a pool of one connection, beside the one the server gives a new session.
 async function readIdleLimits(pool) {
   const [limits] = await pool.readRows(IDLE_LIMITS_SQL);
 
@@ -243,7 +212,6 @@ async function readCommand(id) {
   return session?.command;
 }
 
-// The error a run gives up with, and how long it took to.
 async function timeRejection(running) {
   const startedAt = performance.now();
   const error = await rejectionOf(running);
@@ -255,24 +223,18 @@ function assertWaited(waitedMs, timeout) {
   assert.ok(waitedMs >= convertStringToMs(timeout) * CLOCK_TOLERANCE, `The run gave up after ${waitedMs} ms, before ${timeout} had passed`);
 }
 
-// How a refusal names the session that holds the lock of the database.
 function describeHolder(id) {
   return `on connection ${id}: its row in information_schema.processlist tells what it is doing, and KILL ${id} frees the lock if that migrator is gone`;
 }
 
-// The refusal of every command while a session holds the lock of a running file and no migrator the lock of the database.
 function describeOrphan(id) {
   return `A file of another migrator holds the database, on connection ${id}: that migrator no longer holds the lock (it is gone, or has lost its connection), and the server goes on with the file it was sent. The row of connection ${id} in information_schema.processlist tells whether the file still runs (Query) or only its session is left (Sleep). Run the command again when the session has ended; KILL ${id} ends it at once, undoes what the file has not committed and leaves its row dirty`;
 }
 
-// Resolves once the server is in the middle of the file that waits at the gate: the run has the lock of the
-// database, its file the lock of a running file, and the row of the file is marked.
 async function catchAtGate(t, gate, running, database = testDb.name) {
   return { running, fileSessionId: await waitAtGate(t, testDb, { gate, running, database }) };
 }
 
-// The connection that holds the lock of the database is lost, as when the server or the network drops it:
-// the migrator is alive, and the server goes on with the file it was sent.
 function loseDatabaseLock() {
   return loseMigratorLock(testDb);
 }
@@ -285,7 +247,6 @@ async function orphanAtGate(t, gate, running) {
   return held;
 }
 
-// For onFileStart: the connection with the lock is lost right before the given file is marked.
 function loseLockBefore(fileName) {
   return async (startedFileName) => {
     if (startedFileName === fileName) {
@@ -294,7 +255,6 @@ function loseLockBefore(fileName) {
   };
 }
 
-// A session of the test database that is no migrator, for what a file of another migrator would do there.
 async function connectRival(t) {
   const rival = await connectAdmin();
 
@@ -304,8 +264,6 @@ async function connectRival(t) {
   return rival;
 }
 
-// Asks for the lock of a running file while a file holds it, and resolves once the server has the request:
-// the lock is the rival's the moment that file lets it go.
 async function askForFileLock(t, rival) {
   const asking = rival.query(`SELECT GET_LOCK(?, ?) AS ${RIVAL_MARK}`, [`${FILE_LOCK_PREFIX}${testDb.name}`, WAIT_SECONDS_MAX]);
 
@@ -313,9 +271,6 @@ async function askForFileLock(t, rival) {
   await findSessionId(testDb, RIVAL_MARK);
 }
 
-// A pool of one connection under an account that may hold two: the one with the lock and the one of a file.
-// "leaveNone" takes the place of the first once it is lost: the account is at its limit again, and the migrator
-// gets no connection of its own.
 async function openLimited(t) {
   const account = await testDb.createOwner(t, [], { limit: `MAX_USER_CONNECTIONS ${MIGRATOR_CONNECTIONS}` });
   const pool = testDb.open({ env: account, db: { connectionLimit: 1 } }, t);
@@ -329,7 +284,6 @@ async function openLimited(t) {
   return { pool, leaveNone };
 }
 
-// What the session of a file holds, as the file PROBE has written it down.
 async function probeFileSession(directory, pool) {
   await up({ directory }, pool);
 

@@ -17,7 +17,6 @@ import {
 
 const UNLIMITED_PUBLIC = Object.freeze({ auth: false, rateLimit: false });
 
-// The bot is no provider of reports: its webhook takes the updates of its chats, in JSON, with a limit of its own.
 function useTelegramRoute(fastify, settings) {
   fastify.post(`/${NOTIFICATION_PROVIDER.TELEGRAM}`, {
     schema: postTelegramUpdateSchema,
@@ -28,8 +27,7 @@ function useTelegramRoute(fastify, settings) {
 }
 
 // The form parser of this folder, which autoload keeps a scope of its own, keeps the text the signature covers. No
-// limiter: the signature is the gate, and a report refused with 429 is one a provider does not send again. A provider
-// that is off has no route, and its address is a 404.
+// limiter: the signature is the gate, and a report refused with 429 is one a provider does not send again.
 export default async function useWebhookRoutes(fastify) {
   const { config } = fastify;
 

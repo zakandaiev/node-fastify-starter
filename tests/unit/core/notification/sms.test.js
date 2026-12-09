@@ -15,7 +15,6 @@ const ARGUMENTS_MESSAGE = 'composeSms(variants, part, { minPartLength }) require
 const MIN_LENGTH_MESSAGE = 'composeSms(variants, part, { minPartLength }) requires minPartLength to be a non-negative integer';
 const OVERFLOW_MESSAGE = `composeSms(variants, part): the barest text is longer than ${ONE_SEGMENT_LENGTH} characters without the part`;
 
-// A text of its own words, so many characters of them, and then the part.
 function filler(length, character = 'x') {
   return character.repeat(length);
 }

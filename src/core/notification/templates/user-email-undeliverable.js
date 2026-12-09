@@ -22,7 +22,6 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
-// The inbox alone: the address it tells of is the one that refuses mail.
 export default Object.freeze({
   example: Object.freeze({ email: 'anna@example.com' }),
 

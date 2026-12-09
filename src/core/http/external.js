@@ -120,8 +120,8 @@ function readGetOptions(options, external) {
   };
 }
 
-// The body goes whole with its length: a server that takes no chunks, as WNS, refuses it otherwise. Of the answer the
-// status alone is read, and no redirect is followed, which would send the body to another address.
+// The body goes whole with its length: a server that takes no chunks, as WNS, refuses it otherwise. A redirect would
+// send the body to another address.
 function readPostOptions(options) {
   if (options.allowedTypes !== undefined || options.maxBytes !== undefined || (options.maxRedirects ?? 0) !== 0) {
     throw new TypeError(`${SIGNATURE} reads no answer of a POST and follows no redirect of it: allowedTypes and maxBytes are options of GET, and maxRedirects is 0`);
@@ -149,7 +149,6 @@ function readOptions(url, options) {
     ? readPostOptions(options)
     : readGetOptions(options, external);
 
-  // The path and the subdomains of an address that came from outside may name its user: the log gets the site only.
   return {
     service: options.service,
     method,
@@ -203,7 +202,6 @@ function createLookup(allowedNetworks) {
   return lookupAllowed;
 }
 
-// Every hop is checked as the first one: a redirect may lead anywhere.
 function checkHop(url, options) {
   const target = parseUpstreamUrl(url);
 
@@ -270,7 +268,6 @@ function readLocation(response, target) {
     : null;
 }
 
-// What came over TLS goes on over TLS: a hop over plain http would let anyone on the way swap the bytes.
 function isDowngrade(target, location) {
   return target.protocol === HTTPS_PROTOCOL && new URL(location).protocol !== HTTPS_PROTOCOL;
 }
@@ -340,9 +337,6 @@ function toFailure(error, options, signal, durationMs) {
     : createWayFailure(options, error, signal, durationMs);
 }
 
-// For an address that came from outside, such as the avatar of a provider or the endpoint of a browser: the host must be
-// on the allow-list and resolve to public addresses only, at every hop of the redirects a GET follows by hand; the answer
-// to a GET must be of allowedTypes and is read up to maxBytes, that to a POST is its status. One deadline covers it all.
 export async function fetchExternal(url, options = {}) {
   const fetchOptions = readOptions(url, options);
   const signal = AbortSignal.timeout(fetchOptions.timeoutMs);

@@ -58,7 +58,6 @@ function nowSeconds() {
   return toUnixSeconds(nowUtc());
 }
 
-// Back to the example whatever the date of the run, with a margin.
 function readSampleMaxAge() {
   return `${nowSeconds() - Number(readField(SAMPLE.initData, 'auth_date')) + convertStringToSeconds(SAMPLE_MARGIN)}s`;
 }
@@ -111,8 +110,6 @@ function signAt(authDate, fields = { user: USER }) {
   return signInitData({ ...fields, auth_date: String(authDate) });
 }
 
-// signInitData() writes the user as JSON. Its hash covers the check string alone, a field a line: an auth_date that ends
-// in the line of the user gives the check string of both fields, and so their hash.
 function signRawUser(rawUser) {
   const authDate = String(nowSeconds());
   const hash = readField(signInitData({ auth_date: `${authDate}${LINE_SEPARATOR}user=${rawUser}` }), 'hash');

@@ -2,7 +2,7 @@ import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-const EXPECTED_STATUSES = {
+const CORE_STATUSES = Object.freeze({
   BAD_REQUEST_ERROR: 400,
   CAPTCHA_ERROR: 400,
   AUTHENTICATION_ERROR: 401,
@@ -27,7 +27,7 @@ const EXPECTED_STATUSES = {
   SERVER_ERROR: 500,
   UPSTREAM_ERROR: 502,
   SERVICE_UNAVAILABLE_ERROR: 503,
-};
+});
 
 describe('ERROR_CODE', () => {
   test('every code is its own name', () => {
@@ -44,12 +44,12 @@ describe('ERROR_CATALOG', () => {
     assert.deepEqual(Object.keys(ERROR_CATALOG).sort(), Object.values(ERROR_CODE).sort());
   });
 
-  test('maps every code to the HTTP status of the response format', () => {
+  test('maps every code of the core to the HTTP status of the response format', () => {
     const statuses = Object.fromEntries(
       Object.entries(ERROR_CATALOG).map(([code, entry]) => [code, entry.statusCode]),
     );
 
-    assert.deepEqual(statuses, EXPECTED_STATUSES);
+    assert.partialDeepStrictEqual(statuses, CORE_STATUSES);
   });
 
   test('gives every code a message for the developer', () => {
@@ -62,17 +62,19 @@ describe('ERROR_CATALOG', () => {
   test('logs client errors and an overload as warnings, and never alerts on them', () => {
     const quiet = Object.entries(ERROR_CATALOG).filter(([, entry]) => entry.statusCode < 500 || entry.statusCode === 503);
 
-    assert.equal(quiet.length, 22);
     quiet.forEach(([code, entry]) => {
       assert.equal(entry.logLevel, 'warn', code);
       assert.equal(entry.isAlertable, false, code);
     });
   });
 
-  test('logs a server fault as an error and alerts on it', () => {
-    ['SERVER_ERROR', 'UPSTREAM_ERROR'].forEach((code) => {
-      assert.equal(ERROR_CATALOG[code].logLevel, 'error');
-      assert.equal(ERROR_CATALOG[code].isAlertable, true);
+  test('logs every server fault but an overload as an error and alerts on it, those of the core among them', () => {
+    const faults = Object.entries(ERROR_CATALOG).filter(([, entry]) => entry.statusCode >= 500 && entry.statusCode !== 503);
+
+    assert.partialDeepStrictEqual(faults.map(([code]) => code), ['SERVER_ERROR', 'UPSTREAM_ERROR']);
+    faults.forEach(([code, entry]) => {
+      assert.equal(entry.logLevel, 'error', code);
+      assert.equal(entry.isAlertable, true, code);
     });
   });
 

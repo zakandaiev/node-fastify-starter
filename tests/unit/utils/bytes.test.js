@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 const SMALL = 8;
-// Above the room a collector starts with, so the buffer has to grow.
 const LARGE = 100 * 1024;
 const CEILING = 5 * 1024 * 1024;
 const START_SIZE = 16 * 1024;

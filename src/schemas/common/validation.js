@@ -9,8 +9,7 @@ export const primitiveOrList = freezeDeep({
   items: { type: PRIMITIVE_TYPES },
 });
 
-// Describes what the error handler builds; the handler sends a string, so this schema documents the body
-// and never serializes it.
+// Documentation only: the error handler sends a string, so this schema never serializes the body.
 export const validation = freezeDeep({
   type: 'array',
   items: {

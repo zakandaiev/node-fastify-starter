@@ -41,7 +41,6 @@ const { up } = bindMigrator(testDb);
 const MIN_AGE = '1d';
 const DAY_MS = convertStringToMs('1d');
 
-// Room for every file of a test in one batch, and a listing longer than the store.
 const WIDE = Object.freeze({ batchSize: 50, maxBatches: 2, minAge: MIN_AGE });
 
 const BYTES = Buffer.from('RIFF0000WEBPVP8 ');
@@ -69,7 +68,6 @@ async function readDbNowMs() {
   return (await testDb.run(() => now())).getTime();
 }
 
-// Keys made one millisecond after another, each a day older than minAge: their order is the order of the store.
 async function toOldKeys(count) {
   const nowMs = await readDbNowMs();
 
@@ -80,8 +78,6 @@ function nameByUser(key) {
   return testDb.readRows('INSERT INTO users (id, avatar_key) VALUES (:id, :key)', { id: uuidv7(), key });
 }
 
-// A root of the test's own, or the storage of the upload section given, and the storage of the context through "wrap"
-// when a test needs to see its calls.
 function openStore(t, { wrap = (storage) => storage, level = 'warn', upload = createUploadSection() } = {}) {
   const pool = testDb.open({ upload }, t);
   const { config } = pool;
@@ -112,7 +108,6 @@ async function readStored(root) {
   return (await listStored(root)).toSorted();
 }
 
-// A bucket of the test's own in place of the root, as the worker runs the job with APP_S3_* set.
 async function openBucketStore(t) {
   const bucket = await testBucket.createBucket(t);
 

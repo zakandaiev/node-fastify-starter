@@ -84,7 +84,6 @@ export async function findUnavailableServices(names, env = createTestEnv()) {
   return names.filter((name, index) => !states[index]);
 }
 
-// The value for the "skip" option of node:test: false runs the tests, a string skips them with that message.
 export async function getServiceSkip(names, { isRequired = isCi(), env } = {}) {
   const unavailable = await findUnavailableServices(names, env);
 
@@ -101,8 +100,8 @@ export async function getServiceSkip(names, { isRequired = isCi(), env } = {}) {
   return reason;
 }
 
-// A suite that is skipped adds nothing to the totals of a run: one skipped test under this name makes the skip
-// show there. Returns the reason as it is, for describe(name, { skip }).
+// A suite that is skipped adds nothing to the totals of a run: one skipped test under this name makes the skip show
+// there.
 export function reportSkip(name, skip) {
   if (skip) {
     test(name, { skip }, () => {});

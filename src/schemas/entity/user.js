@@ -66,7 +66,6 @@ export const sort = freezeDeep([
   { value: 'name', label: 'Name A-Z', orderBy: 'first_name ASC, id ASC' },
 ]);
 
-// The index of the database -> the field of the API that a duplicate is reported on.
 export const unique = freezeDeep({
   [UNIQUE_INDEX.USERS_EMAIL]: 'email',
 });

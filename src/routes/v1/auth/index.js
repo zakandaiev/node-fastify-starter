@@ -66,9 +66,7 @@ function logSignIn(fastify, {
   }
 }
 
-// A provider that posts its answer posts it from its own page: the callback takes that POST from the origin of the page
-// alone, and sends it on to the GET. Its form parser lives in a scope of its own, so a form posted to any other route is
-// still a 415.
+// The form parser lives in a scope of its own, so a form posted to any other route is still a 415.
 async function useFormCallback(fastify, { provider, shared }) {
   useFormParser(fastify);
   fastify.post(`/${provider.id}${CALLBACK_PATH}`, {
@@ -78,7 +76,6 @@ async function useFormCallback(fastify, { provider, shared }) {
   }, postSignInCallback);
 }
 
-// A provider without both of its credentials has no routes: its start and its callback are the 404 of an unknown path.
 // No HEAD twin: it would run the handler of the GET.
 function useProviderRoutes(fastify, provider) {
   const path = `/${provider.id}`;
@@ -103,7 +100,6 @@ function useMiniAppRoute(fastify, miniApp) {
   }, postMiniApp);
 }
 
-// The code is past guessing: the exchange counts by the address, against a flood.
 function useCodeExchangeRoute(fastify) {
   fastify.post(`/${AUTH_ROUTE.TOKEN}`, {
     schema: postTokenSchema,
@@ -111,7 +107,6 @@ function useCodeExchangeRoute(fastify) {
   }, postToken);
 }
 
-// The refresh counts by the person of the token in its body.
 function useTokenRefreshRoute(fastify) {
   fastify.post(`/${AUTH_ROUTE.TOKEN}/${AUTH_ROUTE.REFRESH}`, {
     schema: postTokenRefreshSchema,
@@ -119,8 +114,6 @@ function useTokenRefreshRoute(fastify) {
   }, postTokenRefresh);
 }
 
-// The authorization code of the sheet is past guessing, and Apple spends it at the first exchange: the route counts by
-// the address, against a flood.
 function useAppleNativeRoute(fastify, settings) {
   fastify.post(`/${settings.provider.id}${APPLE_NATIVE_PATH}`, {
     schema: readAppleNativeSchema(settings),
@@ -136,7 +129,6 @@ function useDevRoute(fastify) {
   }, postLoginDev);
 }
 
-// Each kind of app sign-in is the 404 of an unknown path while its settings are off.
 function useAppSignInRoutes(fastify, { miniApp, native, appleNative }) {
   if (miniApp !== null) {
     useMiniAppRoute(fastify, miniApp);
@@ -150,7 +142,6 @@ function useAppSignInRoutes(fastify, { miniApp, native, appleNative }) {
     useAppleNativeRoute(fastify, appleNative);
   }
 
-  // A native app of either kind holds its pair.
   if (native !== null || appleNative !== null) {
     useTokenRefreshRoute(fastify);
   }

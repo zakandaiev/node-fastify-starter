@@ -5,6 +5,8 @@ import { assertRouteContract } from '#core/schema/route.js';
 import { CAPTCHA_ACTION } from '#enums/captcha-action.js';
 import { FILE_CHECK } from '#enums/file-check.js';
 import { HEADER } from '#enums/header.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
+import { LOCALE } from '#enums/locale.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { USER_STATUS } from '#enums/user-status.js';
@@ -29,6 +31,7 @@ import {
   createSiteverifyReceiver,
 } from '#root/tests/helper/captcha.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import {
   assertHeadsRefused,
   assertRefused,
@@ -64,6 +67,7 @@ import {
   removeTestUploads,
   textPart,
 } from '#root/tests/helper/multipart.js';
+import { UNKNOWN_LOCALE } from '#root/tests/helper/notification.js';
 import { avatarPart, patchMeFormRequest } from '#root/tests/helper/route.js';
 import { buildDownApp } from '#root/tests/helper/session.js';
 import { KYIVSTAR_TEST_ENV, SMS_TEST_ENV, TWILIO_TEST_ENV } from '#root/tests/helper/sms.js';
@@ -120,8 +124,8 @@ const INVALID = Object.freeze({ statusCode: 422, code: 'VALIDATION_ERROR', messa
 const UNCHANGED_EXAMPLE = Object.freeze({ status: 'error', code: UNCHANGED.code, message: UNCHANGED.message });
 const PROTECTED_EXAMPLE = Object.freeze({ status: 'error', code: 'GROUP_PROTECTED', message: 'Group is protected' });
 const USERS_TAGS = Object.freeze(['Users']);
-const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
-const FORBIDDEN_DESCRIPTION = 'Forbidden: AUTHORIZATION_ERROR, ORIGIN_ERROR';
+const UNAUTHORIZED_DESCRIPTION = describeStatusCodes(HTTP_STATUS.UNAUTHORIZED);
+const FORBIDDEN_DESCRIPTION = describeStatusCodes(HTTP_STATUS.FORBIDDEN);
 
 const NO_SCOPES = Object.freeze([]);
 const READER = Object.freeze(['users:read']);
@@ -137,8 +141,7 @@ const PROFILE_FIELDS = Object.freeze(['firstName', 'lastName', 'locale', 'timezo
 const NAME_FORMAT = 'person-name';
 const EMAIL_FORMAT = 'email';
 const TIME_ZONE_FORMAT = 'time-zone';
-const LOCALES = Object.freeze(['en', 'uk', null]);
-const UNKNOWN_LOCALE = 'de';
+const LOCALES = Object.freeze([...Object.values(LOCALE), null]);
 const UNKNOWN_ZONE = 'Mars/Base';
 const OLD_ZONE_NAME = 'Europe/Kiev';
 const TIME_ZONE_COLUMN_LENGTH = 64;
@@ -147,7 +150,6 @@ const NULLABLE_TEXT = Object.freeze(['string', 'null']);
 const SUCCESS_CODES = Object.freeze(['200', '204']);
 const LIST_ORDER = freezeDeep({ enum: ['newest', 'name'], default: 'newest' });
 
-// The avatar of PATCH /me: in JSON null alone, which removes it, in a form a file of these types and size.
 const AVATAR_JSON_FIELD = freezeDeep({ type: 'null', description: 'null removes the file; a file itself is sent as multipart/form-data' });
 const AVATAR_FORM_FIELD = freezeDeep({
   type: 'string',
@@ -158,7 +160,6 @@ const AVATAR_MAX_SIZE = convertStringToBytes('5MB');
 const SMALL_AVATAR_MAX_SIZE = '1MB';
 const KB = 1024;
 
-// The key of a file of somebody else, as a client would name it in place of the file.
 const STRANGER_KEY = `${uuidv7()}.webp`;
 
 const PHOTO_WIDTH = 64;
@@ -167,7 +168,6 @@ const PHOTO = await createImage(PHOTO_WIDTH, PHOTO_HEIGHT).png().toBuffer();
 const PROGRAM = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(KB)]);
 const OVERSIZED = Buffer.alloc(AVATAR_MAX_SIZE + KB, 1);
 
-// A request each route takes from a caller with the scopes beside it: past the guard, it goes to the database.
 const REQUESTS = freezeDeep([
   ['GET /me', { method: 'GET', url: ME_URL }, NO_SCOPES],
   ['PATCH /me', { method: 'PATCH', url: ME_URL, payload: { firstName: NAME } }, NO_SCOPES],
@@ -184,14 +184,12 @@ const REQUESTS = freezeDeep([
 
 const SCOPED_REQUESTS = freezeDeep(REQUESTS.filter(([, request]) => !request.url.startsWith(ME_URL)));
 
-// The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
 const SLASH_REQUESTS = freezeDeep([['GET / with a slash', { method: 'GET', url: `${USERS_URL}/` }]]);
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
 
 const SCOPED_HEAD_REQUESTS = freezeDeep(HEAD_REQUESTS.filter(([, request]) => !request.url.startsWith(ME_URL)));
 
-// The settings of SMTP turn the email channel on, and with it the routes that confirm an email by a code.
 const SMTP_ENV = Object.freeze({ APP_SMTP_HOST: 'smtp.example.com', APP_SMTP_PORT: '587', APP_SMTP_FROM: 'noreply@app.test' });
 
 const EMAIL_URL = `${ME_URL}/email`;
@@ -217,7 +215,6 @@ const EMAIL_REQUESTS = freezeDeep([
 const EMAIL_BODY_REQUESTS = freezeDeep(EMAIL_REQUESTS.filter(([, request]) => request.payload !== undefined));
 const EMAIL_HEAD_REQUESTS = freezeDeep(listHeadTwins(EMAIL_REQUESTS));
 
-// Bodies the validation of each route refuses: a guest is refused before it looks at them.
 const EMAIL_WRONG_BODIES = freezeDeep([
   ['POST /me/email/code of no address', { method: 'POST', url: EMAIL_CODE_URL, payload: { email: NOT_AN_ADDRESS } }],
   ['PUT /me/email of a code with a letter', { method: 'PUT', url: EMAIL_URL, payload: { email: NEW_EMAIL, code: LETTER_CODE } }],
@@ -229,14 +226,11 @@ const CONFLICT_DESCRIPTIONS = Object.freeze({
   [`POST ${EMAIL_CODE_URL}`]: 'Conflict: NO_CHANGES',
   [`PUT ${EMAIL_URL}`]: 'Conflict: CODE_INVALID, CODE_EXPIRED, CONTACT_TAKEN',
 });
-const TOO_MANY_DESCRIPTION = 'Too Many Requests: RATE_LIMIT_ERROR';
+const TOO_MANY_DESCRIPTION = describeStatusCodes(HTTP_STATUS.TOO_MANY_REQUESTS);
 const CONTACT_CHECK_REFUSAL = /^config\.rateLimit\.routes\.contactCheck requires max to be a whole number not below config\.verification\.maxAttempts/;
 
-// The email of a body that confirms an address, as that of a user but never null.
 const ADDRESS_FIELD = freezeDeep({ ...userSchema.properties.email, type: 'string' });
 
-// The settings of an SMS provider turn the sms channel on, and with it the routes that confirm a phone by a code; the
-// removal of a phone is there without them.
 const PHONE_CODE_URL = `${PHONE_URL}/code`;
 const MOVED_PHONE_URL = `${MOVED_PREFIX}/me/phone`;
 const NEW_PHONE = '+380671234567';
@@ -268,7 +262,6 @@ const PHONE_WRONG_BODIES = freezeDeep([
   ['PUT /me/phone of a code with a letter', { method: 'PUT', url: PHONE_URL, payload: { phone: NEW_PHONE, code: LETTER_CODE } }],
 ]);
 
-// Another account may hold the same number: no route of a phone answers CONTACT_TAKEN.
 const PHONE_CONFLICT_DESCRIPTIONS = Object.freeze({
   [`DELETE ${PHONE_URL}`]: undefined,
   [`PUT ${PHONE_URL}`]: 'Conflict: CODE_INVALID, CODE_EXPIRED',
@@ -276,8 +269,6 @@ const PHONE_CONFLICT_DESCRIPTIONS = Object.freeze({
   [`POST ${PHONE_CODE_URL}`]: 'Conflict: NO_CHANGES',
 });
 
-// The settings of the bot turn the telegram channel on, and with it the route that makes a link of a chat; the unlink is
-// there without them.
 const TELEGRAM_LINK_URL = `${TELEGRAM_URL}/link`;
 const MOVED_TELEGRAM_URL = `${MOVED_PREFIX}/me/telegram`;
 const TELEGRAM_LINK_REQUESTS = freezeDeep([['POST /me/telegram/link', { method: 'POST', url: TELEGRAM_LINK_URL }]]);
@@ -286,8 +277,6 @@ const LINK_FIELDS = Object.freeze(['url', 'expiresIn']);
 const FAILOVER_REFUSAL = /^config\.notification\.sms\.failover requires every provider with settings: without twilio/;
 const CALLING_CODES_REFUSAL = /^config\.notification\.sms\.callingCodes requires a non-empty list of distinct calling codes/;
 
-// What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
-// database.
 const GUARD_PROBES = freezeDeep({
   'PATCH /me': [{ method: 'PATCH', url: ME_URL, payload: { firstName: TITLED_NAME } }, 422],
   'GET /': [{ url: `${USERS_URL}?sort=${UNKNOWN_SORT}` }, 422],
@@ -305,8 +294,6 @@ const READING = Object.freeze(['GET /', 'HEAD /', 'GET /:id', 'HEAD /:id']);
 const CHANGING = Object.freeze(['PATCH /:id', 'DELETE /:id', 'POST /:id/block', 'POST /:id/unblock']);
 const DELETE_ME = 'DELETE /me';
 
-// DELETE /me clears the cookies of its session once the user is gone, unless it came with a Bearer token: only one with
-// the cookie shows that a deletion which failed leaves them.
 function withToken(fastify, [name, request, scopes]) {
   const { cookies, headers } = issueFor(fastify, scopes);
 
@@ -370,7 +357,6 @@ function patchMeForm(headers, parts) {
   return withHeaders(patchMeFormRequest(parts), headers);
 }
 
-// An app whose storage root is a folder of its own: what a test stores there is all its root holds.
 async function buildUploadApp(build, t, sections = {}) {
   const fastify = await build(t, { ...sections, upload: { ...sections.upload, ...createUploadSection() } });
 

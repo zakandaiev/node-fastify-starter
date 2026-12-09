@@ -59,23 +59,17 @@ const KEYS_REFUSAL = `${SIGNATURE} requires the keys of the subscription in base
 const SALT_REFUSAL = `${SIGNATURE} requires salt to be 16 bytes in base64url`;
 const SENDER_REFUSAL = `${SIGNATURE} requires privateKey to be a P-256 scalar of 32 bytes in base64url`;
 
-// Two bytes in UTF-8 each.
 const TWO_BYTE_LETTER = 'є';
 
-// The order of P-256: no scalar reaches it.
 const CURVE_ORDER = Buffer.from('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551', 'hex');
 const LAST_SCALAR = Buffer.from('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550', 'hex');
 
 // About one key in 256 starts with a zero byte: so many keys miss one once in about 10^5 runs.
 const GENERATED_KEY_COUNT = 3000;
 
-// The push services of the browsers, as the config of Web Push names them, and this machine, where a receiver of the tests
-// listens.
 const PUSH_SERVICES = Object.freeze(['fcm.googleapis.com', 'jmt17.google.com', 'updates.push.services.mozilla.com', 'web.push.apple.com', 'notify.windows.com']);
 const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', 'localhost']);
 
-// Endpoints of the forms the browsers give: Chrome, its Beta, Dev and Canary, Chrome on its newer path, Firefox, Safari,
-// and Edge with the escapes of its token.
 const BROWSER_ENDPOINTS = Object.freeze([
   'https://fcm.googleapis.com/fcm/send/dpH5lCsTSSM:APA91bHqjZxM0VImWWqDRN7U0a3AycjUf4O-byuxb_wJsKRaKvV_iKw56s16ekq6FUqoCF7k2nICUpd8fHPxVTgqLunFeVeB9lLCQZyohyAztTH8ZQL9WCxKpA6dvTG_TUIhQUFq_n',
   'https://jmt17.google.com/fcm/send/cR0Y3TQkZbM:APA91bG1-test_device',
@@ -99,7 +93,6 @@ function encodeBytes(...parts) {
   return encodeBase64Url(Buffer.concat(parts.map((part) => Buffer.from(part))));
 }
 
-// The last character of a text of base64url with a spare bit set: the same bytes, never as the encoder writes them.
 function withSpareBit(text) {
   return `${text.slice(0, -1)}${String.fromCharCode(text.charCodeAt(text.length - 1) + 1)}`;
 }
@@ -108,8 +101,6 @@ function toStandardBase64(text) {
   return decodeBase64Url(text).toString('base64');
 }
 
-// Points that are no uncompressed point of P-256: compressed, of another prefix, off the curve (its x for its y too), at
-// zero, with x above the prime of the field, without the prefix and one byte too long.
 function listWrongPoints() {
   const point = decodeBase64Url(VECTOR.receiverPublicKey);
   const x = point.subarray(1, 33);

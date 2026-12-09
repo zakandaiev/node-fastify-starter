@@ -48,7 +48,6 @@ const DEV_ONLY_MESSAGE = 'signInForDev({ email, client, request }) signs in by a
 const ALERT_TITLE = 'Dev sign-in';
 const ALERT_MESSAGE = 'A user has signed in by an email alone, through the sign-in of dev mode';
 
-// The request of the route, as the alert describes it.
 const REQUEST = Object.freeze({
   method: 'POST',
   url: '/api/v1/auth/login-dev',
@@ -73,7 +72,6 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 
-// The state of a session that waits for a lock another session holds on a whole table, of either kind.
 const TABLE_WAIT_STATE = 'Waiting for table%';
 const TABLE_WAITS_SQL = `
   SELECT COUNT(*) AS total

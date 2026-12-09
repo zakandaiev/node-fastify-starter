@@ -10,7 +10,7 @@ import { toIpAddress } from '#utils/validate.js';
 
 const SIGNATURE = 'writeAudit({ action, entityType, entityId, actorId, meta, request })';
 
-// <entity>.<verb>, as the columns of audit_logs hold them.
+// Up to the length of audit_logs.action.
 const ACTION_REGEXP = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
 const ACTION_MAX_LENGTH = 64;
 
@@ -45,8 +45,7 @@ function readMeta(meta) {
     : null;
 }
 
-// A sensitive action and its record commit together or not at all: outside withTransaction() the action could stay
-// without its record, and so it would inside one whose fn swallows a failure of this call.
+// A fn of withTransaction() that swallows a failure of this call would commit the action without its record.
 export async function writeAudit(entry = {}) {
   assertEntry(entry);
 

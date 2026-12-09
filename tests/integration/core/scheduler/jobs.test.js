@@ -25,7 +25,6 @@ const { up } = bindMigrator(testDb);
 
 const SLOT = new Date('2026-11-30T03:10:00.000Z');
 
-// Two rows a run: of the three old rows of a table the first run leaves one, which the next run takes.
 const SETTINGS = Object.freeze({ batchSize: 2, maxBatches: 1, keepFor: '1d' });
 const OLD_DAYS = 2;
 const OLD_ROWS = 3;
@@ -40,9 +39,6 @@ const TABLES = Object.freeze({
   [JOB.SIGN_IN_CODE_CLEANUP]: 'sign_in_codes',
 });
 
-// The old rows of a table and one of now, each in its final status and dated as its cleanup reads its age: when a
-// session expires, when an outbox row was written final, which slot a run was for, when a code was sent, when a code of
-// a sign-in expires.
 const AGE = `CURRENT_TIMESTAMP(3) - INTERVAL IF(seq <= ${OLD_ROWS}, ${OLD_DAYS}, 0) DAY`;
 const FILL_SQL = Object.freeze({
   sessions: `
@@ -77,7 +73,6 @@ const FILL_SQL = Object.freeze({
   `,
 });
 
-// A row of a type no worker knows, due an hour ago: longer than config.worker.stuckAfter.
 const UNKNOWN_TYPE = 'user.unknown';
 const STUCK_SQL = Object.freeze({
   notifications: `
@@ -87,7 +82,6 @@ const STUCK_SQL = Object.freeze({
   tasks: `INSERT INTO tasks (id, type, payload, next_attempt_at) VALUES (:id, '${UNKNOWN_TYPE}', '{}', CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR)`,
 });
 
-// One mark of the dedupe of alerts lasts a millisecond.
 const SHORT_DEDUPE = '0.001s';
 
 const user = { id: null };
@@ -163,7 +157,6 @@ describe('JOB_HANDLERS: the stuck check of the outbox', { skip: testDb.skip }, (
     assert.deepEqual(pick(error, ['table', 'status', 'type']), { table: 'tasks', status: 'pending', type: UNKNOWN_TYPE });
     assert.ok(error.waitedMs > 0);
 
-    // The alerts of both queues fall into one window of the throttle: the count tells that both were checked.
     await testDb.readRows(STUCK_SQL.notifications, { id: uuidv7(), userId: user.id });
     assert.deepEqual(await runJob(pool, JOB.OUTBOX_STUCK_CHECK), { count: 2 });
   });

@@ -29,8 +29,8 @@ const FAILURE_REASON = Object.freeze({
   TEXT: 'text',
 });
 
-// A user who blocked the bot or deleted the account refuses every message to the chat. A chat the bot does not know is
-// one linked to another bot, whose token the app holds now: a person must look, as at a text a template got wrong.
+// A chat the bot does not know is one linked to another bot, whose token the app holds now: a person must look, as at a
+// text a template got wrong.
 const REFUSAL_FAILURES = Object.freeze({
   [BOT_API_REFUSAL.BLOCKED]: Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: FAILURE_REASON.BLOCKED }),
   [BOT_API_REFUSAL.TOKEN]: Object.freeze({ kind: CHANNEL_FAILURE.REFUSED, reason: PROVIDER_FAILURE_REASON.AUTH }),
@@ -39,8 +39,6 @@ const REFUSAL_FAILURES = Object.freeze({
   [BOT_API_REFUSAL.TEXT]: Object.freeze({ kind: CHANNEL_FAILURE.REFUSED, reason: FAILURE_REASON.TEXT }),
 });
 
-// What the refusal is about is read here, where its description is at hand: the description may quote the text, and
-// leaves neither in the error nor in a log.
 function toRefusal(status, answer) {
   const refusal = new ProviderRefusal({
     provider: NOTIFICATION_PROVIDER.TELEGRAM,
@@ -59,7 +57,6 @@ function readMessageId(answer) {
     : null;
 }
 
-// The recipient is the id of a private chat, which is the id of its user.
 async function send(message, recipient, { settings, config }) {
   const { status, answer } = await callBotApi(SEND_METHOD, {
     apiUrl: settings.apiUrl,
@@ -97,7 +94,6 @@ function classify(error) {
     : classifyWayFailure(error);
 }
 
-// No webhook of delivery reports: the webhook of the bot takes the updates of its chats, a route of its own.
 export const telegramProvider = Object.freeze({
   id: NOTIFICATION_PROVIDER.TELEGRAM,
   channel: NOTIFICATION_CHANNEL.TELEGRAM,

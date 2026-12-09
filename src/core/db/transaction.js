@@ -37,8 +37,7 @@ function createScope(root, outer = null) {
   };
 }
 
-// The transaction of the context when it belongs to this driver: a statement of another database goes to
-// the pool of its own. The context holds one transaction: one of another database opened inside hides this one.
+// The context holds one transaction: one of another database opened inside hides this one.
 export function findTransaction(context, driver) {
   return context.transaction?.root.driver === driver
     ? context.transaction
@@ -51,8 +50,6 @@ function assertOpen(scope) {
   }
 }
 
-// After a lock conflict or a lost connection every statement still waiting is refused with that error. The caller
-// must hold them all (Promise.all, not one await after another): a rejection nobody holds ends the process.
 function assertAlive(root) {
   if (root.failure) {
     throw root.failure;
@@ -72,8 +69,7 @@ function markRolledBack(error) {
 }
 
 // After a lock conflict the server has rolled the transaction back, and after a fatal error the connection
-// is gone: a statement sent now would run outside any transaction. So the first such error closes the
-// transaction for everything that follows, also when the caller has swallowed it.
+// is gone: a statement sent now would run outside any transaction.
 async function send(root, run) {
   try {
     return await run(root.connection);
@@ -102,8 +98,6 @@ export async function runInTransaction(scope, run) {
   });
 }
 
-// Resolves once everything the scope has accepted is done: the statement in flight, those waiting behind it,
-// a nested call with all its statements. Tells whether there was nothing left to wait for.
 async function endScope(scope) {
   const isIdle = scope.gate.activeCount + scope.gate.pendingCount === 0;
 
@@ -181,9 +175,6 @@ async function runSavepoint(context, outer, fn) {
   }
 }
 
-// The whole nested call is one turn of the scope it is called in: two of them started side by side run one after
-// the other, each inside its own savepoint. So a nested call must not await work the scope around it has started
-// and not finished: that work gets its turn only when the nested call ends, and neither goes on before the deadline.
 function runNested(context, outer, fn, { isolation }) {
   if (isolation !== undefined && isolation !== outer.root.isolation) {
     throw new TypeError('withTransaction(fn, { isolation }) cannot change the level of the transaction it is nested in');
@@ -277,9 +268,8 @@ function runAttempt(context, fn, { isolation }) {
   });
 }
 
-// Those marked isFirst go ahead of the rest, each lane in the order of registration: core/cache marks its writes,
-// deletes and bumps, and every process reads what the commit has made stale until they land, so they must not wait
-// behind a slow call to an outside service.
+// core/cache marks its writes, deletes and bumps isFirst: every process reads what the commit has made stale until
+// they land, so they must not wait behind a slow call to an outside service.
 function orderCallbacks(callbacks) {
   return [
     ...callbacks.filter((callback) => callback.isFirst),
@@ -287,8 +277,6 @@ function orderCallbacks(callbacks) {
   ].map((callback) => callback.fn);
 }
 
-// One after another, each one awaited. The data is committed by now: a callback that fails
-// is logged and the rest still run, so the caller does not take a finished transaction for a failed one.
 async function runCallbacks(callbacks, log) {
   await mapSeries(callbacks, async (callback) => {
     try {
@@ -299,8 +287,8 @@ async function runCallbacks(callbacks, log) {
   });
 }
 
-// Once more and at once, for work the failed run has left nothing of: a transaction the server has undone, or one that
-// lost a race the second run sees the winner of. The warning is the only trace of the first run.
+// Only for work the failed run has left nothing of: a transaction the server has undone, or one that lost a race the
+// second run sees the winner of.
 export function retryOnce(run, { shouldRetry, message } = {}) {
   if (!isFunction(run) || !isFunction(shouldRetry) || !isNonEmptyString(message)) {
     throw new TypeError('retryOnce(run, { shouldRetry, message }) requires the work, a function that tells an error worth one more run, and the message of its warning');
@@ -341,9 +329,8 @@ function runAttempts(context, fn, { isolation, retry }) {
     : run();
 }
 
-// A nested call is a savepoint of the transaction it finds in the context: its "retry" is not used,
-// a lock conflict ends the outer transaction, and only the outermost call can run it again.
-// The callbacks run after the connection is back in the pool: one that reads the database needs its own.
+// A nested call does not use its "retry": a lock conflict ends the outer transaction, and only the outermost call can
+// run it again. The callbacks run after the connection is back in the pool: one that reads the database needs its own.
 export async function withTransaction(fn, { isolation, retry = false } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('withTransaction(fn, options) requires a function');
@@ -380,9 +367,6 @@ export function isInTransaction() {
   return Boolean(context.db && findTransaction(context, context.db.driver));
 }
 
-// Inside a transaction the function waits for the commit and never runs after a rollback, also the rollback
-// of the savepoint it was registered under. Outside a transaction every statement is committed already,
-// so it runs at once, and its failure is logged the same way.
 export async function afterCommit(fn, { isFirst = false } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('afterCommit(fn) requires a function');

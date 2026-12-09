@@ -10,7 +10,6 @@ const KEYWORDS_SQL = 'SELECT WORD AS word FROM information_schema.KEYWORDS';
 
 const testDb = await createTestDb();
 
-// PREPARE parses the statement and runs nothing: a word the parser refuses as the name of a table is reserved.
 async function isReserved(connection, word) {
   try {
     await connection.query(`PREPARE probe FROM 'CREATE TABLE ${word} (id INT)'`);

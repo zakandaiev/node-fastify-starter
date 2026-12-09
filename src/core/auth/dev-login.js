@@ -8,8 +8,6 @@ const ALERT_KEY = 'dev-sign-in';
 const ALERT_MESSAGE = 'A user has signed in by an email alone, through the sign-in of dev mode';
 const KEY_SEPARATOR = ':';
 
-// An email is all it asks: it is there in dev mode alone, and the admins hear of a user it lets in. The alert goes
-// after the commit, so it never tells of a session that is not there.
 export async function signInForDev({ email, client, request } = {}) {
   if (!getContext().config.app.isDev) {
     throw new Error('signInForDev({ email, client, request }) signs in by an email alone: it runs in dev mode only, APP_MODE=dev');

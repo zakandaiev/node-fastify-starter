@@ -3,7 +3,6 @@ import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-// The one name that tells what its header carries rather than how the header is spelled.
 const RENAMED = Object.freeze({ REQUEST_ID: 'x-request-id' });
 
 function toHeaderName(name) {

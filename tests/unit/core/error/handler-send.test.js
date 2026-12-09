@@ -74,8 +74,6 @@ const CHUNKED = 'chunked';
 const CHUNK_SIZE_RADIX = 16;
 const STATUS_LINE_REGEXP = /^HTTP\/1\.1 (\d{3}) (.*)$/;
 
-// Those of Node and of the plugins in front of every route: the error handler sets none of them, and only passes on a
-// Connection: close the reply had.
 const NODE_HEADERS = Object.freeze(['date', 'connection', 'keep-alive', ...SECURITY_HEADERS]);
 
 const ERROR_STATUS_MIN = 400;
@@ -159,10 +157,8 @@ const BROKEN_COOKIE = Object.freeze({ what: 'a cookie that cannot be serialized'
 const ASYNC_HOOK = Object.freeze({ what: 'an async hook that rejects', breakAnswers: rejectInHook, text: HOOK_TEXT });
 const CALLBACK_HOOK = Object.freeze({ what: 'a callback hook that calls done(err)', breakAnswers: failInCallback, text: HOOK_TEXT });
 
-// Each fails on every body: on that of the route, and on that of the error which has come of it.
 const FAILURES = Object.freeze([BROKEN_COOKIE, ASYNC_HOOK, CALLBACK_HOOK]);
 
-// "first" is what the app meets first and how it logs it: the failure of the hook, unless the request says otherwise.
 const REQUESTS = Object.freeze([
   { what: 'a success body', url: '/success' },
   { what: 'reply.ok()', url: '/ok' },
@@ -459,7 +455,6 @@ function parseHead(text) {
   };
 }
 
-// Up to the empty chunk that ends them.
 function readChunks(text) {
   const sizeEnd = text.indexOf(LINE_BREAK);
   const start = sizeEnd + LINE_BREAK.length;
@@ -475,7 +470,6 @@ function readChunks(text) {
   return { payload: `${text.slice(start, end)}${next.payload}`, rest: next.rest };
 }
 
-// As a client reads an answer off the wire: as many bytes as the head declares, or its chunks, and none for HEAD.
 function readResponse(text, { method }) {
   const headEnd = text.indexOf(HEAD_END);
 
@@ -509,8 +503,6 @@ function readResponses(text, requests) {
   return responses;
 }
 
-// One connection for all of them, in one write, and one more request behind them: its answer proves that the last
-// of them has left the connection whole.
 async function requestInTurn(port, requests) {
   const all = [...requests, { url: HEALTHY_URL }];
   const texts = all.map((request, index) => toRequestText(request, index === requests.length));
@@ -532,7 +524,6 @@ function isUnparsedBody(request) {
   return request.payload === BROKEN_JSON;
 }
 
-// On a connection of its own, which the server has to close: sendRawRequest() fails on one left open.
 async function requestClosing(port, request) {
   const [response] = readResponses(await sendRawRequest(port, toRequestText(request)), [request]);
 
@@ -944,7 +935,6 @@ describe('handleError: the cookies of an answer that cannot be sent', SUITE_OPTI
 });
 
 describe('handleError: a response that has gone out before the second call', SUITE_OPTIONS, () => {
-  // On the body of the error, which the first call has sent: its head is on the wire when the hook fails.
   // flushHeaders() and not write(): Node keeps a written chunk corked until the next tick.
   function startErrorBody(reply) {
     if (isErrorReply(reply)) {

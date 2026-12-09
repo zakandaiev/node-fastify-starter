@@ -30,7 +30,6 @@ const REVOKED_SESSION = Object.freeze({
   headers: CHALLENGE,
 });
 
-// Outside the contract and without security, so the auth plugin leaves its requests alone: only the call signs them in.
 const PROBE_URL = '/authenticate-probe';
 
 async function describeSignIn(request, reply) {

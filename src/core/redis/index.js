@@ -51,7 +51,6 @@ const DURATION_KEYS = Object.freeze([
 
 export const REDIS_FAILURE = Symbol('redis failure');
 
-// The state of every client createRedis() made, out of reach of its callers.
 const states = new WeakMap();
 
 function assertConfig(config) {
@@ -81,9 +80,8 @@ function assertOptions(options) {
   }
 }
 
-// The contract: a command never waits for a connection (no offline queue) and never outlives commandTimeout, which the
-// maintenance notifications of a managed Redis would stretch to 10 s; a command its caller saw fail is not sent again
-// after a reconnect (it may have run already, or behind the caller's back); a silent connection ends at socketTimeout.
+// The maintenance notifications of a managed Redis would stretch commandTimeout to 10 s. A command its caller saw fail
+// is not sent again after a reconnect: it may have run already, or behind the caller's back.
 function toClientOptions(config) {
   const stepMs = convertStringToMs(config.reconnectStep);
   const maxDelayMs = convertStringToMs(config.reconnectMaxDelay);
@@ -108,8 +106,7 @@ function toClientOptions(config) {
   };
 }
 
-// A reply error carries the arguments of its command: the password of HELLO ... AUTH, the value of a SET. The log gets a
-// copy with the name of the command only, also for the errors of a transaction it holds.
+// A reply error carries the arguments of its command: the password of HELLO ... AUTH, the value of a SET.
 function toLoggableError(error) {
   if (!(error instanceof Error)) {
     return error;
@@ -141,12 +138,11 @@ function createTrack() {
 }
 
 // A command of a request arms the socket timeout of ioredis in the context of that request, and the error of the
-// socket the timeout tears down is emitted there: what the wrapper does on an event of a client runs outside any context.
+// socket the timeout tears down is emitted there.
 function outsideContext(fn) {
   return (...args) => runOutsideContext(() => fn(...args));
 }
 
-// One that throws must not reach the event emitter, nor stop the others.
 function notify(state, name, value) {
   state.listeners.forEach((listener) => {
     try {
@@ -189,8 +185,7 @@ function goUp(state, track, isMain) {
   return downMs;
 }
 
-// One warning when a connection goes down and one line when it is back: ioredis reports every failed reconnect,
-// every few seconds for as long as Redis is away.
+// ioredis reports every failed reconnect, every few seconds for as long as Redis is away.
 function watchConnection(state, client, track, { label, isMain }) {
   function onFailure(err) {
     if (state.isClosed) {
@@ -243,13 +238,10 @@ async function startConnecting(client) {
   return true;
 }
 
-// Outside any context: the sockets of the client keep the context they are opened in for good.
 function startOutsideContext(client) {
   return runOutsideContext(() => startConnecting(client));
 }
 
-// The entrypoint starts the connections, never a plugin: the app is built without Redis, and a command
-// issued earlier is refused without starting anything. Until it is ready, the client counts as down.
 function connect(state) {
   if (state.isClosed || state.isStarted) {
     return false;
@@ -270,8 +262,6 @@ function isReady(state) {
   return !state.isClosed && state.client.status === READY_STATUS;
 }
 
-// For a process that has work to do with Redis at once, such as a job: resolves true when the client is ready
-// and false at the deadline or on close(), never rejects. Failed attempts on the way do not end the wait.
 function whenReady(state, { timeout } = {}) {
   const timeoutMs = timeout === undefined
     ? state.connectTimeoutMs
@@ -296,9 +286,6 @@ function whenReady(state, { timeout } = {}) {
   });
 }
 
-// A listener of the main connection: onDown(downSince) when it stops being ready (also when it is told to connect,
-// since it is not ready yet), onUp(downMs) when it is ready again. One that is down when it starts to listen
-// hears onDown at once. Returns the function that stops listening.
 function watchState(state, listener) {
   if (!isFunction(listener?.onDown) || !isFunction(listener?.onUp)) {
     throw new TypeError('watchState({ onDown, onUp }) requires two functions');
@@ -315,7 +302,6 @@ function watchState(state, listener) {
   return () => state.listeners.delete(entry);
 }
 
-// A client that is up says goodbye with QUIT, bounded by commandTimeout; any other is cut at once.
 async function closeClient(client) {
   if (client.status === READY_STATUS) {
     try {
@@ -354,7 +340,6 @@ async function close(state) {
 }
 
 // A handler that throws or rejects must not reach the event emitter: there it would end the process.
-// It runs in the context its subscribe() was called in, when there was one.
 async function deliver(state, entry, message, channel) {
   try {
     await (entry.context
@@ -437,8 +422,6 @@ function unsubscribe(state, channel, entry) {
   return true;
 }
 
-// Messages come on a connection of their own, opened on the first subscription: a subscribed connection waits
-// for messages, not for answers, and its reconnects must not touch the commands of the app.
 function subscribe(state, channel, handler) {
   if (state.isClosed) {
     throw new Error(`${state.label} is closed: subscribe() after close()`);
@@ -497,7 +480,7 @@ export function createRedis(config, options) {
     keyPrefix: state.keyPrefix,
     log: state.log,
     // A command sent straight to the client is not guarded: to a client that was never started it starts
-    // the connection, to one that is down it fails. Commands of the app go through runRedisSafely().
+    // the connection, to one that is down it fails.
     client: state.client,
     connect: connect.bind(null, state),
     isStarted: () => state.isStarted,
@@ -514,8 +497,6 @@ export function createRedis(config, options) {
   return redis;
 }
 
-// The clients of a process, the app and the worker alike. Without a Redis of its own the cache lives in the main one:
-// both names hold the same client then.
 export function createRedisClients(config, { log } = {}) {
   if (!isObject(config)) {
     throw new TypeError('createRedisClients(config, { log }) requires the redis section of createConfig()');
@@ -566,8 +547,6 @@ function readErrorKind(error) {
     : String(error?.message ?? error).split(ERROR_KIND_SEPARATOR)[0];
 }
 
-// A Redis that is up and refuses commands (MISCONF, OOM, READONLY) would log every one of them: one line for each
-// message and kind of failure in a window, and the count of the rest goes into the next line.
 function reportFailure(state, error, message) {
   const key = `${message}${FAILURE_KEY_SEPARATOR}${readErrorKind(error)}`;
   const slot = takeWindowSlot(state.failures, key, { windowMs: state.failureLogWindowMs, now: performance.now() });
@@ -595,9 +574,8 @@ function reportUnstarted(state) {
   return true;
 }
 
-// A client that is not ready is not asked: a command would start one that was never started. Ready is not enough
-// either, since a failed command leaves the status as it was. An action that builds a pipeline returns it
-// unexecuted: exec() resolves with the errors of its commands inside the tuples of the result.
+// A client that is not ready is not asked: a command would start one that was never started. An action that builds
+// a pipeline returns it unexecuted: exec() resolves with the errors of its commands inside the tuples of the result.
 export async function runRedisSafely(action, message, { redis = findContext()?.redis ?? null } = {}) {
   if (!isFunction(action) || !isNonEmptyString(message)) {
     throw new TypeError('runRedisSafely(action, message, options) requires an action and a message for the log');

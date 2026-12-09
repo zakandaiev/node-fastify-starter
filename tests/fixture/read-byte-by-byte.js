@@ -6,7 +6,6 @@ import { createLogger } from '#core/logger/index.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { argv, stdout } from 'node:process';
 
-// node tests/fixture/read-byte-by-byte.js <client> <url> <length of the body>
 const [, , clientName, url, length] = argv;
 
 const SERVICE = 'byte-by-byte';

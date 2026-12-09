@@ -23,16 +23,13 @@ export function breakBacktickRuns(text) {
   return text.replaceAll(BACKTICK, `${BACKTICK}${ZERO_WIDTH_SPACE}`);
 }
 
-// The count of the suppressed is the last line of a message, when there is one.
 export function readFooter(message, format) {
   return message.suppressedCount > 0
     ? format(message.suppressedCount)
     : '';
 }
 
-// The markup of a channel around texts that are cut to its ceiling first: the header, the footer and the frame
-// of every block are counted whole, and the texts of the blocks share what is left. "measure" gives the length
-// of a text once "escape" has escaped it.
+// "measure" gives the length of a text once "escape" has escaped it.
 export function renderBlocks(message, {
   maxLength,
   header,

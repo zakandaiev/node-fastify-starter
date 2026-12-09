@@ -16,9 +16,6 @@ const OPENAPI_VERSION = '3.1.0';
 const INDEX_PATH = '/';
 const BOTH_SLASHES = 'both';
 
-// The same access token rides in either of the first two: the cookie in a browser, the header for curl, tests and the
-// Authorize button. An API key rides in the header too, on a route that takes one. Which operation takes them the
-// security of its route tells.
 const SECURITY_SCHEMES = Object.freeze({
   cookieAuth: { type: 'apiKey', in: 'cookie', name: COOKIE.ACCESS_TOKEN },
   bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
@@ -34,15 +31,14 @@ const DEFAULT_RESPONSE = Object.freeze({ [HTTP_STATUS.OK]: { type: 'null', descr
 const CAPTCHA_STATUSES = Object.freeze([ERROR_CODE.CAPTCHA_ERROR, ERROR_CODE.UPSTREAM_ERROR].map((code) => ERROR_CATALOG[code].statusCode));
 const IDEMPOTENCY_CODES = Object.freeze([ERROR_CODE.REQUEST_IN_PROGRESS, ERROR_CODE.IDEMPOTENCY_KEY_REUSED]);
 
-// The "/" of a plugin with a prefix is served with the slash and without it, and the docs are given the former.
+// Fastify serves the "/" of a plugin with a prefix with the slash and without it: the docs are given the latter.
 function readDocumentedUrl(url, { prefix, routePath, prefixTrailingSlash = BOTH_SLASHES }) {
   return prefix && routePath === INDEX_PATH && prefixTrailingSlash === BOTH_SLASHES
     ? prefix
     : url;
 }
 
-// OpenAPI 3.1 lets a requirement of an apiKey or an http scheme name roles: each term of the scopes is one, for
-// either way the token rides in, and for an API key where the route takes one.
+// OpenAPI 3.1 lets a requirement of an apiKey or an http scheme name roles: each term of the scopes is one.
 function toSecurityRequirements({ scopes, apiKey }) {
   const terms = scopes === undefined
     ? [[]]
@@ -84,8 +80,8 @@ function withHeader(schema, name, property) {
   };
 }
 
-// A parameter, not a security scheme: the UI keeps what Authorize was given and sends it again, and a token is good for one
-// check. Documented with the checks off too: the docs are served in dev mode, where the secret mostly is not.
+// A parameter, not a security scheme: the UI keeps what Authorize was given and sends it again, and a token is good
+// for one check.
 function documentCaptcha(schema, security) {
   if (security?.captcha === undefined) {
     return schema;
@@ -100,7 +96,6 @@ function documentCaptcha(schema, security) {
   };
 }
 
-// Not required: a request without the key runs unguarded, so the UI need not make one up for every try.
 function documentIdempotency(schema, security, { ttl, keyMaxLength }) {
   if (security?.idempotency !== true) {
     return schema;
@@ -146,7 +141,6 @@ function documentComponents({ openapiObject }) {
   };
 }
 
-// Dev mode only: in prod the plugin registers nothing, and /docs is the 404 of any unknown path.
 async function useSwagger(fastify) {
   const {
     isDev,

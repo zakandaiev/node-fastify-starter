@@ -91,7 +91,6 @@ const NEW_NAME = 'Renamed';
 const LISTED_DOMAIN = 'admin.test';
 const UNLISTED_DOMAIN = 'example.com';
 
-// What a user may hold beyond users:manage alone: one who holds users:manage alone manages none of them.
 const WIDER_HOLDINGS = Object.freeze([
   [SCOPE_ALL],
   [SCOPE.USERS_ALL],
@@ -100,10 +99,8 @@ const WIDER_HOLDINGS = Object.freeze([
   [SCOPE.USERS_MANAGE, SCOPE.GROUPS_READ],
 ]);
 
-// In the order of listManagerRoutes(): the record each of its routes leaves.
 const MANAGED_ACTIONS = Object.freeze([AUDIT_ACTION.USER_UPDATE, AUDIT_ACTION.USER_BLOCK, AUDIT_ACTION.USER_UNBLOCK, AUDIT_ACTION.USER_DELETE]);
 
-// The answers to listManagerRoutes() of one who may manage the user.
 const MANAGED_STATUSES = Object.freeze([200, 200, 200, 204]);
 
 const STATUS_OF_USER_SQL = 'SELECT status FROM users WHERE id = :id';
@@ -113,7 +110,6 @@ const RECORD_SQL = 'INSERT INTO audit_logs (id, actor_id, action, entity_type, e
 const RECORD_ACTOR_SQL = 'SELECT actor_id FROM audit_logs WHERE id = :id';
 const SESSIONS_SQL = 'SELECT id, revoked_at FROM sessions WHERE user_id = :userId ORDER BY id';
 
-// The rows a deletion takes along with the user.
 const OWN_ROWS_SQL = Object.freeze([
   'SELECT id FROM users WHERE id = :userId',
   'SELECT id FROM user_identities WHERE user_id = :userId',
@@ -121,36 +117,28 @@ const OWN_ROWS_SQL = Object.freeze([
   'SELECT id FROM sessions WHERE user_id = :userId',
 ]);
 
-// The records a user acted in: a deletion leaves them, the user still their actor.
 const ACTED_SQL = 'SELECT action, entity_id FROM audit_logs WHERE actor_id = :userId ORDER BY id';
 
 const ROWS_OF_USER_SQL = Object.freeze([...OWN_ROWS_SQL, ACTED_SQL]);
 
-// The rows the routes of users write: a refused one leaves each of them as it was.
 const STATE_TABLES = Object.freeze([TABLE.USERS, TABLE.USER_IDENTITIES, TABLE.USER_GROUPS, TABLE.SESSIONS, TABLE.AUDIT_LOGS]);
 
 // The keeper is a connection of the test outside the pools, and takes "?" placeholders.
 const BEGIN_SQL = 'BEGIN';
 const HOLD_MEMBERSHIP_SQL = 'SELECT user_id FROM user_groups WHERE user_id = ? AND group_id = ? FOR UPDATE';
 
-// The statement that deletes a user, as the server lists it while it runs.
 const USER_DELETE_MARK = 'DELETE FROM users';
 
-// The lock of lockUsers() in src/core/auth/user.js, as the server lists it while it waits for a row.
 const USERS_LOCK_MARK = 'FROM users WHERE id IN';
 
-// What the server lists of a locking read while it waits for a row.
 const LOCKING_READ_MARK = 'FOR UPDATE';
 
 const DEADLOCK_CODE = 'ER_LOCK_DEADLOCK';
 
-// A user with an address of their own: the sign-in of dev mode finds them by it.
 async function createPerson(fastify, { email = `person-${uuidv7()}@${UNLISTED_DOMAIN}`, ...profile } = {}) {
   return { id: await insertUser(fastify, { ...profile, email }), email };
 }
 
-// An app whose APP_ADMIN_EMAILS lists an address for each name: unique in the database of the file, as the email of a
-// row is.
 async function openListingApp(t, names) {
   const emails = names.map((name) => `${name}-${uuidv7()}@${LISTED_DOMAIN}`);
   const fastify = await openRouteApp(t, testDb, { env: { APP_ADMIN_EMAILS: emails.join(', ') } });
@@ -158,8 +146,6 @@ async function openListingApp(t, names) {
   return { fastify, emails };
 }
 
-// Whom their next sign-in makes an admin, in no group yet: one whose row holds a listed address nobody has confirmed,
-// and one whose row holds none while an identity of theirs holds a listed one that its provider has confirmed.
 async function createCandidates(fastify, { rowEmail, identityEmail }) {
   const byRow = await createPerson(fastify, { email: rowEmail });
   const byIdentityId = await createUser(fastify);
@@ -174,7 +160,6 @@ async function createCandidates(fastify, { rowEmail, identityEmail }) {
   return [byRow.id, byIdentityId];
 }
 
-// The routes of a manager in the order one may run them all on one user: the last one deletes them.
 function listManagerRoutes(id) {
   return [
     patchUserRequest(id, { firstName: NEW_NAME }),
@@ -192,7 +177,6 @@ function readRowsOf(fastify, userId) {
   return mapSeries(ROWS_OF_USER_SQL, (sql) => readAppRows(fastify, sql, { userId }));
 }
 
-// What readRowsOf() finds of a deleted user: no row but the records they acted in.
 function leftOf(records = []) {
   return [...OWN_ROWS_SQL.map(() => []), records];
 }
@@ -231,7 +215,6 @@ async function readActions(fastify, userId) {
   return (await readAudit(fastify, userId)).map((row) => [row.action, row.actor_id]);
 }
 
-// The paths the cookies of a session were set on: a browser drops a cookie of the same name and path only.
 function readCookiePaths({ app, auth }) {
   return {
     [COOKIE.ACCESS_TOKEN]: app.apiPrefix,
@@ -368,7 +351,6 @@ describe('DELETE /api/v1/users/:id', { skip: testRedis.skip || testDb.skip }, ()
   test('deletes the user with their identities, memberships and sessions, answers 204 and records user.delete by the manager with the ids of their groups in their order: a membership they granted stays without granted_by, a record they wrote keeps them as its actor, their token gets 401, and the reads stop showing them at once', async (t) => {
     const fastify = await openRouteApp(t, testDb, { auth: LONG_MEMORY });
 
-    // The first read of a table whose version is not there yet starts it and goes to the database, caching nothing.
     await runInApp(fastify, () => invalidateCacheTables([TABLE.USERS, TABLE.USER_GROUPS]));
 
     const manager = await signInAs(fastify, [SCOPE.USERS_MANAGE, SCOPE.GROUPS_READ]);
@@ -841,9 +823,6 @@ describe('changes of users at the same moment', { skip: testRedis.skip || testDb
     const person = await createPerson(fastify);
     const device = await signIn(fastify, { userId: person.id });
 
-    // The deletion locks the row of the user, then waits for their session, which the keeper holds. The sign-in finds
-    // the user by the email without a lock and waits for that row: a lock through the entry of the email first would
-    // cross the deletion, which takes that entry once it goes on.
     await keeper.holdRow(TABLE.SESSIONS, device.sid);
 
     const deleting = send(fastify, manager, deleteUserRequest(person.id));

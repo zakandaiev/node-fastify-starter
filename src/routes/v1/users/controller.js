@@ -40,7 +40,6 @@ import { freezeDeep, omit } from '#utils/object.js';
 
 const TAGS = Object.freeze(['Users']);
 
-// The fields of a code that confirms a contact, the same for each kind of contact.
 function codeProperties(contact) {
   return {
     code: {
@@ -60,7 +59,6 @@ const CODE_EXAMPLE = Object.freeze({
   attemptsLeft: 3,
 });
 
-// The confirmation of an email by a code: the address is never null here, as the email of a user may be.
 const emailCode = freezeDeep({
   properties: {
     email: withoutNull(userSchema.properties.email),
@@ -74,13 +72,11 @@ const emailCode = freezeDeep({
   },
 });
 
-// The user a confirmation leaves, whose email is never null: it is the field of emailCode.
 const confirmedUser = freezeDeep({
   properties: omitFields(userSchema.properties, ['email']),
   example: omit(userSchema.example, ['email']),
 });
 
-// The confirmation of a phone by a code: the number is typed as people write it, with its "+", and stored in E.164.
 const phoneCode = freezeDeep({
   properties: {
     phone: phone('An international number with its "+", such as +380001234567; spaces, dots, hyphens and brackets are taken. A user carries it in E.164, as it is stored'),
@@ -94,7 +90,6 @@ const phoneCode = freezeDeep({
   },
 });
 
-// The user a confirmation of a phone leaves, whose phone is never null: it is the field of phoneCode.
 const phoneConfirmedUser = freezeDeep({
   properties: omitFields(userSchema.properties, ['phone']),
   example: omit(userSchema.example, ['phone']),

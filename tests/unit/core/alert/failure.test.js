@@ -38,8 +38,6 @@ async function openApp(t, receiver) {
   return { fastify, sink };
 }
 
-// The route fails nothing, so no hook of an error runs: what it hands over is reported as a socket reports the failure
-// of a message.
 function declareReport(fastify, errors) {
   fastify.get(REPORT_URL, async (request) => {
     errors.forEach((error) => reportFailure(request, error));

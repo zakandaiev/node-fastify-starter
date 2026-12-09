@@ -6,12 +6,11 @@ import { camelToSnakeKey } from '#utils/case.js';
 import { assertUuid } from '#utils/id.js';
 import { isFunction, isNonEmptyString } from '#utils/type.js';
 
-// The moment of the last write to the row: the mark the drain writes after a refused send loses to anything written to
-// the user since this read (markRefused() of core/notification/channels/telegram.js).
+// markRefused() of core/notification/channels/telegram.js compares it: its mark loses to anything written to the user
+// since this read.
 const CHANGED_AT_FIELD = 'updatedAt';
 
-// ACCOUNT_FIELDS, which notify() reads under the lock of the user, and the moment of the last write: a contact or a
-// mutedField of a channel outside ACCOUNT_FIELDS is never read.
+// A contact or a mutedField of a channel outside ACCOUNT_FIELDS is never read, here or by notify().
 const USER_SQL = `SELECT ${[...ACCOUNT_FIELDS, CHANGED_AT_FIELD].map((field) => camelToSnakeKey(field)).join(', ')} FROM users WHERE id = :id`;
 
 // Never locked and never cached: the drain reads the user at each send, while a flow on the user may hold the row, and a

@@ -76,7 +76,6 @@ const PROFILE_FIELDS = Object.freeze([...NAME_FIELDS, ...PREFERENCE_FIELDS, ...M
 // The status is no field of a change: a block ends the sessions, a write of the column would not.
 const MANAGED_FIELDS = Object.freeze(['email', ...NAME_FIELDS]);
 
-// A changed email changes its confirmation and its undeliverable mark too.
 const CHANGED_FIELDS = Object.freeze([
   ...MANAGED_FIELDS,
   'emailVerifiedAt',
@@ -101,8 +100,7 @@ function isLocale(value) {
   return LOCALES.includes(value);
 }
 
-// The schema of a route checks the same: a caller outside a request is held to it too. A value is stored in the form
-// it is searched and compared in, and one without a normalize as it came: the engine spells Europe/Kyiv as Europe/Kiev.
+// A field without a normalize is stored as it came: the engine spells Europe/Kyiv as Europe/Kiev.
 const FIELD_FORMS = Object.freeze({
   email: { isValid: isEmail, normalize: toValidEmail, expected: 'an email' },
   firstName: { isValid: isValidPersonName, normalize: normalizePersonName, expected: 'a name of a person' },
@@ -152,8 +150,7 @@ function readPatch(input, allowed, signature) {
   return normalizePatch(buildPatch(input, { allowed }), signature);
 }
 
-// The input only removes the avatar: a key there would let a caller name a file of somebody else. A new avatar is the
-// file the request has stored, which counts as a field of the change.
+// The input only removes the avatar: a key there would let a caller name a file of somebody else.
 function withAvatar(input, avatar, signature) {
   if (!isObject(input)) {
     return input;
@@ -194,8 +191,6 @@ async function removeAvatarFile(avatarKey) {
   return afterCommit(() => getStorage().delete(avatarKey));
 }
 
-// The manager who sets an address answers for it: a sign-in through a provider that confirms the same address signs
-// into this user.
 function applyPatch(user, patch) {
   const after = { ...user, ...patch };
 
@@ -216,8 +211,6 @@ function readChangedFields(before, after) {
   return Object.keys(diff(pick(before, CHANGED_FIELDS), pick(after, CHANGED_FIELDS)));
 }
 
-// One's own account has the routes of /me: here a manager would change their own email, which /me does not, or their
-// own status.
 function assertManagedCall({ id, actorId }, signature) {
   assertUuid(id, signature, 'a user');
   assertUuid(actorId, signature, 'the actor');
@@ -231,8 +224,6 @@ async function readHeldScopes(user) {
     : readUserScopes(user.id);
 }
 
-// Every scope the user holds, before the change and after it: otherwise managing users would switch full access on
-// or off for others. A request by an API key holds no more than the codes of its key.
 async function assertManagedBy(actor, users, request) {
   const scopes = await mapSeries(users, (user) => readHeldScopes(user));
 
@@ -317,7 +308,7 @@ async function changeStatus(user, status, { actorId, request }) {
 
 // The sessions end even when the status is blocked already: a session may have been made around a block written
 // outside this API. They end first: their marks then come right after the commit, ahead of the bumps of the cache,
-// which wait for its Redis. The API keys go with them: an unblock must not bring back a key made during the incident.
+// which wait for its Redis.
 export async function blockUser({ id, actorId, request } = {}) {
   assertManagedCall({ id, actorId }, 'blockUser({ id, actorId, request })');
 
@@ -437,13 +428,11 @@ function readEmail(email, signature) {
   return address;
 }
 
-// One's own address, confirmed and taking mail: a code would change nothing.
 function isConfirmedEmail(user, email) {
   return user.email === email && user.emailVerifiedAt !== null && user.emailUndeliverableAt === null;
 }
 
-// Under the lock of the user, one's own working contact is no change; a refusal by the daily cap of the contact type is
-// told once the transaction it ended is over.
+// A refusal by the daily cap of the contact type is told once the transaction it ended is over.
 async function issueCode({
   userId,
   contactType,
@@ -530,8 +519,6 @@ export function readEmailCode(userId) {
   return readContactCode(userId, CONTACT_TYPE.EMAIL, 'readEmailCode(userId)');
 }
 
-// The address the change leaves hears of it while it was confirmed and took mail: whoever lost the account learns of it
-// there, as a confirmed email lets its holder sign in through a provider that confirms it.
 function notifyEmailChanged(user, email, { request, now }) {
   const previous = user.emailVerifiedAt !== null && user.emailUndeliverableAt === null
     ? user.email
@@ -612,8 +599,6 @@ function isConfirmedPhone(user, phone) {
   return user.phone === phone && user.phoneVerifiedAt !== null;
 }
 
-// A number of a country config.notification.sms.callingCodes leaves out, or one no provider that is on reaches, could
-// never be sent its code: refused before one is made, with the codes of the countries the app texts.
 function assertTextablePhone(phone) {
   if (findNotificationChannel(NOTIFICATION_CHANNEL.SMS).isSendable(phone, getContext().config)) {
     return true;
@@ -629,7 +614,6 @@ function assertTextablePhone(phone) {
   });
 }
 
-// Another account may hold the same number: a phone confirms nobody's identity, it is an address for the messages alone.
 export async function sendPhoneCode({ userId, phone } = {}) {
   const signature = 'sendPhoneCode({ userId, phone })';
 
@@ -689,7 +673,7 @@ export async function confirmPhone({
 }
 
 // The fields go whether or not the contact is held, such as a link of a chat not yet used: a write of what the row holds
-// already changes no row and keeps updated_at. The caller holds the lock of the row.
+// already changes no row and keeps updated_at.
 export async function removeContactOf(user, {
   contactType,
   fields,
@@ -727,7 +711,6 @@ export async function removeContactOf(user, {
   return true;
 }
 
-// Whatever the state of the channel: a number stays removable once the app no longer texts.
 export async function removePhone({ userId, request } = {}) {
   assertUuid(userId, 'removePhone({ userId, request })', 'a user');
 

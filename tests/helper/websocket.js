@@ -49,7 +49,6 @@ const CLOSE_CODE_BYTES = 2;
 const BYTE_VALUES = 256;
 const NO_STATUS_CODE = 1005;
 
-// A length fits the 7 bits of the second byte, or a marker there tells it follows in 2 or 8 more bytes.
 const SHORT_FORM = Object.freeze({ marker: null, maxLength: 125, byteCount: 0 });
 const LENGTH_FORMS = Object.freeze([
   SHORT_FORM,
@@ -94,7 +93,6 @@ function toPayloadBytes(payload) {
     : Buffer.from(payload);
 }
 
-// A text, a Buffer, or { code, reason } for a close frame.
 export function encodeClientFrame(payload, { opcode = OPCODE.TEXT, isFinal = true } = {}) {
   const data = toPayloadBytes(payload);
   const mask = randomBytes(MASK_BYTES);
@@ -156,8 +154,6 @@ function readFrame(bytes) {
   };
 }
 
-// The frames the bytes hold whole, and the rest that waits for its end. A masked frame is unmasked as well, so what
-// encodeClientFrame() writes reads back.
 export function readServerFrames(buffer) {
   const frames = [];
   let rest = buffer;
@@ -194,7 +190,6 @@ function isAnyFrame() {
   return true;
 }
 
-// The first frame the predicate takes, received already or later. Once the connection has closed none can come.
 function nextFrame(feed, predicate = isAnyFrame, { timeoutMs = FRAME_TIMEOUT_MS } = {}) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const timer = setTimeout(() => settle(new Error(`No frame matched within ${timeoutMs} ms`)), timeoutMs);
@@ -251,8 +246,7 @@ function closeSocket(socket, closed, code, reason) {
   return closed;
 }
 
-// The WebSocket of Node, which takes headers it is given: without them it sends no Origin and no Cookie. A text frame
-// that is not a JSON object stays in "frames" as the text it came as.
+// The WebSocket of Node takes the headers it is given: without them it sends no Origin and no Cookie.
 export function openSocket(url, { headers } = {}) {
   const socket = new WebSocket(url, { headers });
   const feed = createFeed();
@@ -381,8 +375,8 @@ function toLiveConnection(connection, reader, head) {
   };
 }
 
-// A handshake by hand. A refusal resolves once the server has closed the connection, with the answer and whether the
-// server ended it with a FIN; one it leaves open fails at the deadline of openRawConnection(), as a live one held past it.
+// A refused handshake the server leaves open fails at the deadline of openRawConnection(), and so does a live one held
+// past it.
 export async function upgradeRaw(port, { path = ROOT_PATH, headers = {}, timeoutMs } = {}) {
   const handshake = toHandshakeHeaders(port, headers);
   const connection = await openRawConnection(port, { timeoutMs });

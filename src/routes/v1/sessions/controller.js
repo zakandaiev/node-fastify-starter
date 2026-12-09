@@ -57,8 +57,7 @@ export const deleteSessionSchema = createSchema(sessionSchema)
   .defaultResponses()
   .build();
 
-// Neither of them must not end everything, and both contradict each other. Not for the schema: it drops an unknown
-// parameter only after it has counted them.
+// One of the two, checked here and not by the schema: it drops an unknown parameter only after it has counted them.
 function assertOneChoice({ except, scope }) {
   if ((except === undefined) === (scope === undefined)) {
     throw new AppError(ERROR_CODE.VALIDATION_ERROR, {

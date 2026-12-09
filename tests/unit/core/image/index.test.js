@@ -45,7 +45,6 @@ const SOS_CODE = 0xDA;
 const FILL = Object.freeze([MARKER_PREFIX, MARKER_PREFIX, MARKER_PREFIX]);
 const EOI_BYTES = 2;
 
-// A scan of one component over the whole spectrum, with a stuffed 0xFF00 and a restart marker in its data.
 const SCAN = Object.freeze([
   ...FILL,
   MARKER_PREFIX, SOS_CODE, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
@@ -99,7 +98,6 @@ function toPixelRefusal(operatorValue) {
   return { refusal: { operator: FILE_CHECK.MAX_PIXELS, operatorValue } };
 }
 
-// The tags of the first IFD of an EXIF block: the pointer to the GPS IFD is one of them.
 function readMainTags(exif) {
   const tiff = exif.subarray(EXIF_HEADER_BYTES);
   const isLittleEndian = tiff.toString('latin1', 0, LITTLE_ENDIAN_MARK.length) === LITTLE_ENDIAN_MARK;
@@ -117,7 +115,6 @@ function readMainTags(exif) {
   return Array.from({ length: readShort(ifd) }, (unused, index) => readShort(ifd + IFD_COUNT_BYTES + index * IFD_ENTRY_BYTES));
 }
 
-// A real progressive JPEG of ten scans, whose EXIF description holds markers of scans that are none.
 async function createScannedJpeg() {
   const bytes = await createImage(WIDTH, HEIGHT)
     .jpeg({ progressive: true })

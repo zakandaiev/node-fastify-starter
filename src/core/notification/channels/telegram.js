@@ -5,7 +5,6 @@ import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { TABLE } from '#enums/table.js';
 import { isPositiveInteger, toNumber } from '#utils/type.js';
 
-// The key of notify({ to }) that names a chat of its own, such as the one a change of the chat leaves.
 const CONTACT_FIELD = 'telegramChatId';
 
 const MUTED_FIELD = 'isTelegramMuted';
@@ -35,8 +34,6 @@ async function markRefused({ userId, user, recipient }) {
   return query.affectedRows() > 0;
 }
 
-// No markDelivered: a marked chat gets nothing to deliver, and the mark goes when the user unblocks the bot or links a
-// chat again. No isAddressNamed either: the notice of a blocked chat names no chat, which never leaves the server.
 export const telegramChannel = Object.freeze({
   name: NOTIFICATION_CHANNEL.TELEGRAM,
   isImmediate: false,
@@ -45,8 +42,6 @@ export const telegramChannel = Object.freeze({
   isEnabled(config) {
     return listChannelProviders(config, NOTIFICATION_CHANNEL.TELEGRAM).length > 0;
   },
-  // A chat of the row's own, whatever the user has linked since; otherwise the linked chat while the bot is not blocked
-  // there: a blocked bot is refused every message, so nothing goes until the user unblocks it or links a chat again.
   readRecipient(user, address = null) {
     if (address !== null) {
       return toChatId(address);

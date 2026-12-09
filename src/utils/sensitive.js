@@ -52,7 +52,6 @@ function maskEntry(key, value, depth, walk) {
     : HIDDEN_PLACEHOLDER;
 }
 
-// An item of an array keeps the key of the array: that is the name its values go under.
 function maskItem(item, key, depth, walk) {
   const masked = maskValue(item, key, depth, walk);
 
@@ -128,9 +127,6 @@ function keepValue(value) {
   return value;
 }
 
-// replace(value, key, depth) sees every value before it is walked and returns what to walk instead: the plain
-// form of a class instance, a masked text, or OMIT_VALUE to leave the entry out. The root has depth 0 and no key.
-// Only plain objects and arrays are walked.
 export function maskSensitiveDeep(value, { replace = keepValue } = {}) {
   const masked = maskValue(value, undefined, 0, { replace, seen: new WeakSet(), cut: new WeakSet() });
 

@@ -33,29 +33,24 @@ export function createUploadConfig(env = {}) {
       // A key never changes its content: a browser may keep the file for good.
       maxAge: '365d',
 
-      // The life of a signed address of a file in S3: SigV4 signs one for 7 days at most.
+      // SigV4 signs an address for 7 days at most.
       urlTtl: '7d',
 
       // One call to S3, its body included: a file of maxFileSize must get through within it.
       timeout: '30s',
     },
 
-    // The ceilings of every route: a process holds at most maxActiveFiles files of maxFileSize in memory, and
-    // config.app.requestTimeout must carry maxTotalSize over a slow mobile link.
+    // A process holds at most maxActiveFiles files of maxFileSize in memory, and config.app.requestTimeout must carry
+    // maxTotalSize over a slow mobile link.
     maxFileSize: '10MB',
     maxTotalSize: '10MB',
 
-    // The most of a form the parser reads, the parts it drops included: a longer one is answered 413, once the rest of
-    // its body has been read and dropped.
     maxBodySize: '12MB',
 
-    // The header of a part, with the name of its field and of its file: the parser keeps it beside the part.
     maxPartHeaderSize: '2KB',
 
-    // The text fields and the files of one body together: a body with more is answered 413.
     maxParts: 50,
 
-    // The files a process reads, decodes and stores at once: one more is answered 503 once its body is read.
     maxActiveFiles: 3,
 
     avatarMaxSize: '5MB',

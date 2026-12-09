@@ -58,7 +58,6 @@ function readProfileFiles(uploadConfig) {
   });
 }
 
-// A code goes by email: without the settings of the channel the routes are not there, and their 404 tells a frontend so.
 function useEmailRoutes(fastify) {
   const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
 
@@ -67,8 +66,6 @@ function useEmailRoutes(fastify) {
   fastify.put('/me/email', { schema: putEmailSchema, security: { auth: true, rateLimit: contactCheck } }, putEmail);
 }
 
-// As those of the email, by SMS. The removal stays without the channel: a stored number must not outlive the user's wish.
-// Every SMS is paid for and an account costs nothing: a code goes with a captcha too.
 function usePhoneRoutes(fastify) {
   const { contactCode, contactCheck } = fastify.config.rateLimit.routes;
 
@@ -80,7 +77,6 @@ function usePhoneRoutes(fastify) {
   fastify.put('/me/phone', { schema: putPhoneSchema, security: { auth: true, rateLimit: contactCheck } }, putPhone);
 }
 
-// A chat is linked through the bot, as a number through SMS: the unlink stays without it.
 function useTelegramRoutes(fastify) {
   const { contactCode } = fastify.config.rateLimit.routes;
 

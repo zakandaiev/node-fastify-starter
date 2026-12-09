@@ -17,7 +17,6 @@ import { USER_STATUS } from '#enums/user-status.js';
 import { isPast, toDate } from '#utils/date.js';
 import { isFunction, isNonEmptyString, isObject } from '#utils/type.js';
 
-// Why a row was cancelled, as its last_error keeps it; a refusal of the recipient keeps the reason of its channel.
 export const NOTIFICATION_CANCEL_REASON = Object.freeze({
   USER_GONE: 'user-gone',
   USER_BLOCKED: 'user-blocked',
@@ -28,7 +27,6 @@ export const NOTIFICATION_CANCEL_REASON = Object.freeze({
   REPLACED: 'replaced',
 });
 
-// A payload that names its end, such as that of a code, is of no use later: a row retried past it is cancelled, not sent.
 const EXPIRES_AT_FIELD = 'expiresAt';
 
 const MARK_FAILED_MESSAGE = 'The undeliverable mark of a contact could not be written: the next send writes it';
@@ -110,8 +108,8 @@ function markDelivered(channel, marked) {
     : false;
 }
 
-// The provider that took the message and its id for it, from a channel with providers; null from the others. An id its
-// column cannot hold is left out: the message has gone, and a record that fails on it would have the row sent again.
+// An id its column cannot hold is left out: the message has gone, and a record that fails on it would have the row sent
+// again.
 function readDelivery(sent) {
   if (!isObject(sent) || !isNonEmptyString(sent.provider)) {
     return null;
@@ -174,15 +172,13 @@ function renderRow(row, user) {
   });
 }
 
-// A template that throws is a temporary failure, which the drain retries: the next release may fix it. The report of an
-// attempt whose outcome was unknown may come before the retry: what it says reached the recipient is not sent again.
+// The report of an attempt whose outcome was unknown may come before the retry: what it says reached the recipient is
+// not sent again.
 async function processRow(row) {
   if (row.deliveredAt) {
     return { status: OUTBOX_OUTCOME.SUCCESS, delivery: null };
   }
 
-  // As the user is at the moment of the send, not as notify() found them: blocked, unconfirmed or muted meanwhile, they
-  // get nothing.
   const user = await findNotifiedUser(row.userId);
 
   if (user === null) {
@@ -225,7 +221,6 @@ async function processRow(row) {
   });
 }
 
-// One for each worker process: the drain holds the rows that were sent and not recorded yet.
 export function createNotificationDrain() {
   return createOutboxDrain(OUTBOX_QUEUE.NOTIFICATIONS, { readFilter, processRow });
 }

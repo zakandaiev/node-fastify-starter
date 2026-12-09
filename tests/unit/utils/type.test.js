@@ -29,7 +29,6 @@ const NOT_OBJECTS = [null, undefined, 0, 1, '', 'text', true, Symbol('sample'), 
 
 const PROTO_KEY = '__proto__';
 
-// The key with its first character escaped, as a page may send it: JSON.parse decodes it to the same key.
 const ESCAPED_PROTO_KEY = `\\u${PROTO_KEY.charCodeAt(0).toString(16).padStart(4, '0')}${PROTO_KEY.slice(1)}`;
 
 describe('isArray', () => {

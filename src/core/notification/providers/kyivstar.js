@@ -40,8 +40,7 @@ const TOKEN_SERVICE = 'sms-kyivstar-token';
 const INVALID_RECIPIENT_CODE = 1002001;
 const INVALID_RECIPIENT_REASON = 'invalid-recipient';
 
-// A message of one segment and one that is of no use later: the gateway refuses a longer text rather than bill two, and
-// drops a message its life has passed.
+// The gateway refuses a longer text rather than bill two segments.
 const MAX_SEGMENTS = 1;
 const TTL_SECONDS = Object.freeze({ min: 1, max: 86400 });
 
@@ -93,7 +92,6 @@ function postMessage(token, {
   });
 }
 
-// The number goes without its "+": the gateway reads 380XXXXXXXXX.
 async function send(message, recipient, { settings, config, expiresAt }) {
   const call = {
     message,
@@ -108,7 +106,6 @@ async function send(message, recipient, { settings, config, expiresAt }) {
   return { providerMessageId: isNonEmptyString(parsed?.msgId) ? parsed.msgId : null };
 }
 
-// A 401 here has outlived a fresh token: the credentials need a person.
 function classifyRefusal(refusal) {
   if (isRefusalByServer(refusal)) {
     return classifyServerRefusal(refusal);
@@ -129,7 +126,6 @@ function classify(error) {
     : classifyWayFailure(error);
 }
 
-// No webhook: the gateway posts its reports to one address of the account, set in its portal, unsigned.
 export const kyivstarProvider = Object.freeze({
   id: NOTIFICATION_PROVIDER.KYIVSTAR,
   channel: NOTIFICATION_CHANNEL.SMS,

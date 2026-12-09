@@ -54,8 +54,6 @@ function notFound() {
   return new AppError(ERROR_CODE.NOT_FOUND_ERROR);
 }
 
-// Holding all a group grants, before and after the change, keeps managing groups from being full access. A request by an
-// API key holds no more than the codes of its key: a key of groups:manage would give a group what its user holds.
 function assertHeldBy(actor, groups, request) {
   return assertActorHolds(actor, {
     requirement: MANAGE_REQUIREMENT,
@@ -70,7 +68,6 @@ function assertUnreserved(before, after) {
   }
 }
 
-// The admin group is the way back in: it keeps its slug and its full access.
 function assertUnprotected(before, after) {
   const isKept = after !== null
     && after.slug === before.slug
@@ -317,8 +314,6 @@ export async function addMember({
   }, SESSION_TRANSACTION);
 }
 
-// A group of the system with full access keeps an active member: it is the way back in once the other groups with
-// full access are gone, which a holder of full access from one of them could do after emptying it.
 async function assertNotLastAdmin(group, member) {
   const isLast = group.isSystem
     && group.isSuperadmin

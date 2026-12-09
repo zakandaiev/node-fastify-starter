@@ -22,7 +22,6 @@ const WAKE_FAILED_MESSAGE = 'A wake of the streams failed';
 const CONNECTION_FAILED_MESSAGE = 'A connection failed to write or to end';
 const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
 
-// What a read of the catch-up gives once the close has begun: the catch-up stops, and the read left behind ends unheard.
 const CLOSED = Symbol('closed');
 
 const CONNECTION_METHODS = Object.freeze(['pull', 'beat', 'lacks', 'end', 'destroy']);
@@ -89,7 +88,6 @@ function readSchedule(state, connection) {
   return state.schedules.get(connection);
 }
 
-// A process past its caps refuses the newcomer: an eviction of the oldest would let two pages push each other out for good.
 function assertRoom(state, userId) {
   const { realtime } = state.config;
 
@@ -141,7 +139,6 @@ function remove(state, connection) {
   return true;
 }
 
-// A pull runs in the context of the request that opened its stream, and never rejects: whatever fails is logged there.
 async function pullSafely(connection) {
   try {
     return await runInContext(connection.context, () => connection.pull());
@@ -186,7 +183,6 @@ function runPending(state, connection) {
   return true;
 }
 
-// Resolves with the number of rows sent by the pull that serves it.
 function requestPull(state, connection) {
   if (!state.all.has(connection)) {
     return Promise.resolve(0);
@@ -209,8 +205,7 @@ function requestPull(state, connection) {
   return deferred.promise;
 }
 
-// The first pull of a stream sets its cursor and runs as any other: a wake that comes meanwhile waits for it. A failure
-// leaves the hub, and reaches the request.
+// The first pull of a stream sets its cursor and runs as any other: a wake that comes meanwhile waits for it.
 async function open(state, connection, firstPull) {
   assertConnection(connection);
 
@@ -238,9 +233,8 @@ async function open(state, connection, firstPull) {
   }
 }
 
-// A member reads no feed, as a socket. The hub calls its beat, end and destroy synchronously and catches only what they
-// throw: async work they start is the member's to guard, and its closed must never reject, or the close fails before
-// it cuts the rest.
+// The hub calls beat, end and destroy of a member synchronously and catches only what they throw: async work they start
+// is the member's to guard, and its closed must never reject, or the close fails before it cuts the rest.
 function join(state, member) {
   assertMember(member);
 
@@ -279,7 +273,6 @@ function endSession(state, sid, code) {
   return true;
 }
 
-// A connection that fails must not keep the others from their turn.
 function runGuarded(connection, method) {
   try {
     connection[method]();
@@ -311,7 +304,6 @@ function groupByFeed(connections) {
   return groups;
 }
 
-// The connections a row is missing from: one pull of each is enough, a pull reads all that is new.
 function findLacking(users, rows) {
   const lacking = new Map();
 
@@ -351,8 +343,6 @@ function catchUpFeed(state, feed, users, windowMs) {
   return mapSeries(batches, (userIds) => catchUpBatch(state, feed, users, { userIds, windowMs }));
 }
 
-// A row a stream lacks at the look is pulled at once. Its wake may only be late, behind the other callbacks of its
-// commit, so the line tells of rows found, not of wakes lost.
 async function catchUp(state, windowMs) {
   const groups = groupByFeed(listStreams(state));
   const counts = await mapSeries([...groups.entries()], ([feed, users]) => catchUpFeed(state, feed, users, windowMs));
@@ -442,9 +432,6 @@ async function forgetWhenClosed(unclosed, connection) {
   return true;
 }
 
-// Every stream gets a hint of its own to come back later than its usual delay: the streams of the process come back
-// spread out, to another process. What left the hub before the close is waited for beside what it ends, and what has
-// not closed by closeTimeout is cut.
 async function closeOnce(state) {
   state.isClosing = true;
   state.ending.end();
@@ -485,9 +472,6 @@ function close(state) {
   return state.closing;
 }
 
-// The streams of a process, whatever feeds they read, and its members, which read none: their caps, the scheduling of
-// their reads, the limit of those reads on the pool, the heartbeat, the catch-up and the close. What a stream is and
-// how it writes is its own.
 export function createRealtimeHub({ config, log } = {}) {
   if (!isObject(config?.realtime) || !isFunction(log?.warn)) {
     throw new TypeError('createRealtimeHub({ config, log }) requires the result of createConfig() and a logger');

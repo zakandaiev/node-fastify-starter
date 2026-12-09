@@ -20,7 +20,6 @@ import fp from 'fastify-plugin';
 
 const STORAGE_MESSAGE = 'Uploaded files are stored';
 
-// Multipart is taken on a route with "files" alone, as a form of a webhook is on the route of that webhook.
 async function readForm(request) {
   const options = request.routeOptions.config[FILE_OPTIONS];
 

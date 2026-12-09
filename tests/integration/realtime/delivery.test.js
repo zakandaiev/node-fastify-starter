@@ -49,10 +49,8 @@ const STREAM_URL = `${NOTIFICATIONS_URL}/stream`;
 const CAUGHT_UP_MESSAGE = 'The catch-up of the streams found rows they lacked: their wakes were late or lost';
 const UNREADABLE_MESSAGE = 'A wake of the streams cannot be read';
 
-// A look of the catch-up a test can wait for, far enough from the next one for the pull it asks for to end in between.
 const QUICK_CATCH_UP = Object.freeze({ catchUpInterval: '1s' });
 
-// Nothing is sent: the settings of SMTP only turn the email channel on, and no worker runs beside the apps.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
@@ -72,10 +70,8 @@ const LINKED = freezeDeep({
 
 const ROLLBACK_MESSAGE = 'The event failed after notify()';
 
-// What no process of this version writes on the bus: a text, the id of a user in capitals, an id inside JSON, nothing.
 const JUNK_WAKES = Object.freeze(['not-a-user', uuidv7().toUpperCase(), JSON.stringify({ userId: uuidv7() }), '']);
 
-// The keys and the channels of one test, under those of the file: the apps of other tests do not hear its wakes.
 function createKeyPrefix() {
   return `${testRedis.keyPrefix}${uuidv7()}:`;
 }
@@ -99,8 +95,6 @@ async function signInUser(fastify, profile = {}) {
   return { userId, device: await signIn(fastify, { userId }) };
 }
 
-// As a page opens it, with the cookie of its session, on a connection of its own that goes when the test ends: the
-// answer, and its body read as it comes.
 async function openStream(t, fastify, device, headers = {}) {
   const controller = new AbortController();
 
@@ -122,7 +116,6 @@ function webOf(userId, notification = WELCOME) {
   return { to: { userId }, ...notification, channels: [NOTIFICATION_CHANNEL.WEB] };
 }
 
-// Inside a transaction: the id of the web row it writes.
 async function notifyWeb(userId, notification) {
   const [{ id }] = await notify(webOf(userId, notification));
 
@@ -149,7 +142,6 @@ async function readListItem(fastify, device, id) {
   return response.json().data.find((item) => item.id === id);
 }
 
-// A client of its own on the bus of the test: every wake it carries, in order.
 function listenToWakes(t, keyPrefix) {
   const wakes = [];
   const { redis } = testRedis.open({ redis: { keyPrefix } });
@@ -160,8 +152,8 @@ function listenToWakes(t, keyPrefix) {
   return wakes;
 }
 
-// The wakes so far, ended by a mark the process publishes after them: Redis passes on what one connection publishes in
-// order, so a wake the process published before has come by the time the mark has.
+// Redis passes on what one connection publishes in order: a wake the process published before the mark has come by
+// the time the mark has.
 async function takeWakes(fastify, wakes) {
   const mark = uuidv7();
 
@@ -171,7 +163,6 @@ async function takeWakes(fastify, wakes) {
   return wakes.slice(0, wakes.indexOf(mark));
 }
 
-// As the worker builds its context: the database and Redis, and no hub of streams.
 async function openWorkerContext(t, keyPrefix) {
   const pool = testDb.open({}, t);
   const { redis } = testRedis.open({ redis: { keyPrefix } });
@@ -182,8 +173,8 @@ async function openWorkerContext(t, keyPrefix) {
   return createContext({ ...pool.context, redis });
 }
 
-// Each line counts what one look of the catch-up found missing. A look that comes before the pull it asked for has
-// ended finds the same rows again: a slow pull may add a line just like it.
+// A look of the catch-up that comes before the pull it asked for has ended finds the same rows again: a slow pull may
+// add a line just like it.
 function assertCaughtUp(sink, realtime) {
   const lines = findLogLines(sink, CAUGHT_UP_MESSAGE).map((line) => pick(line, ['level', 'realtime']));
   const expected = { level: LOG_LEVEL.INFO, realtime };

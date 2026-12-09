@@ -106,7 +106,6 @@ async function useHealth(fastify) {
     config: { isPressureExempt: true },
   }, getLive);
 
-  // Under both: a process under pressure is not ready, and a probe of the own network is outside the limiter anyway.
   fastify.get(`${healthPrefix}${READY_PATH}`, {
     schema: toReadySchema(registry.names),
     security: { auth: false },

@@ -61,7 +61,6 @@ export const RESERVED_ROUTE_NAMES = Object.freeze(Object.values(AUTH_ROUTE));
 // Up to the length of user_identities.provider.
 const ID_REGEXP = /^[a-z][a-z0-9-]{0,31}$/;
 
-// The flow sets them itself: given by a record, they would change what the sign-in asks for or where it comes back.
 const FLOW_PARAMS = Object.freeze([
   'response_type',
   'client_id',
@@ -102,10 +101,9 @@ const SIGNING_CREDENTIALS = Object.freeze(['teamId', 'keyId', 'privateKey']);
 // Apple names a team and a key by ten upper-case letters and digits.
 const SIGNING_ID_REGEXP = /^[A-Z0-9]{10}$/;
 
-// A bundle id of Apple: letters, digits and "-" in parts parted by dots.
 const BUNDLE_ID_REGEXP = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 
-// The lengths of provider_tokens.client_id and refresh_token: a token that would not fit is not kept.
+// The lengths of provider_tokens.client_id and refresh_token.
 const CLIENT_ID_MAX_LENGTH = 255;
 const GRANT_TOKEN_MAX_LENGTH = 1024;
 
@@ -120,7 +118,7 @@ const TOKEN_TYPE_HINT = 'refresh_token';
 const FORM_SPACE = '+';
 const QUERY_SPACE = '%20';
 
-// RFC 7636 §4.1: what the verifier of a client is made of, and how long it is.
+// RFC 7636 §4.1.
 export const CODE_VERIFIER_MIN_LENGTH = 43;
 export const CODE_VERIFIER_MAX_LENGTH = 128;
 export const CODE_VERIFIER_REGEXP = new RegExp(`^[A-Za-z0-9._~-]{${CODE_VERIFIER_MIN_LENGTH},${CODE_VERIFIER_MAX_LENGTH}}$`);
@@ -132,7 +130,7 @@ const JWT_SEPARATOR = '.';
 const JWT_PART_COUNT = 3;
 const JWT_PAYLOAD_INDEX = 1;
 
-// RFC 6749 §5.2. Nothing else of an answer goes into an error: error_description and the body are the provider's text.
+// RFC 6749 §5.2.
 const OAUTH_ERROR_REGEXP = /^[\x20\x21\x23-\x5b\x5d-\x7e]+$/;
 const OAUTH_ERROR_MAX_LENGTH = 64;
 
@@ -141,8 +139,6 @@ const OAUTH_ERROR_MAX_LENGTH = 64;
 const SUBJECT_REGEXP = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/;
 const SUBJECT_MAX_LENGTH = 255;
 
-// The check a failed exchange names: on the UpstreamError of the answer, or in the cause of AUTHENTICATION_ERROR for the
-// nonce.
 const CHECK = Object.freeze({
   JSON: 'json',
   ERROR: 'error',
@@ -194,7 +190,6 @@ function isOptional(value, isValid) {
   return value === undefined || isValid(value);
 }
 
-// A key of another name would be a typo, and its claim would be left unread without a word.
 function assertClaims(claims, label) {
   const isValid = isObject(claims)
     && Object.keys(claims).every((key) => CLAIM_KEYS.includes(key))
@@ -207,7 +202,6 @@ function assertClaims(claims, label) {
   }
 }
 
-// The address of the picture comes from the provider: it and each of its redirects must stay on these hosts.
 function assertPictureHosts({ claims, pictureHosts }, label) {
   const isPictureRead = claims.picture !== undefined;
 
@@ -301,7 +295,7 @@ function isSigningKeySet(provider) {
     && decodeSigningKey(provider.privateKey, JWT_ALGORITHM.ES256) !== null;
 }
 
-// The client id needs the key that signs its secret; the key alone serves the apps of config.oauth.appleNative.
+// The key alone serves the apps of config.oauth.appleNative.
 function assertSigningKey(provider, label) {
   const names = toCredentialEnvNames(provider.id);
   const keyNames = `${names.teamId}, ${names.keyId} and ${names.privateKey}`;
@@ -328,7 +322,6 @@ function assertSigningKey(provider, label) {
   }
 }
 
-// A client id is written beside the token of a grant to revoke.
 function assertCredentials(provider, label) {
   if (isSignedSecret(provider)) {
     assertSigningKey(provider, label);
@@ -349,7 +342,6 @@ function assertFlags(provider, label) {
   }
 }
 
-// Without openid a provider of OIDC issues no id_token; one that issues it anyway says so, and asks for no openid.
 function assertScope({ scope, isOpenidOmitted = false }, label) {
   const scopes = isString(scope)
     ? scope.split(SCOPE_SEPARATOR)
@@ -386,7 +378,6 @@ function assertClientSecretJwt({ clientSecretJwt }, label) {
   return true;
 }
 
-// The form exists for a provider that posts its answer alone; a path names a key of the JSON at each dot.
 function assertFormName({ formName, responseMode }, label) {
   if (formName === undefined) {
     return false;
@@ -458,7 +449,6 @@ function assertUniqueIds(providers) {
   }
 }
 
-// A success path inside the pages of signing in and out would end every sign-in on one of them, a sign-out included.
 function assertPaths(oauthConfig) {
   const key = PATH_KEYS.find((name) => !isSafeRedirectPath(oauthConfig[name]));
 
@@ -475,8 +465,6 @@ export function findProvider(oauthConfig, id) {
   return oauthConfig.providers.find((provider) => provider.id === id) ?? null;
 }
 
-// A Mini App proves the Telegram id alone. Each of its sign-ins writes the email of the identity it shares with the
-// record, as none: a record that reads one would lose it, and a confirmed email decides the admin grant and the merges.
 function assertMiniApp(oauthConfig) {
   const { miniApp } = oauthConfig;
 
@@ -503,7 +491,6 @@ function assertMiniApp(oauthConfig) {
   return true;
 }
 
-// A deep link is compared as it is written: one the app spells otherwise is not the one it registered.
 function assertNative({ native }) {
   if (!isObject(native) || findUnknownKey(native, NATIVE_KEYS) !== undefined) {
     throw new TypeError(`config.oauth requires native to be { ${NATIVE_KEYS.join(', ')} }`);
@@ -527,12 +514,10 @@ function isBundleId(value) {
   return isString(value) && value.length <= CLIENT_ID_MAX_LENGTH && BUNDLE_ID_REGEXP.test(value);
 }
 
-// Every signing credential of the record, which signs the client secret of an app too.
 export function hasSigningKey(provider) {
   return isSignedSecret(provider) && SIGNING_CREDENTIALS.every((key) => isNonEmptyString(provider[key]));
 }
 
-// The apps of the sheet of Sign in with Apple are more clients of one record, whose key signs the secret of each.
 function assertAppleNative(oauthConfig) {
   const { appleNative } = oauthConfig;
 
@@ -549,7 +534,6 @@ function assertAppleNative(oauthConfig) {
     throw new TypeError('config.oauth.appleNative requires bundleIds to be a list of distinct bundle ids, such as com.example.app: letters, digits and "-" in parts parted by dots');
   }
 
-  // No app, no sign-in of an app: a config without the record of Apple has none.
   if (!bundleIds.length) {
     return false;
   }
@@ -574,7 +558,6 @@ function assertAppleNative(oauthConfig) {
   return true;
 }
 
-// At the start of the auth routes: a provider set up wrong would show itself only to the first user it fails.
 export function assertOauthConfig(oauthConfig) {
   if (!isObject(oauthConfig) || !isArray(oauthConfig.providers)) {
     throw new TypeError('assertOauthConfig(oauthConfig) requires config.oauth with its list of providers');
@@ -591,7 +574,6 @@ export function assertOauthConfig(oauthConfig) {
   return true;
 }
 
-// The secret of the client: the text env gives, or the key that signs one for each call.
 export function hasClientSecret(provider) {
   return isSignedSecret(provider)
     ? hasSigningKey(provider)
@@ -634,15 +616,13 @@ function isPkce(provider) {
   return provider.isPkceSupported !== false;
 }
 
-// The S256 of the verifier binds the code to its flow: as the challenge of PKCE, or as the nonce the id_token of a
-// provider without PKCE carries back, which the verifier of the flow cookie alone reproduces.
 function readBindingParams(provider, challenge) {
   return isPkce(provider)
     ? { code_challenge: challenge, code_challenge_method: CHALLENGE_METHOD }
     : { nonce: challenge };
 }
 
-// The parameters of the flow go last and replace any of the same name: RFC 7636 S256, a verifier of 43 characters.
+// The parameters of the flow go last and replace any of the same name.
 export function createAuthorization(provider, { redirectUri } = {}) {
   assertEnabledProvider(provider, AUTHORIZATION_SIGNATURE);
 
@@ -682,7 +662,6 @@ function describeCall(provider, url = provider.tokenUrl) {
   };
 }
 
-// A JWT for each call, signed for the client it authenticates: its iat is the clock of the call.
 function signClientSecret(provider, clientId) {
   const { audience, ttl } = provider.clientSecretJwt;
   const issuedAt = toUnixSeconds(nowUtc());
@@ -700,7 +679,6 @@ function signClientSecret(provider, clientId) {
   });
 }
 
-// The client a call authenticates as: the one of the record, or an app of its team, whose secret the same key signs.
 function readClientCredentials(provider, clientId = provider.clientId) {
   return {
     clientId,
@@ -727,7 +705,6 @@ function writeClientFields(provider, client) {
   };
 }
 
-// The code of an app has no redirect_uri, and a provider without PKCE takes no verifier.
 function writeTokenForm(provider, {
   client,
   code,
@@ -776,7 +753,6 @@ function readTokenAnswer(call, { status, text, durationMs }) {
     providerError: readProviderError(answer?.error),
   };
 
-  // The code is spent, expired or not ours: the user signs in again, and the failure is no fault to alert on.
   if (answer?.error === INVALID_GRANT) {
     throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, { cause: toRefusal(details) });
   }
@@ -859,8 +835,8 @@ function readIdTokenClaims(provider, { answer, details }, clientId) {
   return claims;
 }
 
-// A nonce of another value is a code of another flow, as invalid_grant is for PKCE, and so is none at all: whoever starts
-// a flow can take the nonce out of its authorization request. Neither is a fault to alert on.
+// A nonce of another value is a code of another flow, and so is none at all: whoever starts a flow can take the nonce
+// out of its authorization request.
 function assertNonce(claims, nonce) {
   if (nonce !== null && !(isString(claims.nonce) && timingSafeEqual(claims.nonce, nonce))) {
     throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR, { cause: { check: CHECK.NONCE } });
@@ -869,8 +845,6 @@ function assertNonce(claims, nonce) {
   return true;
 }
 
-// What revokes the grant of a deleted user: the refresh token of the exchange and the client it was issued to. A token
-// that would not fit its column keeps nothing, as none does.
 function readGrant(provider, answer, clientId) {
   const token = answer.refresh_token;
   const isKept = provider.revocationUrl !== undefined
@@ -911,9 +885,6 @@ async function redeemCode(provider, {
   return { claims, grant: readGrant(provider, answered.answer, client.clientId) };
 }
 
-// Resolves with { claims, grant }: the claims of the id_token, and the grant a deleted user's revocation needs, or null.
-// invalid_grant in any status and a nonce of another flow are AUTHENTICATION_ERROR; any other refusal and an answer that
-// fails a check is UPSTREAM_ERROR with an UpstreamError that names the call, its status and the check.
 export async function exchangeCode(provider, { code, verifier, redirectUri } = {}) {
   assertEnabledProvider(provider, EXCHANGE_SIGNATURE);
 
@@ -938,8 +909,6 @@ export async function exchangeCode(provider, { code, verifier, redirectUri } = {
   });
 }
 
-// The code the sheet of an app got for that app, which it exchanges as that app: no redirect, no PKCE and no nonce of a
-// flow of ours; the id_token is for that app, and so is its grant.
 export async function exchangeAppCode(provider, { code, clientId } = {}) {
   if (!hasSigningKey(provider)) {
     throw new TypeError(`${APP_EXCHANGE_SIGNATURE} requires the record of a provider with the key that signs its client secret`);
@@ -952,8 +921,7 @@ export async function exchangeAppCode(provider, { code, clientId } = {}) {
   return redeemCode(provider, { client: readClientCredentials(provider, clientId), code });
 }
 
-// RFC 7009 §2.2: a token revoked now and one that was no longer valid both answer 200. Another status rejects with
-// UPSTREAM_ERROR, whose UpstreamError names the OAuth error of the answer.
+// RFC 7009 §2.2: a token revoked now and one that was no longer valid both answer 200.
 export async function revokeGrant(provider, { clientId, token } = {}) {
   if (!isObject(provider) || !isSecureWebUrl(provider.revocationUrl) || !hasClientSecret(provider)) {
     throw new TypeError(`${REVOKE_SIGNATURE} requires the record of a provider with a revocationUrl and the secret of its client`);
@@ -1016,7 +984,6 @@ function readName(claims, names) {
     .find((name) => name !== null) ?? null;
 }
 
-// The picture is copied from what its address gives.
 export function toValidPictureUrl(value) {
   return isString(value) && value.length <= URL_MAX_LENGTH && isSecureWebUrl(value)
     ? value
@@ -1043,9 +1010,8 @@ export function listPictureUrls(provider, { pictureUrl, size } = {}) {
     : [resized, pictureUrl];
 }
 
-// The claims are kept as they came, for the profile of the identity. A name given beside them, as Apple posts one with
-// the code of the first consent and the sheet of an app hands one over, fills only what the claims leave empty: nobody
-// signs it.
+// A name given beside the claims, as Apple posts one with the code of the first consent and the sheet of an app hands
+// one over, fills only what the claims leave empty: nobody signs it.
 export function readProviderProfile(provider, claims, { firstName = null, lastName = null } = {}) {
   if (!isObject(provider?.claims) || !isObject(claims)) {
     throw new TypeError('readProviderProfile(provider, claims, { firstName, lastName }) requires the record of a provider and the claims exchangeCode() gave');
@@ -1071,9 +1037,6 @@ function readFormPath(value, path) {
     : getPath(value, path);
 }
 
-// The name a provider posts beside its code, as JSON in a field of the form of its callback, read by the paths of its
-// record: { firstName, lastName }, each a name or null. Null for a provider that posts none and for a field that is no
-// JSON object.
 export function readFormName(provider, form) {
   if (!isObject(provider)) {
     throw new TypeError('readFormName(provider, form) requires the record of a provider and the form its callback took');

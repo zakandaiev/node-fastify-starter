@@ -47,7 +47,6 @@ async function createApp(t) {
   return fastify;
 }
 
-// The body as the handler gets it: after the validator has dropped, checked and filled what it does.
 async function patchAll(t, body, payloads) {
   const fastify = await createApp(t);
 

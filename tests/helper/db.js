@@ -30,18 +30,13 @@ const DATABASE_ENV_KEYS = Object.freeze([
 const LOOPBACK = '127.0.0.1';
 export const ACCOUNT_HOST = '%';
 
-// What a statement on the database of createDownDb() fails with: the proof that a call has reached the database.
 export const REFUSED_CONNECTION_CODE = 'ECONNREFUSED';
 
 // Few on purpose: the files of the tests share the connections of one server.
 export const SMALL_POOL = Object.freeze({ connectionLimit: 2 });
 
-// The warning of withTransaction({ retry: true }) in src/core/db/transaction.js before it runs the transaction once
-// more: a test that expects no crossing of locks finds no such line.
 export const RETRY_MESSAGE = 'Database transaction is run again after a lock conflict';
 
-// A statement the server has listed for this long waits for a row of another transaction. A test would also pass with
-// one that is only slow: what it lets go on then is the same.
 const BLOCKED_MS = 100;
 
 const SESSIONS_SQL = `
@@ -62,24 +57,18 @@ const DROP_LOCK_WAIT_SECONDS = 5;
 
 const SKIPPED_TEST_NAME = 'integration tests on MariaDB';
 
-// The name carries the moment it was made: a UUIDv7 with underscores, since a dash needs quoting everywhere.
 export function createDatabaseName(id = uuidv7()) {
   return `${DATABASE_PREFIX}${id.replaceAll('-', '_')}`;
 }
 
-// What a killed run leaves behind and the next one sweeps: the databases of the test files, the accounts made
-// for them (named the same way) and the databases "verify" builds beside the one it checks. The last are named
-// by the prefix of the test file when a pool of the tests runs it, and by the prefix of the config when a process does.
 function listStalePrefixes() {
   return [DATABASE_PREFIX, createTestConfig().db.migrationReferencePrefix];
 }
 
-// For LIKE and for GRANT alike: an underscore stands for itself, and anything may follow the prefix.
 export function toLikePattern(prefix) {
   return `${prefix.replaceAll('_', '\\_')}%`;
 }
 
-// The UUIDv7 a name ends with, its underscores dashes again, or null for a name the tests did not make.
 export function readDatabaseId(name) {
   return name.startsWith(DATABASE_PREFIX) && name.length >= DATABASE_PREFIX.length + ID_LENGTH
     ? name.slice(-ID_LENGTH).replaceAll('_', '-')
@@ -91,7 +80,6 @@ function isStale(name) {
     && isStaleId(name.slice(-ID_LENGTH).replaceAll('_', '-'));
 }
 
-// Not through createDb(): a broken driver must not break the setup of its own tests.
 export function connectAdmin(env = createTestEnv()) {
   return createConnection({
     host: env.APP_DATABASE_HOST,
@@ -130,8 +118,6 @@ async function listStale(connection, sql) {
   return results.flatMap(([rows]) => rows.map((row) => row.name)).filter((name) => isStale(name));
 }
 
-// Resolves with the names it has dropped: one that could not be dropped must not fail the test file that
-// only cleans up on its way.
 export async function dropStaleDatabases(connection) {
   const stale = await listStale(connection, 'SELECT schema_name AS name FROM information_schema.schemata WHERE schema_name LIKE ?');
   const results = await Promise.allSettled(stale.map((name) => dropDatabase(connection, name)));
@@ -150,9 +136,7 @@ export async function dropStaleAccounts(connection) {
   return stale.filter((user, index) => results[index].status === 'fulfilled');
 }
 
-// An account that may do anything in the databases it is given and nothing elsewhere, as the account of an app
-// in production: every other test connects as root, which no refusal of the server ever meets. In a pattern
-// "_" and "%" stand for any characters unless escaped; "limit" is written as in CREATE USER ... WITH.
+// In a pattern "_" and "%" stand for any characters unless escaped.
 async function createAccount(env, patterns, limit) {
   const account = { APP_DATABASE_USER: createDatabaseName(), APP_DATABASE_PASSWORD: randomToken() };
   const limitClause = limit
@@ -179,9 +163,6 @@ async function countSessions(pool, ids) {
   return total;
 }
 
-// How many of the sessions are still on the server: 0 once all of them have left, however long it takes
-// within the deadline. "pool" is what open() returns; the sessions are named by CONNECTION_ID().
-// With "checks" of 0 it counts at once.
 export async function countSessionsLeft(pool, ids, checks) {
   try {
     await waitFor(async () => (await countSessions(pool, ids)) === 0, 'the sessions to leave the server', checks);
@@ -192,9 +173,6 @@ export async function countSessionsLeft(pool, ids, checks) {
   }
 }
 
-// The ids of the sessions of other connections that run a statement with "mark" in its text, once the server lists
-// "count" of them. Among the sessions of one database, the one of the pool unless another is named: test files run side
-// by side on one server. With a state, a session must be in it too; with blockedMs, listed for longer than that.
 function findSessions(pool, {
   mark,
   count = 1,
@@ -220,21 +198,17 @@ async function findSession(pool, criteria, what) {
   return id;
 }
 
-// The session of another connection that is running a statement with "mark" in its text, once the server
-// lists it.
 export function findSessionId(pool, mark, database) {
   return findSession(pool, { mark, database }, `a session that runs "${mark}"`);
 }
 
-// The session of another connection that sleeps in the statement with "mark" in its text, the only SLEEP() of its script.
-// Told by its state, as at a gate: the server lists the whole rest of a script against its session before it has reached
-// the statement. Unlike a gate, KILL QUERY fails a SELECT that sleeps, and the rest of its script is not run.
+// "mark" must be in the only SLEEP() of its script: the server lists the whole rest of a script against its session
+// before it has reached the statement, so the session is told by its state. Unlike a gate, KILL QUERY fails a SELECT
+// that sleeps, and the rest of its script is not run.
 export function findSleepingSessionId(pool, mark, database) {
   return findSession(pool, { mark, database, state: SLEEP_STATE }, `a session to sleep in "${mark}"`);
 }
 
-// The ids of the sessions, once "count" of them wait in a statement with "mark" in its text: for a test that lets a
-// transaction go only after the others have reached the lock it holds.
 export function waitForBlockedSessions(pool, mark, count, { blockedMs = BLOCKED_MS, database } = {}) {
   return findSessions(pool, {
     mark,
@@ -244,7 +218,6 @@ export function waitForBlockedSessions(pool, mark, count, { blockedMs = BLOCKED_
   }, `${count} sessions to wait in a statement with "${mark}"`);
 }
 
-// KILL ends the session; with "isQueryOnly" it cuts only the statement the session is running.
 export function killSession(pool, id, { isQueryOnly = false } = {}) {
   return pool.readRows(`KILL ${isQueryOnly ? 'QUERY ' : ''}${Number(id)}`);
 }
@@ -253,8 +226,8 @@ const PACKET_LENGTH_BYTES = 3;
 const COMMAND_SEQUENCE = 0;
 const COM_QUERY = 0x03;
 
-// mysql2 writes a packet at once, and the next command only after the answer: a relay of the tests reads a statement as
-// one chunk of three bytes of the length of the payload, the sequence 0 that opens a command, COM_QUERY and the text.
+// mysql2 writes a packet at once, and the next command only after the answer: a relay of the tests reads a statement
+// as one chunk.
 function toQueryPacket(sql) {
   const payload = Buffer.from([COM_QUERY, ...Buffer.from(sql)]);
   const header = Buffer.alloc(PACKET_LENGTH_BYTES + 1);
@@ -271,8 +244,6 @@ export function isCommitPacket(bytes) {
   return COMMIT_PACKET.equals(bytes);
 }
 
-// The databases "verify" builds are named after the database of the test file: files run side by side on one
-// server, and each must be able to tell its own from those of the others.
 function toReferencePrefix(name) {
   return `${DATABASE_PREFIX}${name.slice(-REFERENCE_ID_LENGTH)}_`;
 }
@@ -308,7 +279,6 @@ function openPool(config) {
   };
 }
 
-// A closed port stands for a database that is down: what is built on this env needs no service.
 export async function createDownEnv() {
   return { APP_DATABASE_HOST: LOOPBACK, APP_DATABASE_PORT: String(await getFreePort()) };
 }
@@ -322,7 +292,6 @@ export async function createDownDb(t, sections = {}) {
   return down;
 }
 
-// What db.query() resolves with, the columns named by the keys of the first row.
 export function toStubResult(rows, affectedRows = rows.length) {
   const names = rows.length
     ? Object.keys(rows[0])
@@ -331,8 +300,6 @@ export function toStubResult(rows, affectedRows = rows.length) {
   return { rows, fields: names.map((name) => ({ name })), affectedRows };
 }
 
-// The db of a context for a unit test, without a server: query(sql, binding, options) answers each statement as
-// db.query() does, a transaction begins and ends at once, and a name is quoted as the driver of MariaDB quotes it.
 export function createStubDb(query) {
   const driver = {
     withConnection: async (fn) => fn({}),
@@ -358,8 +325,7 @@ async function createDatabase(env, name) {
   });
 }
 
-// Everything in the database is gone, the pools stay: a session keeps its default database through a drop
-// and a create of the same name. For a test that needs the database as it was at the start of the file.
+// The pools stay: a session keeps its default database through a drop and a create of the same name.
 async function resetDatabase(env, name) {
   await withAdmin(env, async (connection) => {
     await dropDatabase(connection, name);
@@ -368,7 +334,6 @@ async function resetDatabase(env, name) {
 }
 
 // The pools first: a pool that is left open keeps the process of the test file alive after its last test.
-// With the database go its neighbours and what a failed test of "verify" has left beside it.
 async function removeDatabase(env, name, { pools, neighbours }) {
   await Promise.allSettled(pools.map((db) => db.close()));
   await withAdmin(env, async (connection) => {
@@ -381,9 +346,8 @@ async function removeDatabase(env, name, { pools, neighbours }) {
   });
 }
 
-// A statement that waits until the test lets it go, to hold a script or a migration file in the middle without
-// a sleep: it asks for an advisory lock a session of the gate keeps, and gives the lock back at once, so that
-// every waiter passes when the gate opens. KILL QUERY lets a waiter pass too: GET_LOCK answers NULL, no error.
+// A waiter gives the lock back at once, so that every waiter passes when the gate opens. KILL QUERY lets a waiter pass
+// too: GET_LOCK answers NULL, no error.
 export async function createGate(t) {
   const name = `${GATE_PREFIX}${uuidv7()}`;
   const keeper = await connectAdmin();
@@ -400,8 +364,8 @@ export async function createGate(t) {
     return true;
   }
 
-  // The session that waits at the gate. Told by its state, not by the text alone: the server lists the whole
-  // rest of a script against its session before it has reached the statement.
+  // Told by its state, not by the text alone: the server lists the whole rest of a script against its session before
+  // it has reached the statement.
   function findWaiter(pool, database) {
     return findSession(pool, { mark: name, database, state: LOCK_WAIT_STATE }, `a session to wait at the gate ${name}`);
   }
@@ -417,9 +381,7 @@ export async function createGate(t) {
   };
 }
 
-// Resolves, with the session of the waiter, once the server is in the middle of the script or the file that
-// holds the statement of the gate. A run that has ended before that fails the test with what it ended with;
-// the end of the test waits for the run, so that nothing of it writes into the next test.
+// The end of the test waits for the run, so that nothing of it writes into the next test.
 export async function waitAtGate(t, pool, { gate, running, database }) {
   t.after(() => Promise.allSettled([running]));
 
@@ -430,10 +392,6 @@ export async function waitAtGate(t, pool, { gate, running, database }) {
   return sessionId;
 }
 
-// What follows works on the database of one test file: "scope" is its { env, name, pools, neighbours }.
-
-// One more pool on the same database: a pool of one connection, a short time limit, a log sink. Given a test,
-// the pool is closed with it and not with the file: an open pool is sessions on a server the files share.
 function openOnDatabase(scope, overrides = {}, t = null) {
   const opened = openPool(createTestConfig(withDatabase(overrides, scope.name)));
 
@@ -451,8 +409,6 @@ async function buildAppOnDatabase(scope, overrides = {}) {
   return fastify;
 }
 
-// The env of an account that owns this database, and the databases of "extraPatterns" beside it, for
-// open({ env }); the account is dropped after the test.
 async function createOwner(scope, t, extraPatterns = [], { limit } = {}) {
   const account = await createAccount(scope.env, [scope.name.replaceAll('_', '\\_'), ...extraPatterns], limit);
 
@@ -461,7 +417,6 @@ async function createOwner(scope, t, extraPatterns = [], { limit } = {}) {
   return account;
 }
 
-// One statement as the administrator of the server, for what the account of a test may not do.
 function runAsAdmin(scope, sql, values) {
   return withAdmin(scope.env, async (connection) => {
     const [rows] = await connection.query(sql, values);
@@ -476,8 +431,6 @@ function alterDatabase(scope, clause, values) {
   return runAsAdmin(scope, `ALTER DATABASE \`${scope.name}\` ${clause}`, values);
 }
 
-// A session that has read the table in a transaction it leaves open until the test ends: no statement
-// alters the table meanwhile.
 async function holdTable(scope, t, table) {
   const reader = await connectAdmin(scope.env);
 
@@ -488,8 +441,8 @@ async function holdTable(scope, t, table) {
   return reader;
 }
 
-// Holds what a statement of an app then waits for, on a connection outside the pools. Opened before the app: the hooks
-// of a test run in the order they were made, and an app does not close while a statement of it waits.
+// Open it before the app: the hooks of a test run in the order they were made, and an app does not close while a
+// statement of it waits.
 async function openKeeper(scope, t) {
   const connection = await connectAdmin(scope.env);
 
@@ -501,7 +454,6 @@ async function openKeeper(scope, t) {
     await connection.query(`SELECT id FROM ${table} WHERE id = ? FOR UPDATE`, [id]);
   }
 
-  // WRITE: nobody else reads the tables. READ: nobody writes them.
   function lockTables(tables, mode) {
     return connection.query(`LOCK TABLES ${tables.map((table) => `${table} ${mode}`).join(', ')}`);
   }
@@ -519,8 +471,6 @@ async function openKeeper(scope, t) {
   };
 }
 
-// Another empty database on the server, for what reaches out of its own. It goes with the test,
-// or with the file when no test is given.
 async function createNeighbour(scope, t = null) {
   const neighbour = createDatabaseName();
 
@@ -535,9 +485,7 @@ async function createNeighbour(scope, t = null) {
   return neighbour;
 }
 
-// A database of its own for the test file that calls this at its top level: node:test runs every file
-// in a process of its own, files side by side. Without MariaDB it returns only "skip", the reason for
-// describe(name, { skip }); in CI it throws instead.
+// At the top level of a test file only. Without MariaDB it returns only "skip", the reason for describe(name, { skip }).
 export async function createTestDb() {
   const skip = await getServiceSkip(['mariadb']);
 

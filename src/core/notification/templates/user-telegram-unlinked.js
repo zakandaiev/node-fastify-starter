@@ -43,7 +43,6 @@ function web(payload, locale) {
   };
 }
 
-// The chat that leaves is told at its own address, as to.telegramChatId: once unlinked it is no chat of the user.
 export default Object.freeze({
   isAddressable: true,
 

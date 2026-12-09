@@ -41,7 +41,6 @@ const TRANSACTION_TIMEOUT_CODE = 'TRANSACTION_TIMEOUT';
 const IDENTIFIER_REGEXP = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const EXPRESSION_COLUMN = 'a column named by its expression';
 
-// The numbers of the server, not the names the driver gives them.
 const ERRNO = Object.freeze({
   CHECKREAD: 1020,
   CON_COUNT: 1040,
@@ -121,7 +120,6 @@ const MARIADB_CODES = Object.freeze({
 // SQLSTATE of the class 08 is a connection exception: the server has closed its side, whatever the driver tells.
 const CONNECTION_ERROR_CLASS = '08';
 
-// An overload is answered with 503 and Retry-After, not with 500: nothing is broken, the client comes back later.
 const UNAVAILABLE_KINDS = Object.freeze([DB_ERROR_KIND.TIMEOUT, DB_ERROR_KIND.OVERLOAD]);
 
 // The value ends at the LAST suffix: the duplicate itself may hold a quote or the suffix text. A text cut before
@@ -147,8 +145,6 @@ function maskDuplicateEntry(text) {
   return `${masked}${DUPLICATE_ENTRY_SUFFIX}${maskDuplicateEntry(rest)}`;
 }
 
-// A value with a line break of its own leaves a line where an entry starts and does not end,
-// or ends and did not start: other entries may stand complete on that same line.
 function isBrokenLine(line) {
   const firstPrefix = line.indexOf(DUPLICATE_ENTRY_PREFIX);
   const firstSuffix = line.indexOf(DUPLICATE_ENTRY_SUFFIX);
@@ -158,8 +154,6 @@ function isBrokenLine(line) {
   return isOpenAtEnd || isOpenAtStart;
 }
 
-// Line by line, so the frames of a stack survive; when a value spans lines, everything from the first
-// prefix to the last suffix of the whole text is the value.
 function maskDuplicateEntries(text) {
   if (!text.includes(DUPLICATE_ENTRY_PREFIX)) {
     return text;
@@ -180,7 +174,6 @@ function maskUnquotedValue(line) {
     : `${line.slice(0, start + UNQUOTED_VALUE_PREFIX.length)}${VALUE_MASK}`;
 }
 
-// To the end of its line only: the frames of a stack that follow must stay.
 function maskUnquotedValues(text) {
   return text.includes(UNQUOTED_VALUE_PREFIX)
     ? text.split(LINE_BREAK).map((line) => maskUnquotedValue(line)).join(LINE_BREAK)
@@ -193,8 +186,6 @@ function isStackFrameAt(text, position) {
   return STACK_FRAME_REGEXP.test(text);
 }
 
-// A quote closes the value only when what the server writes after one follows it. At the end of a line
-// that is nothing, so the next line must be the end of the text or a frame of a stack.
 function isValueEnd(text, quoteAt, lineEnd, tails) {
   const tail = text.slice(quoteAt + 1, lineEnd);
 
@@ -236,8 +227,6 @@ function maskValuesAfter(text, prefix) {
   return parts.join('');
 }
 
-// For any text on its way to a log, an alert or a response: what the server repeats of a statement is hidden,
-// the name of the index and the frames of a stack stay.
 export function maskDbErrorValues(text) {
   if (!isString(text)) {
     return text;
@@ -253,8 +242,7 @@ export function isIdentifier(name) {
   return isString(name) && IDENTIFIER_REGEXP.test(name);
 }
 
-// A column without an alias is named by its own text, and so by the values written into the statement:
-// only a name that is an identifier goes into a message.
+// A column without an alias is named by its own text, and so by the values written into the statement.
 export function describeColumn(name) {
   return isIdentifier(name)
     ? `the column "${name}"`
@@ -347,8 +335,6 @@ function readCode(error) {
     : error.code;
 }
 
-// An error of the server tells its number, so its text is read strictly: unless the number is known to quote
-// names only, everything in quotes is taken for a value. Any other text gets the masking of known phrases.
 // A duplicate is one entry however many lines and "for key" its value holds: the name of the index stays.
 function readMessage(error, text, kind, isScript) {
   if (kind === DB_ERROR_KIND.UNIQUE && text.includes(DUPLICATE_ENTRY_PREFIX)) {
@@ -379,8 +365,6 @@ function refuseWhenUnavailable(dbError) {
     : dbError;
 }
 
-// "isScript" is for a statement whose text is a file of the repository and carries no value of a request,
-// "isConnectFailure" for an error of opening a connection: it is about the database, whatever statement waits for it.
 export function toDbError(error, { isScript = false, isConnectFailure = false } = {}) {
   if (error instanceof DbError || error instanceof AppError) {
     return error;
@@ -413,7 +397,6 @@ export function createTransactionTimeoutError(cause) {
   return new DbError(TRANSACTION_TIMEOUT_MESSAGE, { code: TRANSACTION_TIMEOUT_CODE, cause });
 }
 
-// The error of the database behind a failure: the error itself, or the cause of the 503 it was turned into.
 export function findDbError(error) {
   if (error instanceof DbError) {
     return error;
@@ -428,7 +411,6 @@ export function isLockConflict(error) {
   return error instanceof DbError && error.kind === DB_ERROR_KIND.DEADLOCK;
 }
 
-// The wait for a lock that ran out of time, as apart from a deadlock: there another session still holds the lock.
 export function isLockWaitTimeout(error) {
   return findDbError(error)?.errno === ERRNO.LOCK_WAIT_TIMEOUT;
 }

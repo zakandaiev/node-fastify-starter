@@ -110,7 +110,6 @@ const ENCODERS = Object.freeze({
   png: encodePng,
 });
 
-// The pixels a decode may hold whole within maxDecodeBytes; one that streams is held by maxPixels alone.
 function readPixelLimit(metadata, bytes, imageConfig) {
   const bytesPerPixel = readDecodeBytesPerPixel(metadata, bytes);
 
@@ -148,7 +147,8 @@ async function decodeImage(bytes, { mime, profile, imageConfig }) {
   try {
     const metadata = await openImage(bytes, imageConfig).metadata();
 
-    // The magic bytes and the loader of libvips must name one format: when they do not, the file is forged.
+    // The loader of libvips and the magic bytes must name one format: a file they disagree on is forged, and the
+    // checks made by the magic bytes, the cap of JPEG scans among them, did not cover it.
     if (IMAGE_OUTPUT_FORMATS[metadata.format]?.mime !== mime) {
       return refuse(FILE_CHECK.IMAGE);
     }

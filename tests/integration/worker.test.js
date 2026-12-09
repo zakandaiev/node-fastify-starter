@@ -59,7 +59,6 @@ const FAILED_MESSAGE = 'Worker failed to start';
 const STOP_FAILED_MESSAGE = 'Worker failed to stop cleanly';
 const STARTED = new RegExp(`"msg":"${STARTED_MESSAGE}"`);
 
-// Exact: "Redis is ready" alone would also match the line of its subscriber.
 const MAIN_READY = /"msg":"Redis is ready"/;
 const UNREACHABLE_MESSAGE = 'Redis is not reachable';
 const UNREACHABLE = new RegExp(`"msg":"${UNREACHABLE_MESSAGE}"`);
@@ -78,23 +77,18 @@ const UPLOAD_BYTES = Buffer.from('RIFF0000WEBPVP8 ');
 const STOP_ON_INPUT = Object.freeze({ NODE_OPTIONS: `--import=${pathToFileURL(resolvePath('tests/fixture/stop-on-input.js')).href}` });
 const STOP_LINE = 'stop\n';
 
-// Far below the poll interval of the worker: a timer of its loop left behind would hold the process that long.
 const PROMPT_EXIT_MS = 5000;
 
-// The round of the start, on a database with no rows, is over by then: the timer of the next poll is armed.
 const ROUND_OVER_MS = 500;
 
 const testDb = await createTestDb();
 const redisSkip = await getServiceSkip(['redis']);
 
-// What the worker keeps in Redis belongs to its database, as it does for the app.
 const WORKER_KEY_PREFIX = `${createTestConfig().app.name}:${testDb.name}:`;
 
 const { schedule, worker: WORKER_SETTINGS, db: DB_SETTINGS } = createTestConfig();
 const { jobs: JOBS } = schedule;
 
-// A tick of the scheduler and a poll of the loop each start within this once the database has gone silent, and hang on
-// it; a stop then waits for them up to stopTimeout, and for the close of the database up to its closeTimeout.
 const HANG_WAIT_MS = Math.max(convertStringToMs(schedule.tickInterval), convertStringToMs(WORKER_SETTINGS.pollInterval)) + 1000;
 const STOP_TIMEOUT_MS = convertStringToMs(WORKER_SETTINGS.stopTimeout);
 const CLOSE_TIMEOUT_MS = convertStringToMs(DB_SETTINGS.closeTimeout);
@@ -104,8 +98,6 @@ function toSmtpEnv(smtp) {
   return { APP_SMTP_HOST: smtp.host, APP_SMTP_PORT: String(smtp.port), APP_SMTP_FROM: FROM };
 }
 
-// The worker trusts the certificate of the SMTP server of the test as an authority of its own, as the tests do in their
-// process: the app requires TLS. Redis is down unless a test gives it.
 async function spawnWorker(t, env = {}, { args = [], processEnv = {}, uploads = [] } = {}) {
   const cwd = await createWorkDir(t, {
     ...TEST_ENV,
@@ -176,7 +168,6 @@ function readCheckStatuses(checks) {
   return Object.fromEntries(Object.entries(checks).map(([name, check]) => [name, check.status]));
 }
 
-// A client on the keys of the worker, for a wake of its own channel; it and whatever the worker left there go after the test.
 async function openWorkerRedis(t, config) {
   const clients = createRedisClients({ ...config.redis, keyPrefix: WORKER_KEY_PREFIX }, { log: createLogger(config.logger) });
   const admin = connectAdmin();

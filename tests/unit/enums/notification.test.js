@@ -16,8 +16,8 @@ function toTypeName(type) {
 }
 
 describe('NOTIFICATION_TYPE', () => {
-  test('names the notifications the app sends, each name being its type in upper case with an underscore for the dot', () => {
-    assert.deepEqual(NOTIFICATION_TYPE, {
+  test('names the notifications the app sends, those of the core among them, each name being its type in upper case with an underscore for the dot', () => {
+    assert.partialDeepStrictEqual(NOTIFICATION_TYPE, {
       USER_WELCOME: 'user.welcome',
       USER_IDENTITY_LINKED: 'user.identity_linked',
       USER_VERIFY_EMAIL: 'user.verify_email',
@@ -49,8 +49,8 @@ describe('NOTIFICATION_CHANNEL', () => {
 });
 
 describe('NOTIFICATION_PROVIDER', () => {
-  test('names the services a channel sends its messages through, Twilio and Kyivstar for SMS, the Bot API of Telegram, and Firebase Cloud Messaging and Web Push for push, each name being its value in upper case', () => {
-    assert.deepEqual(NOTIFICATION_PROVIDER, {
+  test('names the services a channel sends its messages through, those of the core among them: Twilio and Kyivstar for SMS, the Bot API of Telegram, and Firebase Cloud Messaging and Web Push for push, each name being its value in upper case', () => {
+    assert.partialDeepStrictEqual(NOTIFICATION_PROVIDER, {
       TWILIO: 'twilio',
       KYIVSTAR: 'kyivstar',
       TELEGRAM: 'telegram',
@@ -85,8 +85,8 @@ describe('OUTBOX_STATUS', () => {
 });
 
 describe('TASK_TYPE', () => {
-  test('names the one-off tasks of the worker, the copy of a picture and the revocation of a grant, each name being its type in upper case with an underscore for the dot', () => {
-    assert.deepEqual(TASK_TYPE, {
+  test('names the one-off tasks of the worker, those of the core among them: the copy of a picture and the revocation of a grant, each name being its type in upper case with an underscore for the dot', () => {
+    assert.partialDeepStrictEqual(TASK_TYPE, {
       USER_PROVIDER_PICTURE: 'user.provider_picture',
       PROVIDER_TOKEN_REVOKE: 'provider.token_revoke',
     });
@@ -96,8 +96,8 @@ describe('TASK_TYPE', () => {
 });
 
 describe('LOCALE', () => {
-  test('names the languages the templates of the notifications are written in, each name being its value in upper case', () => {
-    assert.deepEqual(LOCALE, { EN: 'en', UK: 'uk' });
+  test('names the languages the templates of the notifications are written in, English and Ukrainian of the core among them, each name being its value in upper case', () => {
+    assert.partialDeepStrictEqual(LOCALE, { EN: 'en', UK: 'uk' });
     assert.ok(Object.isFrozen(LOCALE));
     Object.entries(LOCALE).forEach(([name, locale]) => assert.equal(name, locale.toUpperCase()));
   });
@@ -110,8 +110,6 @@ describe('LOCALE', () => {
     });
   });
 
-  // A country code is a well-formed tag the engine has no data for ("ua", "cz"): dates and minutes would come out in the
-  // language of the host.
   test('gives only languages the engine writes dates and numbers in', () => {
     Object.values(LOCALE).forEach((locale) => {
       assert.deepEqual(Intl.DateTimeFormat.supportedLocalesOf([locale]), [locale]);

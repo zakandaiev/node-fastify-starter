@@ -52,8 +52,8 @@ const MESSAGING_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 const ASSERTION_AUDIENCE = 'https://oauth2.googleapis.com/token';
 const ASSERTION_LIFE_SECONDS = convertStringToSeconds('1h');
 
-// How long a push may wait for its device: FCM keeps one 28 days at most and refuses a longer android.ttl, and a push of
-// no life is never kept for a device that is off.
+// FCM keeps a push 28 days at most and refuses a longer android.ttl, and a push of no life is never kept for a device
+// that is off.
 export const FCM_TTL = Object.freeze({ min: '1s', max: '28d' });
 
 const TTL_SECONDS = Object.freeze({ min: convertStringToSeconds(FCM_TTL.min), max: convertStringToSeconds(FCM_TTL.max) });
@@ -77,9 +77,6 @@ const FCM_CODE = Object.freeze({
   THIRD_PARTY_PERMISSION_DENIED: 'THIRD_PARTY_PERMISSION_DENIED',
 });
 
-// The device refused, and would refuse the same push again. Its app is gone or its token ended: routine. A token of
-// another project or of a subscription made with other web push keys, or a text that is no token, is one a person may
-// want to hear of.
 const DEVICE_FAILURES = Object.freeze({
   [FCM_CODE.UNREGISTERED]: Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: 'unregistered', isRoutine: true }),
   [FCM_CODE.SENDER_ID_MISMATCH]: Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: 'sender-id-mismatch' }),
@@ -182,8 +179,6 @@ function postMessage(token, body, { settings, config }) {
   });
 }
 
-// What FCM refused is read here, where its answer is at hand: the code its FcmError names, and whether a BadRequest
-// names a field of the message. Its text, which may quote the message, goes no further.
 function toRefusal(status, answer) {
   const refusal = new ProviderRefusal({
     provider: NOTIFICATION_PROVIDER.FCM,
@@ -247,7 +242,6 @@ function classify(error) {
     : classifyWayFailure(error);
 }
 
-// No webhook: FCM reports no delivery to the app.
 export const fcmProvider = Object.freeze({
   id: NOTIFICATION_PROVIDER.FCM,
   channel: NOTIFICATION_CHANNEL.PUSH,

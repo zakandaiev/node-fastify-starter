@@ -71,9 +71,8 @@ function findNextMarker(bytes, start) {
   return -1;
 }
 
-// The index of the code of the marker of one of these codes that comes after skipCount others of them, or -1. A segment
-// is passed over by its length, as the thumbnail in EXIF is a JPEG with markers of its own; past the first EOI libvips
-// decodes nothing.
+// A segment is passed over by its length, as the thumbnail in EXIF is a JPEG with markers of its own; past the first
+// EOI libvips decodes nothing.
 function findMarker(bytes, codes, skipCount = 0) {
   let foundCount = 0;
   let codeIndex = findNextMarker(bytes, SOI_BYTES);
@@ -110,8 +109,6 @@ function isFactor(factor) {
   return factor >= MIN_FACTOR && factor <= MAX_FACTOR;
 }
 
-// The sampling factors of each component of the first SOF, or null for one libjpeg would refuse: no components, a
-// length other than theirs, a factor outside 1-4.
 function readSamplingFactors(bytes) {
   const codeIndex = findMarker(bytes, SOF_CODES);
 
@@ -204,8 +201,6 @@ const DECODE_READERS = Object.freeze({
   webp: readWebpBytes,
 });
 
-// What a decode holds whole, per pixel: the coefficients of a progressive JPEG, the frame of an interlaced or 16-bit PNG,
-// of a lossless WebP or one with alpha. 0 for a decode that streams, whose memory the cap of pixels holds.
 export function readDecodeBytesPerPixel(metadata, bytes) {
   if (!isObject(metadata) || !Object.hasOwn(DECODE_READERS, metadata.format) || !Buffer.isBuffer(bytes)) {
     throw new TypeError(`${DECODE_SIGNATURE} requires what sharp read of a JPEG, PNG or WebP, and its bytes in a Buffer`);

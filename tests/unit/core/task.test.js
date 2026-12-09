@@ -1,4 +1,5 @@
 import { createOauthConfig } from '#config/oauth.js';
+import { findProvider } from '#core/auth/oauth/provider.js';
 import { runPictureTask } from '#core/auth/picture.js';
 import { runRevocationTask } from '#core/auth/revocation.js';
 import { createContext, runInContext } from '#core/context/index.js';
@@ -18,7 +19,6 @@ import { describe, test } from 'node:test';
 const TYPE = TASK_TYPE.USER_PROVIDER_PICTURE;
 const REVOKE_TYPE = TASK_TYPE.PROVIDER_TOKEN_REVOKE;
 const TYPE_LIST = Object.values(TASK_TYPE).join(', ');
-// A handler for each type of TASK_TYPE, a type of a module too: a refused map differs from it in one way only.
 const EVERY_TYPE = Object.freeze(Object.fromEntries(Object.values(TASK_TYPE).map((type) => [type, runPictureTask])));
 const TYPE_MESSAGE = `enqueueTask({ type, userId, payload, dedupKey }) requires type to be one of ${TYPE_LIST}`;
 const INSERT_SIGNATURE = 'insertOutboxRow(queue, { id, userId, type, channel, payload, dedupKey, isDone })';
@@ -35,7 +35,9 @@ const REVOCATION_PAYLOAD = Object.freeze({
   secret: 'revocation-test-token',
 });
 
-const [GOOGLE, TELEGRAM] = createOauthConfig({}).providers;
+const OAUTH_CONFIG = createOauthConfig({});
+const GOOGLE = findProvider(OAUTH_CONFIG, 'google');
+const TELEGRAM = findProvider(OAUTH_CONFIG, 'telegram');
 
 // PICTURE_URL is on a host the record of telegram does not name: a copy that starts refuses it before any lookup, and
 // the test fetches nothing.
@@ -45,7 +47,6 @@ const TELEGRAM_CASES = Object.freeze([
   ['the bot of the Mini App and no credentials', { env: TELEGRAM_BOT_ENV }, 'fetch'],
 ]);
 
-// A record that is on and reads no picture of a profile: it names no hosts of pictures.
 const PLAIN_PROVIDER = freezeDeep({
   ...GOOGLE,
   id: 'plain',
@@ -56,7 +57,6 @@ const PLAIN_PROVIDER = freezeDeep({
   clientSecret: 'plain-secret',
 });
 
-// No database: a call that reached one would fail on its absence.
 function openContext(sections = {}) {
   const config = createTestConfig(sections);
 
@@ -68,12 +68,9 @@ function runPlain(fn, sections) {
 }
 
 describe('TASK_HANDLERS', () => {
-  test('holds a handler for each type of TASK_TYPE and for no other, frozen, the copy of a picture and the revocation of a grant, and the drain of the tasks is { drain }', () => {
+  test('holds the handlers of the two types of the core, frozen: the copy of a picture and the revocation of a grant; and the drain of the tasks is { drain }', () => {
     assert.ok(Object.isFrozen(TASK_HANDLERS));
-    assert.deepEqual(Object.keys(TASK_HANDLERS), Object.values(TASK_TYPE));
-    assert.equal(TASK_HANDLERS[TYPE], runPictureTask);
-    assert.equal(TASK_HANDLERS[REVOKE_TYPE], runRevocationTask);
-    assert.equal(assertTaskHandlers(TASK_HANDLERS, HANDLERS_SIGNATURE), true);
+    assert.deepEqual(TASK_HANDLERS, { [TYPE]: runPictureTask, [REVOKE_TYPE]: runRevocationTask });
     assert.deepEqual(Object.keys(createTaskDrain()), ['drain']);
   });
 });

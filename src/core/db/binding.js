@@ -30,8 +30,8 @@ const GLUED_AFTER_REGEXP = /[.'"]/;
 // nothing can match: without one it reads, and in UPDATE or DELETE locks, every row of the outer table.
 const EMPTY_LIST = 'SELECT NULL FROM (SELECT NULL) empty_list WHERE FALSE';
 
-// The moments a DATETIME holds. A Date outside them becomes text the server cannot read as a date: a comparison
-// with it then matches every row or none without an error, also in DELETE.
+// A Date outside these becomes text the server cannot read as a date: a comparison with it then matches every row
+// or none without an error, also in DELETE.
 export const DATETIME_MIN_MS = toTimestamp('1000-01-01T00:00:00.000Z');
 export const DATETIME_MAX_MS = toTimestamp('9999-12-31T23:59:59.999Z');
 
@@ -166,7 +166,6 @@ function assertApart(sql, token) {
   }
 }
 
-// render(value) gives the text that stands for one value: "?" by default, the escaped value in the driver.
 export function bindSql(sql, binding = {}, { render = renderMark } = {}) {
   if (!isObject(binding)) {
     throw new TypeError('bindSql(sql, binding) requires binding to be a plain object');

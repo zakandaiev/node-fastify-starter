@@ -9,7 +9,7 @@ import { AppError } from '#core/error/index.js';
 import { ERROR_CODE } from '#enums/error-code.js';
 import { HEADER } from '#enums/header.js';
 import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import { toDate, toTimestamp } from '#utils/date.js';
@@ -20,9 +20,13 @@ import { describe, test } from 'node:test';
 const HTTP_ENV = Object.freeze({ APP_PROTOCOL: 'http' });
 const HTTPS_ENV = Object.freeze({ APP_PROTOCOL: 'https' });
 
+const SITE_ENV = Object.freeze({ ...HTTP_ENV, ...SITE_TEST_ENV });
+const SIBLING_HOSTS_ENV = Object.freeze({ ...SITE_ENV, APP_HOST: 'api.app.test' });
+const SHARED_DOMAIN = 'app.test';
+const MARKERS = Object.freeze(['hasSession', 'hasAccess']);
+
 const LIFETIMES = Object.freeze({ accessTtl: '10m', refreshTtl: '30d', sessionMaxAge: '90d' });
 
-// Five minutes before a session that began then has lived its 90 days.
 const NOW = toTimestamp('2026-11-25T10:00:00.900Z');
 const STARTED_AT = '2026-08-27T10:05:00.437Z';
 const SECONDS_LEFT = 300;
@@ -37,7 +41,6 @@ const ISSUED = Object.freeze({
   refreshTtl: 2592000,
 });
 
-// Secure is the one attribute https adds.
 const SET_OVER_HTTP = [
   {
     name: 'accessToken',
@@ -93,7 +96,10 @@ function readCookies(response) {
   return response.cookies.map((cookie) => ({ ...cookie }));
 }
 
-// A route for each of the functions, which answers with what the function gave.
+function withMarkerDomain(cookies, domain) {
+  return cookies.map((cookie) => (MARKERS.includes(cookie.name) ? { ...cookie, domain } : cookie));
+}
+
 async function buildApp(t, { env = HTTP_ENV, ...sections } = {}) {
   const fastify = await buildTestApp({ ...sections, env: { ...REDIS_DOWN_ENV, ...(await createDownEnv()), ...env } });
 
@@ -149,6 +155,13 @@ describe('setAuthCookies', () => {
     const fastify = await buildApp(t, { env: HTTPS_ENV });
 
     assert.deepEqual(readCookies(await post(fastify, '/set')), toSecure(SET_OVER_HTTP));
+  });
+
+  test('for the frontend of APP_SITE_HOST sets the two markers for the domain it shares with the API, and the two tokens for the host of the API alone', async (t) => {
+    const apps = await Promise.all([SITE_ENV, SIBLING_HOSTS_ENV].map((env) => buildApp(t, { env })));
+    const responses = await Promise.all(apps.map((fastify) => post(fastify, '/set')));
+
+    assert.deepEqual(responses.map((response) => readCookies(response)), responses.map(() => withMarkerDomain(SET_OVER_HTTP, SHARED_DOMAIN)));
   });
 
   test('the tokens follow the prefix of the API, the refresh one to the route that takes it, and the markers do not', async (t) => {
@@ -255,6 +268,13 @@ describe('clearAuthCookies', () => {
       set.map((cookie) => omit(cookie, ['path'])),
       toSecure(SET_OVER_HTTP).map((cookie) => omit(cookie, ['path'])),
     );
+  });
+
+  test('for the frontend of APP_SITE_HOST ends the markers on the domain they were set for and the tokens on the host of the API: a browser ends only a cookie of the same name, domain and path', async (t) => {
+    const apps = await Promise.all([SITE_ENV, SIBLING_HOSTS_ENV].map((env) => buildApp(t, { env })));
+    const responses = await Promise.all(apps.map((fastify) => post(fastify, '/clear')));
+
+    assert.deepEqual(responses.map((response) => readCookies(response)), responses.map(() => withMarkerDomain(CLEARED_OVER_HTTP, SHARED_DOMAIN)));
   });
 
   test('cookies cleared before an error of the app leave with its answer', async (t) => {

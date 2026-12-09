@@ -32,7 +32,6 @@ const ROUTE_LIMIT_KEYS = Object.freeze(['max', 'window', 'ban', 'key', 'bodyKey'
 const TIER_NAMES = Object.freeze(['guest', 'user']);
 const COUNT_KEYS = Object.freeze(['memoryMaxEntries', 'reportMaxEntries']);
 
-// The tiers and the quota of POST /log/error take the ban of config.rateLimit.
 const WINDOW_KEY = 'window';
 const TIER_KEYS = Object.freeze(['max', WINDOW_KEY]);
 const REPORT_ROUTE = 'report';
@@ -57,9 +56,8 @@ export function readAddressKey(request) {
 }
 
 // A checked token, never a decoded one, which would let anyone fill the bucket of another user or take a new one on each
-// request; accessJwtVerify() reads no cookie, no previous secret and no claim. Read as the guard reads it, cookie and
-// Bearer give one user one key. An API key counts by its id once this process has checked it, and by the address before:
-// the database is never read ahead of the limiter.
+// request; accessJwtVerify() reads no cookie, no previous secret and no claim. An API key is known once this process has
+// checked it: the database is never read ahead of the limiter.
 export function readLimitKey(request) {
   const keyId = findKnownApiKeyId(request);
 
@@ -74,9 +72,8 @@ export function readLimitKey(request) {
     : `${USER_PREFIX}${claims.userId}`;
 }
 
-// A person a route reads from a checked credential, null for none: by its address alone, the people behind one would
-// share the limit of a guest. The address stays in the key, so a stolen credential used from another one cannot hold
-// its owner in 429.
+// A person from a checked credential only. The address stays in the key, so a stolen credential used from another one
+// cannot hold its owner in 429.
 export function readPersonLimitKey(request, person) {
   if (person !== null && !isNonEmptyString(person)) {
     throw new TypeError('readPersonLimitKey(request, person) requires the person as a non-empty string, or null for none');
@@ -87,7 +84,6 @@ export function readPersonLimitKey(request, person) {
     : `${person}${KEY_SEPARATOR}${readAddress(request)}`;
 }
 
-// For the refresh routes alone, where the access token has mostly run out.
 function readRefreshPersonKey(request, token) {
   const claims = verifyRefreshToken(token);
 
@@ -106,7 +102,6 @@ export function readBodyRefreshLimitKey(request) {
   return readRefreshPersonKey(request, request.body?.refreshToken);
 }
 
-// An API key counts in the tier of a user: it acts for one.
 export function readLimitTier(rateLimitConfig, key) {
   return key.startsWith(USER_PREFIX) || key.startsWith(API_KEY_PREFIX)
     ? rateLimitConfig.tiers.user
@@ -117,7 +112,6 @@ function isBan(value) {
   return value === undefined || value === null || isNonNegativeInteger(value);
 }
 
-// A limit of a route, as security.rateLimit names it: false for none, or a counter of its own.
 export function assertRouteLimit(limit, name = 'security.rateLimit') {
   if (limit === false) {
     return true;
@@ -154,7 +148,6 @@ function assertCount(value, name) {
   }
 }
 
-// Every key of the form is read: another one, such as a ban of a tier, would pass the start and change nothing.
 function assertPreset(preset, keys, name) {
   const counts = keys.filter((key) => key !== WINDOW_KEY);
   const isValid = isObject(preset)
@@ -177,7 +170,6 @@ function assertRoutePreset(route, preset) {
     : assertRouteLimit(preset, name);
 }
 
-// At the start: a limit nobody can read would only show itself as a route nobody limits, or as a 500 on its first request.
 export function assertRateLimitConfig(rateLimitConfig) {
   if (!isObject(rateLimitConfig?.tiers) || !isObject(rateLimitConfig.routes) || !isObject(rateLimitConfig.routes[REPORT_ROUTE])) {
     throw new TypeError(`assertRateLimitConfig(rateLimitConfig) requires config.rateLimit with tiers and routes, ${REPORT_ROUTE} among them`);

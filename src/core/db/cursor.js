@@ -22,7 +22,7 @@ import { isDate } from 'node:util/types';
 
 export const CURSOR_BINDING_PREFIX = 'pagination_cursor_';
 
-// Goes into the tag of every cursor: a cursor written in another layout is refused, not misread.
+// Raised with every change of the layout of a cursor: one written in another layout is then refused, not misread.
 const CURSOR_FORMAT = 1;
 const TAG_LENGTH = 8;
 
@@ -56,7 +56,6 @@ function isKindOf(kind, value) {
     : isString(value);
 }
 
-// The enum first: a row of the column holds one of its values, whatever maxLength says.
 function readTextLength({ maxLength, enum: values }) {
   if (isNonEmptyArray(values)) {
     return Math.max(...values.map((value) => Array.from(String(value)).length));
@@ -131,8 +130,6 @@ function readOrder(entry, properties, signature) {
   return { keys: read, tag };
 }
 
-// Each entry is read, not only the one a payload picks: a broken one fails with any payload. The last column of an
-// entry must be unique, or the rows that tie on every column fall between two pages.
 export function readCursorOrders(entries, properties, signature) {
   if (!isArray(entries) || !isObject(properties)) {
     throw new TypeError(`${signature} requires the sort entries and the "properties" of a schema: a cursor holds a field of each column it orders by`);
@@ -183,8 +180,6 @@ function parseCursor(text) {
   }
 }
 
-// A client may send any text: what encodeCursor() would not write for this order is refused, its tag included,
-// so that a cursor of another sort is not read as one of this.
 export function decodeCursor(text, order) {
   const parsed = parseCursor(text);
   const isReadable = isArray(parsed)

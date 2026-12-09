@@ -34,8 +34,6 @@ function optionalText(description, maxLength) {
   return text(description, { minLength: 0, maxLength });
 }
 
-// Every field is named: the report is built anew from these, a field outside them (a dump of storage, a title,
-// a block of its own) never reaches an alert.
 const fields = freezeDeep({
   url: optionalText('Address of the page; the server drops its query and fragment', RAW_MAX_LENGTH),
   error: {
@@ -75,9 +73,9 @@ function isApiKey(request) {
   return logApiKey !== null && token !== null && timingSafeEqual(token, logApiKey);
 }
 
-// A browser of an allowed origin, or another app or an SSR server with the key of logs; a foreign Origin never gets here,
-// the origin check (110) refuses it first. A preParsing hook: after the limiter, which counts a guess at the key too, and
-// before the body is read. It gives the payload on, since anything else it returned would be read as the body.
+// A foreign Origin never gets here: the origin check (110) refuses it first. A preParsing hook: after the limiter,
+// which counts a guess at the key too, and before the body is read. It gives the payload on, since anything else it
+// returned would be read as the body.
 export async function checkSource(request, reply, payload) {
   if (readRequestOrigin(request.headers) === null && !isApiKey(request)) {
     throw new AppError(ERROR_CODE.AUTHENTICATION_ERROR);
@@ -120,8 +118,6 @@ function readReport(body) {
   };
 }
 
-// The title is the server's, the space is the public one, and the answer neither waits for the channels nor says what
-// they did: a page must not see that one of them hangs or fails.
 export async function postError(request, reply) {
   const { error, client } = readReport(request.body);
   const result = await alert({

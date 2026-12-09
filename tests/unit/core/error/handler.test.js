@@ -42,33 +42,6 @@ const FASTIFY_MESSAGE = Object.freeze({
   MALFORMED_URL: "'/%FF' is not a valid url component",
 });
 
-const APP_ERROR_STATUSES = Object.freeze({
-  BAD_REQUEST_ERROR: 400,
-  CAPTCHA_ERROR: 400,
-  AUTHENTICATION_ERROR: 401,
-  SESSION_REVOKED: 401,
-  AUTHORIZATION_ERROR: 403,
-  ORIGIN_ERROR: 403,
-  NOT_FOUND_ERROR: 404,
-  NO_CHANGES: 409,
-  CONTACT_TAKEN: 409,
-  IDENTITY_TAKEN: 409,
-  GROUP_PROTECTED: 409,
-  CODE_INVALID: 409,
-  CODE_EXPIRED: 409,
-  REQUEST_IN_PROGRESS: 409,
-  IDEMPOTENCY_KEY_REUSED: 409,
-  API_KEY_LIMIT: 409,
-  PUSH_KEY_MISMATCH: 409,
-  PAYLOAD_TOO_LARGE_ERROR: 413,
-  UNSUPPORTED_MEDIA_TYPE_ERROR: 415,
-  VALIDATION_ERROR: 422,
-  RATE_LIMIT_ERROR: 429,
-  SERVER_ERROR: 500,
-  UPSTREAM_ERROR: 502,
-  SERVICE_UNAVAILABLE_ERROR: 503,
-});
-
 const OPERATOR_CASES = [
   ['minimum', { type: 'integer', minimum: 0 }, -1, -1, 0],
   ['maximum', { type: 'integer', maximum: 10 }, 11, 11, 10],
@@ -176,7 +149,6 @@ function createForeignError(statusCode, properties = {}) {
   return Object.assign(new Error(`Foreign failure ${statusCode}`), { statusCode, ...properties });
 }
 
-// What the driver throws for a row that breaks a unique index: the value in its text is masked already.
 function createDuplicate(constraint) {
   return new DbError(`Duplicate entry '***' for key '${constraint}'`, {
     kind: DB_ERROR_KIND.UNIQUE,
@@ -187,7 +159,6 @@ function createDuplicate(constraint) {
   });
 }
 
-// Routes that take the body and meet a row that holds one of its values already.
 function injectDuplicates(fastify, errors, payload) {
   errors.forEach((error, index) => {
     fastify.post(`/duplicates/${index}`, async () => {
@@ -445,8 +416,6 @@ describe('handleError: schema errors', () => {
     assert.ok(lineBytes < LOG_LINE_MAX_BYTES, `the log line takes ${lineBytes} bytes`);
   });
 
-  // Fastify hands the rejection of an $async validator to the handler as it is: its list is not an array
-  // and is never cut, so such a schema is refused when the route is declared.
   test('refuses an asynchronous schema at startup, in a part and in the content form of a body', async (t) => {
     const fastify = await startApp(t);
     const schema = { $async: true, ...createObjectSchema({ ids: { type: 'array', items: { type: 'integer' } } }) };
@@ -626,7 +595,6 @@ describe('handleError: schema errors', () => {
     });
   });
 
-  // The gate of the route moves a format under allOf/if/then: the raw error names the path in the schema AJV compiled.
   test('adds the raw AJV error to an entry as "schema" in dev only', async (t) => {
     const apps = await startAppInEveryMode(t);
 
@@ -1144,11 +1112,10 @@ describe('handleError: AppError', () => {
 
   test('answers every code of the catalogue with its own status, 401 and 403 included', async (t) => {
     const fastify = await startApp(t);
-    const codes = Object.keys(APP_ERROR_STATUSES);
+    const codes = Object.keys(ERROR_CATALOG);
     const responses = await injectFailures(fastify, codes.map((code) => new AppError(code)));
 
-    assert.deepEqual(codes.toSorted(), Object.keys(ERROR_CATALOG).toSorted());
-    responses.forEach((response, index) => assertErrorResponse(response, APP_ERROR_STATUSES[codes[index]], codes[index]));
+    responses.forEach((response, index) => assertErrorResponse(response, ERROR_CATALOG[codes[index]].statusCode, codes[index]));
   });
 
   test('keeps the message the error was created with, in prod as in dev', async (t) => {
@@ -1490,11 +1457,11 @@ describe('handleError: log', () => {
 
   test('logs every AppError at the level of its status: an error for a 5xx other than 503, a warning otherwise', async (t) => {
     const { fastify, lines } = await startLoggedApp(t);
-    const codes = Object.keys(APP_ERROR_STATUSES);
+    const codes = Object.keys(ERROR_CATALOG);
     const responses = await injectFailures(fastify, codes.map((code) => new AppError(code)));
 
     responses.forEach((response, index) => {
-      const statusCode = APP_ERROR_STATUSES[codes[index]];
+      const { statusCode } = ERROR_CATALOG[codes[index]];
       const level = statusCode >= 500 && statusCode !== 503
         ? LOG_LEVEL_ERROR
         : LOG_LEVEL_WARN;

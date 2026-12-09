@@ -72,7 +72,6 @@ function assertTeapot(response, teapot) {
   assert.deepEqual(response.json(), { teapot });
 }
 
-// The ways a handler hands an error on to the next one, by the URL of a route that takes each.
 const DELEGATES = Object.freeze({
   '/sent': (error, request, reply) => {
     reply.send(error);
@@ -86,7 +85,6 @@ const DELEGATES = Object.freeze({
   '/returned': (error) => error,
 });
 
-// A scope of its own for each of the handlers, with a route that fails.
 function declareScopes(fastify, handlers, error) {
   Object.entries(handlers).forEach(([url, handler]) => fastify.register(async (scope) => {
     scope.setErrorHandler(handler);

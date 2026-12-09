@@ -27,7 +27,6 @@ import { mapValues } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
-// A run that asks a pool of one connection for a second one never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 10000;
 
 // The longest prefix a pool takes: a UUID follows it in the name of a database, and a name holds 64 characters.
@@ -84,7 +83,6 @@ const SCHEMA_FILES = Object.freeze(['0001_teams.up.sql', '0002_members.up.sql', 
 const [FIRST_FILE] = SCHEMA_FILES;
 const SCHEMA_EVENTS = Object.freeze(SCHEMA_FILES.flatMap((fileName) => [`start ${fileName}`, `finish ${fileName}`]));
 
-// The third file of the schema as a build holds it after a rename.
 const GUESTS = Object.freeze({ '0003_guests.up.sql': INVITES['0003_invites.up.sql'] });
 
 const MEMBER_AGE = Object.freeze({
@@ -97,7 +95,6 @@ const SEEDS = Object.freeze({
   'seed/0002_web_team.up.sql': "INSERT INTO teams (id, slug) VALUES (2, 'web');\n",
 });
 
-// The lowest version came last: it alters the table the second one creates, after the third has altered it.
 const PROJECTS = Object.freeze({
   '0002_projects.up.sql': 'CREATE TABLE projects (id INT PRIMARY KEY, title VARCHAR(50) NOT NULL) COLLATE=utf8mb4_bin;\n',
   '0003_project_owner.up.sql': 'ALTER TABLE projects ADD COLUMN owner_id INT NULL;\n',
@@ -117,19 +114,16 @@ const COLLATIONS = Object.freeze({
   `,
 });
 
-// Names neither a charset nor a collation: its table takes what its database defaults to.
 const PLAIN = Object.freeze({ '0001_plain.up.sql': 'CREATE TABLE plain (id INT PRIMARY KEY, title VARCHAR(50) NULL);\n' });
 
-// Names the charset alone, of the table and of a column: the server gives either the default collation of the
-// charset, not the one of the database or of the table.
+// The server gives a charset named alone its default collation, not the one of the database or of the table.
 function createNotesSql(table) {
   return `CREATE TABLE ${table} (id INT PRIMARY KEY, code VARCHAR(10) CHARACTER SET utf8mb4 NOT NULL, title VARCHAR(50) NULL) DEFAULT CHARSET=utf8mb4`;
 }
 
 const CHARSET_ALONE = Object.freeze({ '0001_notes.up.sql': `${createNotesSql('notes')};\n` });
 
-// Of each kind one constraint the migration names and one it leaves to the server, and a check written
-// on a column, which the server names after the column.
+// The server names a check written on a column after the column.
 const SEATS = Object.freeze({
   '0002_seats.up.sql': `
     CREATE TABLE seats (
@@ -147,8 +141,7 @@ const SEATS = Object.freeze({
   `,
 });
 
-// One table in three steps, each with a table check of its own. The server drops a check with the only
-// column it names, so the down file of the second step spells no name.
+// The server drops a check with the only column it names, so the down file of the second step spells no name.
 const COUNTERS = Object.freeze({
   '0001_counters.up.sql': 'CREATE TABLE counters (a INT NULL, CONSTRAINT counters_a_check CHECK (a > 0)) COLLATE=utf8mb4_bin;\n',
   '0002_counter_b.up.sql': 'ALTER TABLE counters ADD COLUMN b INT NULL, ADD CONSTRAINT counters_b_check CHECK (b > 0);\n',
@@ -156,7 +149,6 @@ const COUNTERS = Object.freeze({
   '0003_counter_c.up.sql': 'ALTER TABLE counters ADD COLUMN c INT NULL, ADD CONSTRAINT counters_c_check CHECK (c > 0);\n',
 });
 
-// The same steps with the names of the checks left to the server, and the names it gives three of them.
 const CONSTRAINT_NAME_REGEXP = /CONSTRAINT \w+ /g;
 const COUNTERS_UNNAMED = Object.freeze(mapValues(COUNTERS, (sql) => sql.replaceAll(CONSTRAINT_NAME_REGEXP, '')));
 const SERVER_CHECK_NAMES = Object.freeze(['CONSTRAINT_1', 'CONSTRAINT_2', 'CONSTRAINT_3']);
@@ -177,21 +169,17 @@ const INVOICES = Object.freeze({
   `,
 });
 
-// Fails on its second statement, with its first table made; the corrected text is what the file was meant to do.
 const HALVES = Object.freeze({
   '0002_halves.up.sql': 'CREATE TABLE halves (id INT PRIMARY KEY) COLLATE=utf8mb4_bin;\nCREATE TABLE halves (id INT);\n',
 });
 const HALVES_CORRECTED = 'CREATE TABLE halves (id INT PRIMARY KEY) COLLATE=utf8mb4_bin;\nCREATE TABLE wholes (id INT PRIMARY KEY) COLLATE=utf8mb4_bin;\n';
 const HALVES_FAILURE = "0002_halves.up.sql: statement 2 failed: Table 'halves' already exists";
 
-// Its ALTER stays, being DDL, and its backfill fails where two slugs begin with one letter: every column
-// and index of the file is there then, and none of its rows.
 const TEAM_CODE = Object.freeze({
   '0002_team_code.up.sql': 'ALTER TABLE teams ADD COLUMN code VARCHAR(10) NULL, ADD UNIQUE KEY teams_code_unique (code);\nUPDATE teams SET code = LEFT(slug, 1);\n',
 });
 const TEAM_CODE_FAILURE = "0002_team_code.up.sql: statement 2 failed: Duplicate entry '***' for key 'teams_code_unique'";
 
-// Applies where a table "legacy" stands that no migration creates, and so fails where the migrations are built.
 const LEGACY_NOTE = Object.freeze({
   '0002_legacy_note.up.sql': 'CREATE TABLE notes (id INT PRIMARY KEY) COLLATE=utf8mb4_bin;\nALTER TABLE legacy ADD COLUMN note INT NULL;\n',
 });
@@ -205,7 +193,6 @@ const DIRTY = 'is dirty: with no other line here, the tables, columns, indexes, 
 const SERVER_NAMED = 'the server has named it, give it a name in the migration (CONSTRAINT <name> ...)';
 const NOT_DROPPED = 'that "verify" has built could not be dropped: drop it by hand';
 
-// A change made by hand, and every line "verify" must tell of it: no line less and no line more.
 const DRIFTS = Object.freeze([
   ['a longer column', 'ALTER TABLE members MODIFY email VARCHAR(200) NOT NULL', [
     `column members.email: type is "varchar(200)" ${LIVE}, "varchar(100)" ${BUILT}`,
@@ -313,7 +300,6 @@ const DRIFTS = Object.freeze([
   ]],
 ]);
 
-// What readStructure() gives of the table "teams", in the form compareStructures() takes.
 const TEAMS_STRUCTURE = Object.freeze({
   cells: {
     type: 'BASE TABLE', engine: 'InnoDB', rowFormat: 'Dynamic', defaultCollation: 'utf8mb4_bin', options: '', comment: 'Teams',
@@ -347,14 +333,12 @@ async function read(database, options, pool = testDb) {
   return structuredClone(await pool.run(() => readStructure(database, options)));
 }
 
-// What "verify" resolves with when the live database is what its migrations build.
 function matched(tableCount) {
   return {
     database: testDb.name, tableCount, differences: [], notes: [],
   };
 }
 
-// The databases "verify" builds through a pool of this file, as LIKE and GRANT name them.
 function toReferencePattern() {
   return toLikePattern(testDb.config.db.migrationReferencePrefix);
 }
@@ -365,7 +349,6 @@ function isReferenceName(name) {
   return name.startsWith(prefix) && isUuid(name.slice(prefix.length).replaceAll('_', '-'));
 }
 
-// "record" is a callback of a run: it notes the databases of "verify" that stand on the server at that moment.
 function watchReferences() {
   const seen = new Set();
 
@@ -376,7 +359,6 @@ function watchReferences() {
   return { seen, record };
 }
 
-// The one database "verify" has left behind: a leftover of an earlier test must not be taken for it.
 async function readLeftReference() {
   const references = await listReferenceNames(testDb);
 
@@ -391,9 +373,6 @@ async function dropReferences() {
   await Promise.all(references.map((name) => testDb.runAsAdmin(`DROP DATABASE IF EXISTS \`${name}\``)));
 }
 
-// A pool of an account that may build the databases of "verify" and may not drop them: what it has built
-// stays on the server, and goes with the test when the test has failed before it dropped that by hand.
-// "db" is the db section of its config.
 async function openKeeper(t, db) {
   const pattern = toReferencePattern();
   const account = await testDb.createOwner(t, [pattern]);
@@ -404,8 +383,6 @@ async function openKeeper(t, db) {
   return testDb.open({ env: account, db }, t);
 }
 
-// A callback of a run that ends the session "id" as the first file starts: by then that session holds the lock
-// of the migrator and the database of "verify" is created.
 function cutLockAtStart(id) {
   async function cutLock(fileName) {
     if (fileName === FIRST_FILE) {
@@ -416,20 +393,16 @@ function cutLockAtStart(id) {
   return cutLock;
 }
 
-// What a run rejects with when the session of its lock is gone; "lost" is the error of the driver behind it.
 function describeLockLost(lost) {
   return `The connection the migrator keeps its lock on was lost (${lost?.message}): run the command again`;
 }
 
-// Migrated in a row, then the step in the middle rolled back alone and applied again: the database has
-// recorded the steps as the first, the third, the second, and "verify" builds them in that order.
 async function migrateOutOfOrder(directory) {
   await up({ directory });
   await down({ directory, names: ['counter_b'] });
   await up({ directory });
 }
 
-// A database named as "verify" names its reference, made at that moment: the dashes of the UUID are underscores.
 function toReferenceNameAt(ms) {
   return `${testDb.config.db.migrationReferencePrefix}${uuidv7At(ms).replaceAll('-', '_')}`;
 }
@@ -502,8 +475,6 @@ describe('verifyMigrations', { skip: testDb.skip }, () => {
     });
   });
 
-  // The table and the view swap their names: each then differs from what the migrations build under its name
-  // in its columns as well, and none of those is told.
   test('tells of a table that became a view, and of a view that became a table, in one line each: nothing else of the two is compared', async (t) => {
     const directory = await createMigrationDir(t, INVOICES);
 
@@ -775,7 +746,6 @@ describe('verifyMigrations', { skip: testDb.skip }, () => {
     assert.deepEqual(await listTableNames(testDb), []);
   });
 
-  // The account may not create a database: had "verify" asked for one first, it would be told of that right.
   test('refuses an applied file that now names the live database before it creates a database of its own: run there, the file would write into the live one', async (t) => {
     const directory = await createMigrationDir(t, TEAMS);
     const owner = testDb.open({ env: await testDb.createOwner(t) }, t);
@@ -934,7 +904,6 @@ describe('verifyMigrations', { skip: testDb.skip }, () => {
     const reached = Promise.withResolvers();
     const waited = Promise.withResolvers();
 
-    // The migrator stands in its callback, the lock in its hands, until "verify" has told that it waits.
     async function hold() {
       reached.resolve();
       await waited.promise;

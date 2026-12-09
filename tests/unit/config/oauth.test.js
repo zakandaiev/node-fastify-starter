@@ -1,11 +1,16 @@
 import { createConfig } from '#config/index.js';
 import { createOauthConfig, toCredentialEnvNames } from '#config/oauth.js';
-import { assertOauthConfig, listEnabledProviders, listPictureUrls } from '#core/auth/oauth/provider.js';
+import {
+  assertOauthConfig,
+  findProvider,
+  listEnabledProviders,
+  listPictureUrls,
+} from '#core/auth/oauth/provider.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { IMAGE_PROFILE } from '#enums/image-profile.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
-import { APPLE_SERVICES_ID, APPLE_SIGNING } from '#root/tests/helper/oauth.js';
+import { APPLE_SERVICES_ID, APPLE_SIGNING, pickProviders } from '#root/tests/helper/oauth.js';
 import { convertStringToMs, convertStringToSeconds } from '#utils/date.js';
 import { freezeDeep, omit } from '#utils/object.js';
 import { isSafeRedirectPath } from '#utils/validate.js';
@@ -21,7 +26,6 @@ const OPENID_SCOPE = 'openid';
 const HTTPS_PROTOCOL = 'https:';
 const ENDPOINT_KEYS = Object.freeze(['authorizationUrl', 'tokenUrl', 'revocationUrl']);
 const SIGNING_KEYS = Object.freeze(['teamId', 'keyId', 'privateKey']);
-const APPLE_INDEX = 2;
 const BUNDLE_IDS = Object.freeze(['com.example.app', 'com.example.app.widget']);
 const APPLE_KEY_NAMES = 'APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY';
 
@@ -95,7 +99,9 @@ const APPLE = freezeDeep({
   privateKey: null,
 });
 
-// Never sent anywhere: a config test only reads them.
+const CORE_PROVIDERS = Object.freeze({ google: GOOGLE, telegram: TELEGRAM, apple: APPLE });
+const CORE_IDS = Object.freeze(Object.keys(CORE_PROVIDERS));
+
 const GOOGLE_ENV = Object.freeze({
   APP_OAUTH_GOOGLE_CLIENT_ID: 'config-google-client.apps.example.com',
   APP_OAUTH_GOOGLE_CLIENT_SECRET: 'config-google-secret',
@@ -116,45 +122,53 @@ function readProviders(env) {
   return createConfig(createTestEnv(env)).oauth.providers;
 }
 
+function readCoreProviders(env) {
+  return pickProviders(readProviders(env), CORE_IDS);
+}
+
 function isInSection(path, section) {
   return path === section || path.startsWith(`${section}/`);
 }
 
 describe('config.oauth', () => {
-  test('holds Google, Telegram and Apple as three records, each off without its credentials, and Apple reads beside them the team, the key id and the key that sign its client secret', () => {
+  test('holds the records of the core, Google, Telegram and Apple in this order, each off without its credentials, and Apple reads beside them the team, the key id and the key that sign its client secret', () => {
     const { oauth } = createConfig(createTestEnv());
 
-    assert.deepEqual(oauth.providers, [GOOGLE, TELEGRAM, APPLE]);
-    assert.deepEqual(createOauthConfig({}).providers, [GOOGLE, TELEGRAM, APPLE]);
+    [oauth.providers, createOauthConfig({}).providers].forEach((providers) => {
+      const found = pickProviders(providers, CORE_IDS);
+
+      CORE_IDS.forEach((id) => assert.deepEqual(found[id], CORE_PROVIDERS[id], id));
+      assert.partialDeepStrictEqual(providers.map(({ id }) => id), CORE_IDS);
+    });
     assert.deepEqual(listEnabledProviders(oauth), []);
   });
 
   test('takes the credentials of a provider from APP_OAUTH_<ID>_CLIENT_ID and APP_OAUTH_<ID>_CLIENT_SECRET', () => {
-    assert.deepEqual(readProviders({ ...GOOGLE_ENV, ...TELEGRAM_ENV }), [
-      { ...GOOGLE, clientId: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_ID, clientSecret: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_SECRET },
-      { ...TELEGRAM, clientId: TELEGRAM_ENV.APP_OAUTH_TELEGRAM_CLIENT_ID, clientSecret: TELEGRAM_ENV.APP_OAUTH_TELEGRAM_CLIENT_SECRET },
-      APPLE,
-    ]);
+    assert.deepEqual(readCoreProviders({ ...GOOGLE_ENV, ...TELEGRAM_ENV }), {
+      google: { ...GOOGLE, clientId: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_ID, clientSecret: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_SECRET },
+      telegram: { ...TELEGRAM, clientId: TELEGRAM_ENV.APP_OAUTH_TELEGRAM_CLIENT_ID, clientSecret: TELEGRAM_ENV.APP_OAUTH_TELEGRAM_CLIENT_SECRET },
+      apple: APPLE,
+    });
   });
 
   test('takes the credentials of one provider without touching the others', () => {
-    assert.deepEqual(readProviders(TELEGRAM_ENV)[0], GOOGLE);
-    assert.deepEqual(readProviders(GOOGLE_ENV)[1], TELEGRAM);
-    assert.deepEqual(readProviders({ ...GOOGLE_ENV, ...TELEGRAM_ENV })[APPLE_INDEX], APPLE);
-    assert.deepEqual(readProviders(APPLE_ENV).slice(0, APPLE_INDEX), [GOOGLE, TELEGRAM]);
+    assert.deepEqual(readCoreProviders(TELEGRAM_ENV).google, GOOGLE);
+    assert.deepEqual(readCoreProviders(GOOGLE_ENV).telegram, TELEGRAM);
+    assert.deepEqual(readCoreProviders({ ...GOOGLE_ENV, ...TELEGRAM_ENV }).apple, APPLE);
+    assert.deepEqual(pickProviders(readProviders(APPLE_ENV), [GOOGLE.id, TELEGRAM.id]), { google: GOOGLE, telegram: TELEGRAM });
   });
 
   test('takes one credential without the other as it is, and a blank one for none: the auth routes refuse half of a provider at start', () => {
     const secretOnly = { APP_OAUTH_GOOGLE_CLIENT_SECRET: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_SECRET };
 
-    assert.deepEqual(readProviders(secretOnly)[0], { ...GOOGLE, clientSecret: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_SECRET });
-    assert.deepEqual(readProviders({ APP_OAUTH_GOOGLE_CLIENT_ID: '  ', APP_OAUTH_GOOGLE_CLIENT_SECRET: '' })[0], GOOGLE);
+    assert.deepEqual(readCoreProviders(secretOnly).google, { ...GOOGLE, clientSecret: GOOGLE_ENV.APP_OAUTH_GOOGLE_CLIENT_SECRET });
+    assert.deepEqual(readCoreProviders({ APP_OAUTH_GOOGLE_CLIENT_ID: '  ', APP_OAUTH_GOOGLE_CLIENT_SECRET: '' }).google, GOOGLE);
   });
 
   test('takes the client id of Apple from APP_OAUTH_APPLE_CLIENT_ID and the key that signs its client secret from APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY: with them the record is on and the start check takes it', () => {
     const { oauth } = createConfig(createTestEnv(APPLE_ENV));
 
-    assert.deepEqual(oauth.providers[APPLE_INDEX], { ...APPLE, clientId: APPLE_SERVICES_ID, ...APPLE_SIGNING });
+    assert.deepEqual(findProvider(oauth, APPLE.id), { ...APPLE, clientId: APPLE_SERVICES_ID, ...APPLE_SIGNING });
     assert.deepEqual(listEnabledProviders(oauth).map(({ id }) => id), [APPLE.id]);
     assert.equal(assertOauthConfig(oauth), true);
   });
@@ -167,10 +181,11 @@ describe('config.oauth', () => {
       return SIGNING_KEYS.map((key) => [names[key], APPLE_SIGNING[key]]);
     }));
     const providers = readProviders({ ...credentials, ...keys });
+    const { google, telegram, apple } = pickProviders(providers, CORE_IDS);
 
     assert.deepEqual(providers, readProviders(credentials));
-    assert.deepEqual(providers[APPLE_INDEX], APPLE);
-    providers.slice(0, APPLE_INDEX).forEach((provider) => {
+    assert.deepEqual(apple, APPLE);
+    [google, telegram].forEach((provider) => {
       SIGNING_KEYS.forEach((key) => assert.equal(Object.hasOwn(provider, key), false, `${provider.id} ${key}`));
     });
   });
@@ -195,11 +210,11 @@ describe('config.oauth', () => {
       ],
     ];
 
-    assert.deepEqual(readProviders(blank)[APPLE_INDEX], APPLE);
+    assert.deepEqual(readCoreProviders(blank).apple, APPLE);
     refused.forEach(([env, credentials, message]) => {
       const { oauth } = createConfig(createTestEnv(env));
 
-      assert.deepEqual(oauth.providers[APPLE_INDEX], { ...APPLE, ...credentials });
+      assert.deepEqual(findProvider(oauth, APPLE.id), { ...APPLE, ...credentials });
       assert.throws(() => assertOauthConfig(oauth), { name: 'TypeError', message });
     });
   });
@@ -233,9 +248,9 @@ describe('config.oauth', () => {
 
     assert.ok(isDeepFrozen(oauth));
     assert.ok(isDeepFrozen(createOauthConfig({})));
-    assert.throws(() => oauth.providers[0].issuers.push('https://evil.example.com'), TypeError);
-    assert.throws(() => { oauth.providers[1].claims.subject = 'sub'; }, TypeError);
-    assert.throws(() => { oauth.providers[APPLE_INDEX].formName.field = 'name'; }, TypeError);
+    assert.throws(() => findProvider(oauth, GOOGLE.id).issuers.push('https://evil.example.com'), TypeError);
+    assert.throws(() => { findProvider(oauth, TELEGRAM.id).claims.subject = 'sub'; }, TypeError);
+    assert.throws(() => { findProvider(oauth, APPLE.id).formName.field = 'name'; }, TypeError);
     assert.throws(() => oauth.appleNative.bundleIds.push(BUNDLE_IDS[1]), TypeError);
   });
 
@@ -255,7 +270,7 @@ describe('config.oauth', () => {
   test('asks Google for its picture at the size of the avatar: "=s96-c" at the end of the address becomes "=s512-c", and an address without that option stays alone', () => {
     const { oauth, upload } = createConfig(createTestEnv());
     const size = upload.image.profiles[IMAGE_PROFILE.AVATAR].maxSize;
-    const [google, telegram] = oauth.providers;
+    const { google, telegram } = pickProviders(oauth.providers, CORE_IDS);
     const resized = [
       [`${GOOGLE_PICTURE}=s96-c`, `${GOOGLE_PICTURE}=s512-c`],
       [`${GOOGLE_PICTURE}=s96`, `${GOOGLE_PICTURE}=s512`],
@@ -327,7 +342,7 @@ describe('config.oauth', () => {
     const env = { ...omit(APPLE_ENV, ['APP_OAUTH_APPLE_CLIENT_ID']), APP_OAUTH_APPLE_BUNDLE_IDS: BUNDLE_IDS.join(',') };
     const { oauth } = createConfig(createTestEnv(env));
 
-    assert.deepEqual(oauth.providers[APPLE_INDEX], { ...APPLE, ...APPLE_SIGNING });
+    assert.deepEqual(findProvider(oauth, APPLE.id), { ...APPLE, ...APPLE_SIGNING });
     assert.deepEqual(oauth.appleNative.bundleIds, BUNDLE_IDS);
     assert.deepEqual(listEnabledProviders(oauth), []);
     assert.equal(assertOauthConfig(oauth), true);

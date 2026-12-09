@@ -58,7 +58,6 @@ const PADDING_REGEXP = /^(?:=|%3D)*$/i;
 const PERCENT_ESCAPE_REGEXP = /%[0-9A-F]{2}/g;
 const REDIRECT_MODE = 'manual';
 
-// What stays of a secret host: its last two labels, the site near enough without the list of public suffixes.
 const SITE_LABEL_COUNT = 2;
 
 const CAUSE_MAX_DEPTH = 5;
@@ -100,7 +99,6 @@ Object.defineProperty(UpstreamError.prototype, 'name', {
   configurable: true,
 });
 
-// The failure behind a 502: the error itself, or the cause of the AppError a fetch has thrown.
 export function findUpstreamError(error) {
   if (error instanceof UpstreamError) {
     return error;
@@ -111,7 +109,6 @@ export function findUpstreamError(error) {
     : null;
 }
 
-// A route that does not catch it answers 502, and the error-alert plugin reports it.
 export function toUpstreamAppError(upstreamError) {
   return new AppError(ERROR_CODE.UPSTREAM_ERROR, { cause: upstreamError });
 }
@@ -126,8 +123,6 @@ function readJsonForms(text) {
   return [text, json, json.replaceAll(SLASH, ESCAPED_SLASH)];
 }
 
-// A piece of a call comes back as given, as encodeURIComponent(), a path or a form writes it, with its escapes
-// in lower case, or inside a JSON string, where "/" may be "\/".
 function readForms(piece) {
   return [piece, encodeUrlComponent(piece), encodeUrlPath(piece), encodeFormValue(piece)]
     .flatMap((form) => [form, lowerEscapes(form)])
@@ -206,9 +201,6 @@ function maskHost(hostname, { pieces, isAddressSecret }) {
   return maskPieces(hostname, toPieces(pieces.map((piece) => piece.toLowerCase())));
 }
 
-// For a log or an error: no credentials, no value of the query, and no secret the caller names (the token of a bot)
-// in its path, its query or an ASCII host; a secret address (a webhook, one from outside) keeps its scheme, site and port.
-// An address without a host of its own (mailto:, data:, blob:) is all body, so nothing of it is kept.
 export function maskUrl(url, { secrets = [], isAddressSecret = false } = {}) {
   if (!isArray(secrets) || !secrets.every((secret) => isNonEmptyString(secret)) || !isBoolean(isAddressSecret)) {
     throw new TypeError('maskUrl(url, { secrets, isAddressSecret }) requires secrets to be a list of non-empty strings and isAddressSecret a boolean');
@@ -252,9 +244,7 @@ export function parseUpstreamUrl(url) {
     : null;
 }
 
-// What an upstream may echo of the call in the body of its refusal ({"path": "/v1/…?api_key=…"}): the secrets
-// the caller names, and each value of the query long enough to be one, a bare key included, as sent and as a form
-// reads it. A form of a value may be shorter than it (a path with "..") and is then too short as well.
+// A form of a value may be shorter than it (a path with "..") and is then too short as well.
 function readEchoes(target, secrets, minLength) {
   const values = target
     ? readQueryParts(target.search).map(({ key, value }) => value || key)
@@ -274,7 +264,6 @@ function readEchoes(target, secrets, minLength) {
   return toPieces([...secrets.flatMap((secret) => readForms(secret)), ...queryForms]);
 }
 
-// The name of the service goes into the log and the alert of every call.
 export function assertServiceOptions(options, signature) {
   if (!isObject(options) || !isNonEmptyString(options.service)) {
     throw new TypeError(`${signature} requires options with the name of the service, for the log and the alert`);
@@ -387,7 +376,6 @@ function describeCall(call, extra = {}) {
   });
 }
 
-// The AppError a route answers 502 with, for a call named by its service, method and masked address.
 export function createUpstreamFailure(call, reason, extra = {}) {
   return toUpstreamAppError(new UpstreamError(reason, describeCall(call, extra)));
 }
@@ -422,7 +410,6 @@ function describeCause(error, depth = 0) {
   });
 }
 
-// A failure of the way there: the deadline, or the network with the code of its socket.
 export function createWayFailure(call, error, signal, durationMs) {
   const cause = describeCause(error);
 
@@ -437,8 +424,7 @@ function toFailure(error, call, signal, durationMs) {
     : createWayFailure(call, error, signal, durationMs);
 }
 
-// null for a body over the ceiling. The signal is asked and not the rejection: a pipe whose source has already ended
-// closes without one.
+// The signal is asked and not the rejection: a pipe whose source has already ended closes without one.
 async function collectBody(body, maxBytes) {
   const collector = createByteCollector(maxBytes);
   const overflow = new AbortController();
@@ -557,9 +543,6 @@ async function runCall(call) {
   }
 }
 
-// Any status resolves, a failure of the way there rejects: an address that is not a URL, a network error,
-// the deadline, a body over its ceiling. The rejection is an AppError with the code UPSTREAM_ERROR,
-// and an UpstreamError that names the call is its cause.
 export async function fetchUpstream(url, options = {}) {
   return runCall(readOptions(url, options, {
     signature: 'fetchUpstream(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret, isBinary })',
@@ -582,17 +565,15 @@ export function isClientErrorStatus(status) {
   return isStatusBetween(status, CLIENT_ERROR_STATUS_MIN, CLIENT_ERROR_STATUS_MAX);
 }
 
-// The start of a refusal goes into the error, for the code an upstream gives, with the secrets it echoes and the values
-// its own errors repeat masked before the cut, which could leave half of one. A secret address may come back cut into
-// its segments, in any form: its refusal keeps no body.
+// Masked before the cut, which could leave half of a secret. A secret address may come back cut into its segments,
+// in any form: its refusal keeps no body.
 function readRefusal(text, call, config) {
   return isNonEmptyString(text) && !call.isAddressSecret
     ? truncate(maskErrorValues(maskPieces(text, call.echoes)), config.http.errorBodyMaxLength)
     : undefined;
 }
 
-// A status that is not a success and a body that is not JSON reject the same way a failure of the way there does;
-// the parse error stays out, since it quotes the body around the place it failed.
+// The parse error stays out, since it quotes the body around the place it failed.
 export async function fetchJson(url, options = {}) {
   const call = readOptions(url, options, {
     signature: 'fetchJson(url, { service, method, headers, json, body, timeout, maxBytes, secrets, isAddressSecret })',
@@ -606,7 +587,6 @@ export async function fetchJson(url, options = {}) {
     throw createUpstreamFailure(call, UPSTREAM_FAILURE.STATUS, { status: result.status, durationMs: result.durationMs, body: readRefusal(result.text, call, config) });
   }
 
-  // A success with no body, such as 204, is no JSON to read.
   if (result.text === '') {
     return null;
   }

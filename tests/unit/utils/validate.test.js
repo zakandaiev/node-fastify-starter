@@ -2,6 +2,7 @@ import {
   EMAIL_MAX_LENGTH,
   REDIRECT_PATH_MAX_LENGTH,
   URL_MAX_LENGTH,
+  findSharedDomain,
   ipInCidr,
   isAllowedHost,
   isBaseUrl,
@@ -19,6 +20,7 @@ import {
   isSecureWebUrl,
   isSerializedOrigin,
   isWebUrl,
+  readHostname,
   toHostAddress,
   toIpAddress,
   toValidEmail,
@@ -41,7 +43,6 @@ const SCRIPT_URL = ['javascript', 'alert(1)'].join(':');
 
 const NOT_STRINGS = [null, undefined, 0, 1, true, {}, [], ['127.0.0.1'], { toString: () => '127.0.0.1' }];
 
-// Spellings that some resolvers read as an address, but that are not the canonical text of one.
 const NOT_CANONICAL_ADDRESSES = [
   '',
   'localhost',
@@ -448,8 +449,94 @@ describe('isAllowedHost', () => {
   });
 });
 
+describe('readHostname', () => {
+  test('gives the hostname of a Host as a URL writes it: without the port, in lower case, an IPv6 address in its brackets', () => {
+    assert.deepEqual(
+      ['example.com:8443', 'App.Example.COM', 'APP.TEST:443', '[::1]:4173'].map((host) => readHostname(host)),
+      ['example.com', 'app.example.com', 'app.test', '[::1]'],
+    );
+  });
+
+  test('gives null for a Host with a userinfo, which a URL would read as the host after the "@"', () => {
+    assertAll(readHostname, ['evil.com@localhost', 'user:secret@localhost'], null);
+  });
+
+  test('gives null for a Host a URL cannot parse and for what is not a string, even when its text form is a host', () => {
+    assertAll(readHostname, ['local host', 'example.com:65536', '[::1', '', ...NOT_STRINGS], null);
+  });
+});
+
+describe('findSharedDomain', () => {
+  function findEach(pairs) {
+    return pairs.map(([hostname, otherHostname]) => findSharedDomain(hostname, otherHostname));
+  }
+
+  function listSharing(pairs) {
+    return pairs.filter(([hostname, otherHostname]) => findSharedDomain(hostname, otherHostname) !== null);
+  }
+
+  test('gives the parent of two sibling hosts', () => {
+    assert.deepEqual(findEach([['api.app.test', 'www.app.test'], ['api.example.com', 'app.example.com']]), ['app.test', 'example.com']);
+  });
+
+  test('gives the apex for an apex and a subdomain of it, in either order', () => {
+    assert.deepEqual(findEach([['example.com', 'api.example.com'], ['api.example.com', 'example.com']]), ['example.com', 'example.com']);
+  });
+
+  test('gives the closest parent both hosts are under, never a wider one', () => {
+    assert.deepEqual(findEach([['app.eu.example.com', 'api.eu.example.com'], ['a.b.eu.example.com', 'c.eu.example.com']]), ['eu.example.com', 'eu.example.com']);
+  });
+
+  test('gives back a hostname paired with itself, localhost and an IP address among them', () => {
+    const hostnames = ['app.test', 'localhost', '127.0.0.1'];
+
+    assert.deepEqual(findEach(hostnames.map((hostname) => [hostname, hostname])), hostnames);
+  });
+
+  test('gives null for two hosts that share the top-level label alone, two names under localhost among them: labels are compared whole', () => {
+    assert.deepEqual(listSharing([
+      ['a.test', 'b.test'],
+      ['test', 'app.test'],
+      ['app.localhost', 'api.localhost'],
+      ['localhost', 'app.localhost'],
+      ['example.com', 'myexample.com'],
+    ]), []);
+  });
+
+  test('gives null for an IP address beside a name, and for two addresses, even two that end in the same numbers', () => {
+    assert.deepEqual(listSharing([['127.0.0.1', 'localhost'], ['localhost', '127.0.0.1'], ['192.168.0.1', '10.0.0.1']]), []);
+  });
+
+  test('gives null for a hostname with a label a cookie Domain does not take: empty, as of a trailing dot, with a hyphen at an end, or longer than 63 characters', () => {
+    const longLabel = 'a'.repeat(64);
+
+    assert.deepEqual(listSharing([
+      ['app.test.', 'www.app.test.'],
+      ['app.test.', 'www.app.test'],
+      ['www.app.test', 'app.test.'],
+      ['app.test', '.app.test'],
+      ['app.test', 'www..app.test'],
+      ['www..app.test', 'app.test'],
+      ['a..b.app.test', 'c.app.test'],
+      ['api.-x-.test', 'www.-x-.test'],
+      ['api.app.test', 'www-.app.test'],
+      [`api.${longLabel}.test`, `www.${longLabel}.test`],
+    ]), []);
+  });
+
+  test('gives null for a value isHostname() refuses, even beside the same value or a sibling written alike: a port, upper case, what is not a string', () => {
+    const refused = ['app.test:443', 'App.Test', ...NOT_STRINGS];
+    const pairs = [
+      ...refused.flatMap((value) => [[value, 'www.app.test'], ['www.app.test', value], [value, value]]),
+      ['www.app.test:443', 'api.app.test:443'],
+      ['WWW.App.Test', 'API.App.Test'],
+    ];
+
+    assert.deepEqual(listSharing(pairs), []);
+  });
+});
+
 describe('isPrivateAddress', () => {
-  // [first address, last address, the address before the block, the address after it]
   const IPV4_BLOCKS = [
     ['0.0.0.0', '0.255.255.255', null, '1.0.0.0'],
     ['10.0.0.0', '10.255.255.255', '9.255.255.255', '11.0.0.0'],

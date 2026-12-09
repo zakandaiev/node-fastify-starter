@@ -47,11 +47,8 @@ const CAUGHT_UP_MESSAGE = 'The catch-up of the streams found rows they lacked: t
 const { NOTIFICATION, RESET } = REALTIME_EVENT;
 const RESET_DATA = '{}';
 
-// How far back from its cursor a read of a stream looks again: a row of a transaction still open commits within it.
 const OVERLAP_MS = readReplayOverlapMs(createTestConfig());
 
-// Rows around a cursor: past the overlap before it, inside it, and after the cursor by less than the overlap, so the
-// read that follows the replay still sees the row inside it.
 const OUTSIDE_MS = OVERLAP_MS + convertStringToMs('1s');
 const INSIDE_MS = OVERLAP_MS / 3;
 const AFTER_MS = OVERLAP_MS / 5;
@@ -59,10 +56,8 @@ const AFTER_MS = OVERLAP_MS / 5;
 // Older than the row of the transaction beside it by more than a step back of the clock of the database.
 const LATE_SHIFT_SECONDS = 5;
 
-// A cap a test passes with a few rows, and a look of the catch-up it can wait for.
 const SMALL_REPLAY = Object.freeze({ replayMaxRows: 3, catchUpInterval: '1s' });
 
-// A test that waits at a gate a regression never opens fails at this, instead of holding the run.
 const HANG_TIMEOUT_MS = 20_000;
 
 const KYIV = 'Europe/Kyiv';
@@ -75,8 +70,6 @@ const LINKED = freezeDeep({
   payload: { providerName: 'Google', ip: '203.0.113.7', linkedAt: '2026-11-20T10:15:00.000Z' },
 });
 
-// Days apart, far past the overlap: a reconnect from the second gets the third and the fourth, the read one too, and
-// neither the first nor the email after them.
 const HISTORY = freezeDeep([
   { ...WELCOME, createdAt: '2026-11-20T08:00:00.000Z' },
   { ...LINKED, createdAt: '2026-11-21T08:00:00.000Z' },
@@ -98,8 +91,6 @@ const AROUND_CURSOR = freezeDeep([CURSOR_AT - OUTSIDE_MS, CURSOR_AT - INSIDE_MS,
   createdAt: new Date(ms),
 })));
 
-// The inbox of a user, and what it does not show, newer than its newest notification: an email and a type this server
-// does not know.
 const INBOX = freezeDeep([
   { ...WELCOME, createdAt: '2026-11-20T08:00:00.000Z' },
   { ...LINKED, createdAt: '2026-11-21T08:00:00.000Z' },
@@ -126,8 +117,7 @@ const NEWEST_SQL = `
   LIMIT 1
 `;
 
-// An app of the test, with a log the test reads, listening, its bus on a prefix of its own and subscribed: a wake
-// published before Redis counts the subscription would be lost.
+// A wake published before Redis counts the subscription would be lost.
 async function openStreamApp(t, sections = {}) {
   const { fastify, sink } = await openLoggedRouteApp(t, testDb, { ...sections, redis: { keyPrefix: `${testRedis.keyPrefix}${uuidv7()}:` } });
   const channel = fastify.redis.toChannel(REALTIME_WAKE_CHANNEL);
@@ -144,8 +134,6 @@ async function signInUser(fastify, profile = {}) {
   return { userId, device: await signIn(fastify, { userId }) };
 }
 
-// As a browser opens it again, with the cookie of its session and the last id it was given, on a connection of its own
-// that goes when the test ends: the answer, and its body read as it comes.
 async function openStream(t, fastify, device, lastEventId = null) {
   const controller = new AbortController();
 
@@ -166,7 +154,6 @@ async function openStream(t, fastify, device, lastEventId = null) {
   return readEventStream(response.body);
 }
 
-// The first block of a stream, its retry hint checked: reconnectDelay moved by up to reconnectSpread of itself.
 async function readHead(reader, { reconnectDelay, reconnectSpread }) {
   const { retry, ...head } = await waitFor(() => reader.blocks[0], 'the head of the stream');
   const delayMs = convertStringToMs(reconnectDelay);
@@ -186,7 +173,6 @@ function resetTo(id) {
   };
 }
 
-// A row as notify() leaves one, at the moments the test names: web rows are sent as they are written.
 async function insertNotification(fastify, {
   createdAt,
   readAt = null,
@@ -205,7 +191,6 @@ function insertAll(fastify, userId, rows) {
   return mapSeries(rows, (row) => insertNotification(fastify, { ...row, userId }));
 }
 
-// Inside a transaction: the id of the web row it writes.
 async function notifyWeb(userId) {
   const [{ id }] = await notify({ to: { userId }, ...WELCOME, channels: [NOTIFICATION_CHANNEL.WEB] });
 
@@ -216,8 +201,6 @@ function notifyIn(fastify, userId) {
   return runInTransaction(fastify, () => notifyWeb(userId));
 }
 
-// The row and the wake of notify(), without its lock of the user: two of them for one user commit side by side, where
-// that lock would hold the later one until the first commits.
 async function writeUnlocked(userId) {
   const id = await insertOutboxRow(OUTBOX_QUEUE.NOTIFICATIONS, {
     ...WELCOME,
@@ -255,8 +238,8 @@ function waitForEventOf(reader, id) {
   return reader.waitForEvent((event) => event.id === id, `the event of ${id}`);
 }
 
-// Each line counts what one look of the catch-up found missing. A look that comes before the pull it asked for has
-// ended finds the same rows again: a slow pull may add a line just like it.
+// A look of the catch-up that comes before the pull it asked for has ended finds the same rows again: a slow pull may
+// add a line just like it.
 function assertCaughtUp(lines, realtime) {
   const expected = { level: LOG_LEVEL.INFO, realtime };
 
@@ -400,8 +383,6 @@ describe('the stream of notifications: a fresh connect', { skip: testRedis.skip 
 describe('the stream of notifications: more than it sends in one go', { skip: testRedis.skip || testDb.skip }, () => {
   before(() => up());
 
-  // The canary is a row no wake tells of: only a look of the catch-up brings it, and that look reads the rows of the
-  // reset as well.
   test('more rows in one transaction than a stream sends in one go give it one reset that names the newest and no event of them; a look of the catch-up after it finds none of them missing, and a newer row then comes alone', async (t) => {
     const { fastify, sink } = await openStreamApp(t, { realtime: SMALL_REPLAY });
     const user = await signInUser(fastify);

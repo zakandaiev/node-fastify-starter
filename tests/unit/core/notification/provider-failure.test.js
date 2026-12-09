@@ -98,7 +98,6 @@ async function listen(t, server) {
   return server.address().port;
 }
 
-// Takes each connection and never says a word: a client that opens TLS waits for a handshake that never comes.
 async function createSilentServer(t) {
   const sockets = new Set();
   const server = net.createServer((socket) => {

@@ -27,7 +27,6 @@ const SIGNATURE = 'notify({ to: { userId, <contact> }, type, payload, channels, 
 const USER_FIELD = 'userId';
 const DEDUP_KEY_SEPARATOR = ':';
 
-// The key of the row of one channel, as a producer that reads its row back finds it.
 export function toChannelDedupKey(dedupKey, channelName) {
   return dedupKey === null
     ? null
@@ -45,15 +44,12 @@ function isDedupKey(dedupKey, channels) {
     || (isNonEmptyString(dedupKey) && channels.every((name) => toChannelDedupKey(dedupKey, name).length <= OUTBOX_DEDUP_KEY_MAX_LENGTH));
 }
 
-// null as well as a key left out: the confirmed contact of the user.
 function readAddress(to, channel) {
   return channel.contact !== undefined && Object.hasOwn(to, channel.contact)
     ? to[channel.contact] ?? null
     : null;
 }
 
-// An address of its own lets a message skip the confirmed contact: only a type written for that, such as a code that
-// confirms the address, may take one, and only for a channel listed with it.
 function assertAddresses(to, { type, payload, channels }) {
   if (readRowAddress(payload) !== null) {
     throw new TypeError(`${SIGNATURE} takes an address of its own as to.<contact> alone: payload.secret.recipient is where it keeps one`);
@@ -84,7 +80,6 @@ function assertAddresses(to, { type, payload, channels }) {
   });
 }
 
-// An unknown type fails here, never later: a row of it would wait for ever for a worker that knows it.
 function assertNotification({
   to,
   type,
@@ -125,8 +120,6 @@ function readStoredPayload(channel, payload, address = null) {
     : withRowAddress(payload, address);
 }
 
-// A row written sent is rendered only once its user opens the inbox: a template that gives nothing for it fails now,
-// with the event, not then.
 function assertImmediateMessages(template, channels, { type, payload }) {
   const { defaultLocale } = getContext().config.notification;
 
@@ -158,7 +151,6 @@ async function lockRecipient(userId) {
   return user;
 }
 
-// The right to a channel is a confirmed contact, read under the lock of the user, or the address given for the channel.
 async function isEligible({ channel, address }, { template, user, config }) {
   if (!isFunction(template[channel.name]) || !channel.isEnabled(config) || isMutedFor(template, channel, user)) {
     return false;
@@ -187,7 +179,6 @@ async function insertRow({ channel, address }, {
   return { id, channel };
 }
 
-// The address in the form the channel sends to, or null for the confirmed contact.
 function toTarget(to, channel) {
   const address = readAddress(to, channel);
 

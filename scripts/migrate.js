@@ -38,7 +38,6 @@ const {
 
 const ARG_NAMES = Object.freeze(['direction', 'type', 'names', 'names-exclude', 'dry-run']);
 
-// What a direction takes besides itself: an argument that would do nothing is refused, not passed over.
 const DIRECTION_ARGS = Object.freeze({
   [UP]: ['type', 'names', 'names-exclude', 'dry-run'],
   [DOWN]: ['type', 'names', 'names-exclude', 'dry-run'],
@@ -71,15 +70,12 @@ const STATE_TEXTS = Object.freeze({
   [MIGRATION_STATE.MISSING]: 'applied, not known to this build',
 });
 
-// The lines of the migrator are the output: a query of the pool is not logged beside them, a warning is. Of the clients
-// of Redis only an error is: the run says itself, in a line of its own, when the cache did not take the bump.
 const LOG_LEVEL = 'warn';
 const REDIS_LOG_LEVEL = 'error';
 
 const CHANGING_DIRECTIONS = Object.freeze([UP, DOWN, FRESH]);
 const STOPPABLE_DIRECTIONS = Object.freeze([UP, DOWN, FRESH, VERIFY]);
 
-// The failure of a deploy step that nobody may be watching; on the machine of a developer an alert would be noise.
 const ALERTED_DIRECTIONS = Object.freeze([UP, DOWN]);
 const ALERT_TITLE = 'Migration failed';
 const ALERT_KEY = 'migration-failed';
@@ -267,7 +263,6 @@ async function runMake({ selection, label, print }) {
   return EXIT_OK;
 }
 
-// Where the run is going is said first: an environment may point at another server than the one meant.
 function printTarget({ label, print }, config) {
   const {
     user, host, port, database,
@@ -276,8 +271,6 @@ function printTarget({ label, print }, config) {
   print(`⏳ ${label} target: ${user}@${host}:${port}/${database} (APP_MODE=${config.app.mode})`);
 }
 
-// Only a run that may change the database opens Redis. With a cache Redis of its own the main client is made beside
-// it, and is never connected.
 function createCacheClients({ direction, isDryRun }, redisConfig) {
   return CHANGING_DIRECTIONS.includes(direction) && !isDryRun
     ? createRedisClients(redisConfig, { log: createLogger({ level: REDIS_LOG_LEVEL }) })
@@ -329,8 +322,7 @@ async function runAndBump(job, context) {
   }
 }
 
-// From the context of the run, before its Redis is closed; a run stopped by a signal is a failed step too. A dry run
-// changes nothing, and whoever ran it reads its verdict.
+// From the context of the run, before its Redis is closed.
 async function alertFailure({ options }, config, error) {
   if (config.app.isDev || options.isDryRun || !ALERTED_DIRECTIONS.includes(options.direction)) {
     return false;
@@ -345,8 +337,8 @@ async function alertFailure({ options }, config, error) {
   return true;
 }
 
-// The server is checked before anything is read or written on it; "fresh" may be refused before the database
-// is looked for, and what it runs afterwards goes through connections that are each checked.
+// "fresh" may be refused before the database is looked for, and what it runs afterwards goes through connections that
+// are each checked.
 async function runCommand(job, config) {
   const log = createLogger({ level: LOG_LEVEL });
   const db = createDb(config.db);
@@ -385,7 +377,6 @@ async function runCommand(job, config) {
   }
 }
 
-// Resolves with the exit code and never rejects: whatever went wrong is the last line it prints.
 export async function runMigrate({
   readConfig,
   args = argv.slice(2),

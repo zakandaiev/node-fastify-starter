@@ -5,7 +5,6 @@ import { isString } from '#utils/type.js';
 
 const EXTENSION_SEPARATOR = '.';
 
-// The UUID without the anchors of UUID_REGEXP: the extension follows it.
 const UUID_PATTERN = UUID_REGEXP.source.slice(1, -1);
 const EXTENSION_PATTERN = MIME_EXTENSIONS.map((extension) => escapeRegExp(extension)).join('|');
 

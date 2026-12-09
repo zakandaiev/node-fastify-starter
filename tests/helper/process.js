@@ -60,9 +60,8 @@ export async function createWorkDir(t, envFile) {
   return directory;
 }
 
-// What the code and its tests read, in a working directory of its own; node_modules is linked, as a junction: Windows
-// makes one without the rights a symbolic link needs. The code of a copy runs in a child process alone: imported here,
-// it would load a second set of every module of the project.
+// node_modules is a junction: Windows makes one without the rights a symbolic link needs. The code of a copy runs in a
+// child process alone: imported here, it would load a second set of every module of the project.
 export async function createProjectCopy(t, envFile) {
   const directory = await createWorkDir(t, envFile);
 
@@ -94,9 +93,9 @@ function collectOutput(child) {
   return output;
 }
 
-// Only system variables are inherited: an APP_* of the developer's shell must not leak into the child.
-// Two variables of the test runner are left out as well: with NODE_TEST_CONTEXT a child that uses node:test writes
-// the wire format of the runner instead of its report, with FORCE_COLOR (set when the runner prints to a terminal) it colours it.
+// An APP_* of the developer's shell must not leak into the child. With NODE_TEST_CONTEXT a child that uses node:test
+// writes the wire format of the runner instead of its report; with FORCE_COLOR (set when the runner prints to a
+// terminal) it colours it.
 function spawnNode(nodeArgs, { cwd, env = {} } = {}) {
   const child = spawn(execPath, nodeArgs, {
     cwd,
@@ -134,12 +133,10 @@ function spawnNode(nodeArgs, { cwd, env = {} } = {}) {
   return node;
 }
 
-// The root is where the script is found: a copy of the project runs the scripts of its own.
 export function startNode(script, { args = [], root = absPath.root, ...options } = {}) {
   return spawnNode([nodePath.join(root, script), ...args], options);
 }
 
-// For a process that must exit by itself: one that keeps running fails the test instead of hanging it.
 async function waitForExit(node, name, timeoutMs, end = () => node.child.kill('SIGKILL')) {
   let isTimedOut = false;
 
@@ -162,9 +159,8 @@ export function runNode(script, options) {
   return waitForExit(startNode(script, options), script, PROCESS_TIMEOUT_MS);
 }
 
-// Test files run by a runner of their own, in the working directory of another project, such as a copy of this one: each
-// test has testTimeoutMs, the run timeoutMs, and concurrency files run at once. At the deadline the runner gets SIGTERM,
-// which cancels its files: on Linux and macOS a SIGKILL would leave them running, only Windows ends them with it.
+// At the deadline the runner gets SIGTERM, which cancels its files: on Linux and macOS a SIGKILL would leave them
+// running, only Windows ends them with it.
 export function runNodeTests(files, {
   timeoutMs,
   testTimeoutMs,
@@ -208,8 +204,8 @@ export function listStopHandlers() {
   return Object.fromEntries(STOP_SIGNALS.map((signal) => [signal, process.listeners(signal)]));
 }
 
-// What a stop has added since "before" was listed: one function on both signals. A test calls it instead of emitting
-// the signal, since a handler of the test runner on a signal would end the run of the tests.
+// A test calls the listeners this returns instead of emitting the signal: a handler of the test runner on a signal
+// would end the run of the tests.
 export function listAddedStopHandlers(before) {
   return process.listeners('SIGINT').filter((listener) => !before.SIGINT.includes(listener));
 }

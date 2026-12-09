@@ -43,7 +43,6 @@ const TEXTS = Object.freeze({
   }),
 });
 
-// A lock screen shows a push, and FCM and APNs read it in clear: it names no key by the name its maker typed.
 const PUSH_HIDDEN_FIELDS = Object.freeze(['name']);
 
 function readTexts(locale) {
@@ -67,8 +66,6 @@ function web(payload, locale) {
   };
 }
 
-// Only a session of the account makes a key, and ending the sessions leaves the key working: whoever did not make it is
-// sent to the page of the keys, where it is deleted.
 export default Object.freeze({
   example: Object.freeze({ name: 'Nightly import', scopes: Object.freeze(['users:read']), createdAt: '2026-12-03T10:15:00.000Z' }),
 

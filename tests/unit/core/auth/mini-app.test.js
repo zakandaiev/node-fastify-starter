@@ -54,7 +54,6 @@ const OTHER_USER = Object.freeze({ id: 777000222, first_name: 'Borys' });
 const QUERY_ID = 'AAHdF6IQAAAAAN0XohDtest';
 const THIRD_PARTY_SIGNATURE = 'third-party_signature-of_telegram';
 
-// The person in a key of the limiter: base64url of an HMAC-SHA256, 32 bytes.
 const PERSON_KEY_REGEXP = /^telegram:[\w-]{43}:8\.8\.8\.8$/;
 
 function nowSeconds() {
@@ -77,7 +76,6 @@ function readKeyOf(body, ip = ADDRESS) {
   return readMiniAppLimitKey({ ip, server: { config: ON_CONFIG }, body });
 }
 
-// By node:crypto, apart from the code under test: the HMAC-SHA256 of the Telegram id keyed by the token of the bot.
 function toPersonKey(userId, address = ADDRESS) {
   return `telegram:${createHmac('sha256', BOT_TOKEN).update(String(userId)).digest('base64url')}:${address}`;
 }

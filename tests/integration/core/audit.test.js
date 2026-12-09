@@ -80,7 +80,6 @@ async function insertUser() {
   return id;
 }
 
-// A pool of its own that logs every statement it sends, for a test that proves none was sent.
 function openWatchedPool(t) {
   const sink = createLogSink();
   const pool = testDb.open({ logger: { level: 'info', stream: sink.stream } }, t);

@@ -44,7 +44,6 @@ export const sort = freezeDeep([
   { value: 'newest', label: 'Newest first', orderBy: 'created_at DESC, id DESC' },
 ]);
 
-// The index of the database -> the field of the API that a duplicate is reported on.
 export const unique = freezeDeep({
   [UNIQUE_INDEX.GROUPS_SLUG]: 'slug',
 });

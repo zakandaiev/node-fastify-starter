@@ -22,7 +22,6 @@ const CACHE_REDIS_URL = '/health/cache-redis';
 const UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE_ERROR';
 const UNAVAILABLE_MESSAGE = 'Service unavailable';
 
-// What a failure of a service says and the address it names: none of it may reach the answer of a probe.
 const FAILURE_TEXT_REGEXP = /ECONNREFUSED|ER_[A-Z_]+|127\.0\.0\.1|Redis is not ready|lacks migrations/;
 
 const NEWER_MIGRATION = Object.freeze({ version: 9999, name: 'newer_than_the_build' });
@@ -42,7 +41,6 @@ const POLICY_FIELD = 'maxmemory_policy';
 const testDb = await createTestDb();
 const testRedis = await createTestRedis();
 
-// The cache Redis of its own is the Redis of the tests, reached a second time.
 function toCacheRedisEnv() {
   const env = readRedisEnv();
 
@@ -63,7 +61,6 @@ async function connectClients(fastify) {
   return fastify;
 }
 
-// An app on the database of the file, its Redis connected unless it is told it is down.
 async function openApp(t, { isRedisUp = true, ...sections } = {}) {
   const fastify = await testDb.buildApp({
     ...sections,

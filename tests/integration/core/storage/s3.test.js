@@ -39,16 +39,13 @@ const STORED_HEADERS = Object.freeze([
   ['gif', 'image/gif', 'attachment'],
 ]);
 
-// Far past the 7 days of urlTtl and the half of them its window may start before.
 const LONG_AGO_MS = convertStringToMs('30d');
 
 const SHORT_TIMEOUT = '0.5s';
 
-// More than the bucket of the listing holds: the listing reads it to its end.
 const LONG_LIMIT = 20;
 
 const LIST_PAGE_MAX_KEYS = 1000;
-// One more key than a page of ListObjectsV2 holds: the listing must go on with the continuation token of MinIO.
 const OVER_A_PAGE = LIST_PAGE_MAX_KEYS + 1;
 
 const CODE_ELEMENT = 'Code';
@@ -56,7 +53,6 @@ const HEX_DIGEST_REGEXP = /[\da-f]{64}/;
 const SIGNER_REGEXP = /AWS4|Signature|Credential|x-amz/i;
 const MASKED_VALUE = '***';
 
-// Each method on a key, named by its work: assertFailures() takes the reason of each in this order.
 const CALLS = Object.freeze([
   ['write a file', (storage, key) => storage.put(key, BYTES)],
   ['read a file', (storage, key) => storage.get(key)],
@@ -75,7 +71,6 @@ function readStoredHeaders(headers) {
   return [headers.get(HEADER.CONTENT_TYPE), headers.get(HEADER.CACHE_CONTROL), headers.get(HEADER.CONTENT_DISPOSITION)];
 }
 
-// The signature is the last parameter presignUrl() writes: its last digit, another one.
 function changeSignature(address) {
   return `${address.slice(0, -1)}${address.endsWith('0') ? '1' : '0'}`;
 }
@@ -84,7 +79,6 @@ async function readAnswer(response) {
   return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };
 }
 
-// A list call and the number of pages of ListObjectsV2 it has read, each a call of its own in the log.
 async function listCounted(store, options) {
   forgetLines(store.sink);
 
@@ -93,7 +87,6 @@ async function listCounted(store, options) {
   return [keys, findLogLines(store.sink, UPSTREAM_MESSAGE).length];
 }
 
-// Every method on two keys: a failure reads the same for both and names neither.
 async function failEveryCall(storage) {
   const keys = [toStorageKey('webp'), toStorageKey('pdf')];
   const outcomes = await Promise.allSettled(keys.flatMap((key) => CALLS.map(([, call]) => call(storage, key))));
@@ -107,7 +100,6 @@ function describeOutcome(outcome) {
     : outcome.reason.message;
 }
 
-// A plain Error, so a route answers 500, whose text holds no key, bucket, address or secret: an alert repeats for each.
 function assertFailures({ keys, outcomes }, reasons, hidden) {
   const expected = CALLS.map(([operation], index) => (reasons[index] === false
     ? false
@@ -120,8 +112,6 @@ function assertFailures({ keys, outcomes }, reasons, hidden) {
   });
 }
 
-// The log names a call by its service, method, address and status: the values of its query are masked, and nothing of
-// the signature is there.
 function assertCleanLog(sink, secrets) {
   const lines = findLogLines(sink, UPSTREAM_MESSAGE);
   const text = JSON.stringify(sink.lines);

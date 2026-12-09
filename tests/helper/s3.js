@@ -23,7 +23,7 @@ import { after } from 'node:test';
 
 export const BUCKET_PREFIX = 'nfs-test-';
 
-// Calls of a helper at once: a bucket of the tests may hold more objects than one process should open sockets for.
+// A bucket of the tests may hold more objects than one process should open sockets for.
 const CALLS_AT_ONCE = 32;
 
 // The root account of every MinIO of the tests: CI and docker-compose.yml. No test reads APP_S3_*, so the
@@ -49,7 +49,6 @@ function toEndpoint() {
   return `http://${host}:${port}`;
 }
 
-// A name with "/" keeps its segments, as S3 takes it.
 function toPath(bucket, name = null) {
   return name === null
     ? `/${bucket}`
@@ -60,8 +59,6 @@ export function readElements(xml, name) {
   return Array.from(xml.matchAll(new RegExp(`<${name}>([^<]*)</${name}>`, 'g')), ([, value]) => decodeXmlEntities(value));
 }
 
-// Signed as the adapter signs, sent by fetch() alone: no context, no log, any status resolves. Not through the adapter:
-// a broken one must not break the setup of its own tests.
 export async function sendToMinio({
   method,
   path,
@@ -121,12 +118,11 @@ async function readObjectNames(bucket, token, names) {
     : readObjectNames(bucket, nextToken, listed);
 }
 
-// Every name the bucket holds, in the order S3 lists them: by their bytes.
+// In the order S3 lists them: by their bytes.
 export function listObjectNames(bucket) {
   return readObjectNames(bucket, null, []);
 }
 
-// An object of any name, the adapter bypassed: a name outside the key form among them.
 export function placeObject(bucket, name, body = FOREIGN_BYTES, headers = {}) {
   return callMinio({
     method: HTTP_METHOD.PUT,
@@ -170,12 +166,11 @@ export async function removeBucket(bucket) {
   return bucket;
 }
 
-// The moment is the UUIDv7 the name carries: a bucket of another name is not of the tests' making and is left alone.
 function isStaleBucket(name) {
   return name.startsWith(BUCKET_PREFIX) && isStaleId(name.slice(BUCKET_PREFIX.length));
 }
 
-// Resolves with the names it has removed: a bucket the file beside this one removes at the same moment must not fail it.
+// A bucket the file beside this one removes at the same moment must not fail it.
 export async function removeStaleBuckets() {
   const stale = (await listBucketNames()).filter((name) => isStaleBucket(name));
   const results = await Promise.allSettled(stale.map((name) => removeBucket(name)));
@@ -183,7 +178,6 @@ export async function removeStaleBuckets() {
   return stale.filter((name, index) => results[index].status === 'fulfilled');
 }
 
-// The settings the app takes from APP_S3_* for this bucket of the MinIO of the tests; a test of a failure changes one.
 export function toMinioSettings(bucket, overrides = {}) {
   return Object.freeze({
     endpoint: toEndpoint(),
@@ -194,7 +188,6 @@ export function toMinioSettings(bucket, overrides = {}) {
   });
 }
 
-// The upload section of a config of the tests, its storage on S3: the root of its own stays, and no file lands there.
 export function toS3UploadSection(s3, storage = {}) {
   return {
     storage: {
@@ -206,7 +199,6 @@ export function toS3UploadSection(s3, storage = {}) {
   };
 }
 
-// Nearer the deadline of the section than that of config.http, which fetchUpstream takes when a call names none.
 export function assertCutBySection(error, { sectionTimeout, httpTimeout }) {
   const { durationMs } = findUpstreamError(error.cause);
   const [sectionMs, httpMs] = [sectionTimeout, httpTimeout].map((timeout) => convertStringToMs(timeout));
@@ -214,7 +206,6 @@ export function assertCutBySection(error, { sectionTimeout, httpTimeout }) {
   assert.ok(durationMs - sectionMs < httpMs - durationMs, `cut after ${durationMs} ms`);
 }
 
-// Each method runs in a context of the test, as in a request or a job: the adapter takes its config and its log there.
 function bindToContext(storage, context) {
   return Object.freeze(mapValues(storage, (method) => (...args) => runInContext(context, () => method(...args))));
 }
@@ -231,8 +222,6 @@ export function openS3Storage(s3, { storage = {} } = {}) {
   };
 }
 
-// Another empty bucket, for a test that lists what its bucket holds: it goes with the test, or with the file if that
-// fails.
 async function createBucket(scope, t) {
   const bucket = await addBucket(createBucketName());
 
@@ -263,9 +252,7 @@ function removeBuckets(scope) {
   return Promise.all([...scope.buckets].map((bucket) => removeBucket(bucket)));
 }
 
-// A bucket of its own for the test file that calls this at its top level, as createTestDb() gives a database: emptied and
-// removed after its last test. Without MinIO it returns only "skip", the reason for describe(name, { skip }); in CI it
-// throws instead.
+// At the top level of a test file only. Without MinIO it returns only "skip", the reason for describe(name, { skip }).
 export async function createTestBucket() {
   const skip = await getServiceSkip(['minio']);
 

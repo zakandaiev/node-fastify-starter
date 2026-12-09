@@ -6,6 +6,7 @@ import {
   isLoopbackAddress,
   isLoopbackHostname,
   isPrivateAddress,
+  readHostname,
   toIpAddress,
 } from '#utils/validate.js';
 
@@ -20,10 +21,9 @@ export const CLIENT_ADDRESS_HEADERS = Object.freeze([
 ]);
 
 const HOP_SEPARATOR = ',';
-const HOST_URL_PREFIX = 'http://';
 const LOCALHOST_SUFFIX = '.localhost';
 
-// Where a session is used from, within its columns: a longer text would fail the sign-in and every refresh after it.
+// Within the columns of sessions: a longer text would fail the sign-in and every refresh after it.
 export function readClient(request) {
   const userAgent = truncate(request.headers[HEADER.USER_AGENT], SCHEMA_LIMITS.userAgentMaxLength, NO_SUFFIX);
 
@@ -35,21 +35,7 @@ export function readClient(request) {
   };
 }
 
-// A Host is a host and a port: with a userinfo, "evil.com@localhost" would parse to localhost.
-function readHostname(host) {
-  if (!isString(host) || !URL.canParse(`${HOST_URL_PREFIX}${host}`)) {
-    return null;
-  }
-
-  const url = new URL(`${HOST_URL_PREFIX}${host}`);
-
-  return url.username === '' && url.password === ''
-    ? url.hostname
-    : null;
-}
-
-// A browser takes a .localhost name to this machine by itself, without DNS; the host of the app is pointed here by
-// the developer.
+// A browser takes a .localhost name to this machine by itself, without DNS (RFC 6761 §6.3).
 function isLocalHostname(hostname, appHost) {
   return isLoopbackHostname(hostname)
     || hostname.endsWith(LOCALHOST_SUFFIX)
@@ -60,7 +46,6 @@ function hasLoopbackHopsOnly(forwardedFor) {
   return isString(forwardedFor) && forwardedFor.split(HOP_SEPARATOR).every((hop) => isLoopbackAddress(hop.trim()));
 }
 
-// A dev proxy on this machine names its client in X-Forwarded-For, a loopback one; any other header is a proxy in front.
 function hasLocalHopsOnly(headers) {
   const forwardedFor = headers[HEADER.X_FORWARDED_FOR];
 
@@ -68,9 +53,9 @@ function hasLocalHopsOnly(headers) {
     && (forwardedFor === undefined || hasLoopbackHopsOnly(forwardedFor));
 }
 
-// A worker, a job or a monitor of the own network: a private socket, and no header that names a client. A proxy names
-// its client in one, and an SSR server the visitor it renders for. The network of the proxy is private too, so its range
-// alone would let all public traffic in. The socket, not request.ip, which trustProxy takes from those headers.
+// A proxy names its client in a header, and an SSR server the visitor it renders for. The network of the proxy is
+// private too, so its range alone would let all public traffic in. The socket, not request.ip, which trustProxy takes
+// from those headers.
 export function isInternalRequest(request) {
   return isPrivateAddress(request.socket?.remoteAddress)
     && CLIENT_ADDRESS_HEADERS.every((name) => request.headers[name] === undefined);

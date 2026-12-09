@@ -81,8 +81,6 @@ const ENDPOINT_FAILURES = Object.freeze({
   [UPSTREAM_FAILURE.TOO_MANY_REDIRECTS]: Object.freeze({ kind: CHANNEL_FAILURE.PERMANENT, reason: PROVIDER_FAILURE_REASON.REDIRECT }),
 });
 
-// The app sends nothing to a subscription its push service would refuse for good: one made for a key the app no longer
-// signs with, or an endpoint off the push services the app sends to.
 class SubscriptionRefusal extends Error {
   constructor(failure) {
     super(`${NOTIFICATION_PROVIDER.WEBPUSH} refused the subscription before any call: ${failure.reason}`);
@@ -91,8 +89,8 @@ class SubscriptionRefusal extends Error {
   }
 }
 
-// A token for each push service an endpoint names, its aud, kept for each set of settings: a user may name any subdomain
-// of a push service, so the one sent to longest ago gives way once tokenCacheSize are kept.
+// A user may name any subdomain of a push service, the aud of a token: the one sent to longest ago gives way once
+// tokenCacheSize are kept.
 const tokenCaches = new WeakMap();
 
 function signToken(audience, latest, settings) {
@@ -125,7 +123,6 @@ function readAudienceCaches(settings) {
   return tokenCaches.get(settings);
 }
 
-// The cache of a push service no push went to for the life of a token goes: the token it holds has ended.
 function readAudienceTokens(audience, { settings, config }) {
   const caches = readAudienceCaches(settings);
   const now = performance.now();
@@ -148,7 +145,8 @@ function writePayload(message, { notificationId, notificationType }) {
   });
 }
 
-// The id of the notification is the Topic of the push: a retry of its row replaces the push a push service holds yet.
+// The id of the notification is the Topic of the push (RFC 8030): a retry of its row replaces the push a push service
+// holds yet.
 function writeHeaders(token, { settings, notificationId, expiresAt }) {
   return {
     [HEADER.TTL]: String(readSecondsLeft(expiresAt, TTL_SECONDS)),
@@ -232,9 +230,8 @@ function classifyStatus(status) {
     : { kind: CHANNEL_FAILURE.PERMANENT, reason: toCodeReason(status) };
 }
 
-// What a user may name fails as the endpoint's, not as the app's: a host off the allow-list, as the endpoint rule refuses
-// it, a host no resolver knows, a resolver that filters a push service out among them, and a redirect. A TLS that fails
-// is the app's: a host of the list that resolves is a push service.
+// What a user may name fails as the endpoint's, not as the app's: a host off the allow-list, a host no resolver knows
+// and a redirect. A TLS that fails is the app's: a host of the list that resolves is a push service.
 function classify(error) {
   if (error instanceof SubscriptionRefusal) {
     return { ...error.failure };
@@ -255,7 +252,6 @@ function classify(error) {
     : classifyWayFailure(error);
 }
 
-// No webhook: a push service reports no delivery to the app.
 export const webPushProvider = Object.freeze({
   id: NOTIFICATION_PROVIDER.WEBPUSH,
   channel: NOTIFICATION_CHANNEL.PUSH,

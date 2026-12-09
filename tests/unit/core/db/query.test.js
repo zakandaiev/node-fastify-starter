@@ -77,9 +77,6 @@ const BUSIEST_SORT = Object.freeze({
 
 const PENDING = Symbol('pending');
 
-// A database of the test: it records every statement it is asked, gives a count to the COUNT of a page and the rows
-// to anything else. "hold" keeps every answer back until the test lets it go, and "failure" fails every statement;
-// the COUNT of a page waits for "countHold" and fails with "countFailure", the same two by default.
 function createFakeDb({
   rows = [ROW],
   fields = FIELDS,

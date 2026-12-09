@@ -10,12 +10,14 @@ import {
 import { normalizePhone } from '#utils/string.js';
 import { isCredentialScopePart, isS3Endpoint } from '#utils/sigv4.js';
 import {
+  findSharedDomain,
   isBaseUrl,
   isEmail,
   isNativeRedirectUri,
   isS3Bucket,
   isS3Region,
   isWebUrl,
+  readHostname,
 } from '#utils/validate.js';
 import { readWebPushPublicKey } from '#utils/web-push.js';
 import Ajv from 'ajv';
@@ -54,11 +56,9 @@ export const MODE = Object.freeze({
 });
 
 function isPublicHost(value) {
-  return HOST_REGEXP.test(value) && URL.canParse(`http://${value}`);
+  return HOST_REGEXP.test(value) && readHostname(value) !== null;
 }
 
-// The items of a list as env writes it, "anna@example.com, borys@example.com": a blank one, as after a trailing comma,
-// is no item. The format of a variable and the config that reads it split it here alike.
 export function readEnvList(value = '') {
   return value
     .split(LIST_SEPARATOR)
@@ -70,7 +70,6 @@ function isEmailList(value) {
   return readEnvList(value).every((item) => isEmail(item));
 }
 
-// An origin as a browser sends it in Origin, which a path, a query or a fragment would never match.
 function isOrigin(value) {
   if (!isWebUrl(value)) {
     return false;
@@ -93,15 +92,12 @@ export function isTwilioServiceSid(value) {
   return isString(value) && TWILIO_SERVICE_SID_REGEXP.test(value);
 }
 
-// A number of the account in E.164 exactly, a sender name, or a Messaging Service that picks the sender itself.
 function isTwilioSender(value) {
   return normalizePhone(value, { isInternational: true }) === value
     || SMS_ALPHA_SENDER_REGEXP.test(value)
     || isTwilioServiceSid(value);
 }
 
-// The JSON key file of a Google service account, in base64url: one line, which a compose file takes as it is, where the
-// line breaks of its PEM would not survive. private_key_id is the kid of the assertions the key signs, when it is there.
 export function parseFcmServiceAccount(value) {
   const bytes = decodeBase64Url(value);
   const account = bytes === null
@@ -140,8 +136,6 @@ function isFcmServiceAccount(value) {
   return parseFcmServiceAccount(value) !== null;
 }
 
-// The private key alone is set, the 32 bytes of a P-256 scalar in base64url: the public key the browsers subscribe with
-// is made from it, where a setting of its own could disagree with it.
 export function parseWebPushPrivateKey(value) {
   const publicKey = readWebPushPublicKey(value);
 
@@ -173,7 +167,6 @@ const FORMATS = Object.freeze({
   'email-list': isEmailList,
   'origin-list': isOriginList,
   'native-redirect-list': isNativeRedirectList,
-  // A channel with an address fetch() refuses would only show itself as an alert that never came.
   url: isWebUrl,
   'telegram-bot-token': /^[0-9]+:[A-Za-z0-9_-]+$/,
   // The username of a bot without its "@": Telegram gives a bot 5 to 32 characters, ending with "bot".
@@ -238,6 +231,7 @@ export const ENV_SCHEMA = Object.freeze({
 
     APP_PROTOCOL: { type: 'string', enum: ['http', 'https'], default: 'https' },
     APP_HOST: PUBLIC_HOST,
+    APP_SITE_HOST: PUBLIC_HOST,
     APP_CORS_ORIGINS: { type: 'string', format: 'origin-list' },
     APP_HEALTH_PORT: PORT,
 
@@ -303,9 +297,6 @@ export const ENV_SCHEMA = Object.freeze({
 
     APP_LOG_API_KEY: TEXT,
   },
-  // A setting of the cache Redis without its host would leave the cache in the main Redis without a word, half of the
-  // settings of a channel would leave the channel off the same way, and those of S3 without its bucket would leave the
-  // files on the disk of the app.
   dependencies: {
     APP_CACHE_REDIS_HOST: ['APP_CACHE_REDIS_PORT'],
     APP_CACHE_REDIS_PORT: ['APP_CACHE_REDIS_HOST'],
@@ -398,12 +389,22 @@ function findMalformedIntegers(env) {
     .map(([key]) => `${key} must be integer`);
 }
 
+function findForeignSite(env) {
+  if (env.APP_SITE_HOST === undefined) {
+    return [];
+  }
+
+  return findSharedDomain(readHostname(env.APP_HOST), readHostname(env.APP_SITE_HOST)) !== null
+    ? []
+    : [`APP_SITE_HOST "${env.APP_SITE_HOST}" shares no domain with APP_HOST "${env.APP_HOST}" (an IP address shares none): a browser keeps the cookies of two sites apart. Serve the API on a subdomain of the domain of the frontend, or proxy /api from the frontend with APP_HOST naming its host and APP_SITE_HOST unset`];
+}
+
 // Runs before validate(): it coerces the values of env in place.
 function findProblems(env) {
   const problems = [...findSwallowedLines(env), ...findMalformedIntegers(env)];
 
   return validate(env)
-    ? problems
+    ? [...problems, ...findForeignSite(env)]
     : [...problems, ...validate.errors.map(formatError)];
 }
 

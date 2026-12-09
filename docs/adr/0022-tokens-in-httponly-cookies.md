@@ -27,6 +27,7 @@ A token the page can read, any script on the page can send away; curl, Swagger a
 ## Consequences
 
 - No script of the page can read a token, so the frontend lives on the same site as the API and reads the markers
-  `hasSession` and `hasAccess`, which hold no secret.
+  `hasSession` and `hasAccess`, which hold no secret; for a frontend on another host of that site, the markers carry
+  the domain both hosts share.
 - The scopes ride in the access token, capped at 4000 bytes (`config.auth.accessTokenMaxBytes`).
 - [SECURITY.md](../SECURITY.md) tells what the cookies and the origin check do not cover.

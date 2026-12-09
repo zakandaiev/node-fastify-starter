@@ -15,8 +15,7 @@ export const DELIVERY_FAILURE = Object.freeze({
   FAILED: 'failed',
 });
 
-// The same text would be refused again: its dedupe mark is kept. Any other failure may pass on the next try,
-// and an unknown one counts as such: one more try costs less than an alert that is never sent.
+// The same text would be refused again: its dedupe mark is kept.
 const FINAL_FAILURES = Object.freeze([DELIVERY_FAILURE.REJECTED_TEXT]);
 
 const DESCRIPTION_MAX_LENGTH = 200;
@@ -44,7 +43,6 @@ export function notDelivered(reason, {
   });
 }
 
-// The way there failed: an address out of reach, the deadline, a body over its ceiling. Anything else is a bug.
 export function describeUnreachable(error, hint) {
   const upstreamError = findUpstreamError(error);
 

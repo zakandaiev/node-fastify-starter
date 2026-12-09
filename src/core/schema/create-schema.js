@@ -48,7 +48,6 @@ const ARRAY_FORMAT = 'array';
 
 const NULL_TYPE = 'null';
 
-// AJV coerces the text of a parameter to a type of its field, and queryParams() drops null from those types.
 const TEXT_TYPES = Object.freeze(['string']);
 const OPTION_FIELD_TYPES = Object.freeze(['string', 'number', 'integer', 'boolean']);
 const NUMBER_KEYWORDS = Object.freeze(['type', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf']);
@@ -57,7 +56,6 @@ const STATUS_MAX = 599;
 
 const CODE_SEPARATOR = ', ';
 
-// The statuses any route can answer with; a route that calls out adds 502 itself.
 const DEFAULT_ERROR_STATUSES = Object.freeze([
   HTTP_STATUS.BAD_REQUEST,
   HTTP_STATUS.UNAUTHORIZED,
@@ -110,7 +108,6 @@ function mergeSort(sources) {
   return sort;
 }
 
-// The block of a list is that of the source that gives one, such as cursor-pagination.js; with none, that of offsets.
 function readPagination(sources) {
   const given = sources.filter((source) => source.pagination !== undefined);
 
@@ -121,7 +118,6 @@ function readPagination(sources) {
   return given[0]?.pagination;
 }
 
-// Each source is a module of src/schemas (import * as userSchema) or an object of the same shape.
 function readSources(sources) {
   if (!isNonEmptyArray(sources) || !sources.every((source) => isObject(source) && isObject(source.properties))) {
     throw new TypeError(`${SIGNATURE} requires schema modules: objects that export "properties"`);
@@ -169,7 +165,7 @@ function readOptionValues(key, filter, property) {
   return values;
 }
 
-// Items separated by commas, at most maxCount of them: the regexp counts them, a length limit would not.
+// The regexp bounds the count of items: a length limit would not.
 function toCommaList(item, maxCount, maxLength) {
   return {
     type: 'string',
@@ -189,8 +185,7 @@ function toEnumList(key, values) {
   return toCommaList(item, values.length, maxLength);
 }
 
-// Options from the database are rows, and a row is addressed by its UUID. Only that pattern goes into the list:
-// a field pattern that matches a comma would let the regexp try every split of the list.
+// Only the UUID pattern goes in: a field pattern that matches a comma would let the regexp try every split of the list.
 function toIdList(key, property) {
   if (property?.pattern !== UUID_REGEXP.source) {
     throw new TypeError(`${SIGNATURE}: the filter "${key}" of several values needs options, an enum or a uuid() field for the ids of its rows`);
@@ -237,8 +232,7 @@ function toNumberValue(key, property) {
   return pick(property, NUMBER_KEYWORDS);
 }
 
-// A text filter searches by a fragment: the pattern and the format of the field would refuse one, and an empty
-// value is a filter left unused, not an error.
+// A fragment would fail the pattern and the format of the field; an empty value is a filter left unused, not an error.
 function toTextValue(key, filter, property) {
   if (filter.isExact !== true || !isObject(property)) {
     return { type: 'string', maxLength: property?.maxLength ?? SCHEMA_LIMITS.textMaxLength };
@@ -392,8 +386,7 @@ function buildData(keys, format, { properties, example }) {
   };
 }
 
-// The data of an error, such as the attempts a code has left, is documented here alone: the error handler sends the body
-// as the string it built, which no schema serializes.
+// For the docs alone: the error handler sends the body as the string it built, which no schema serializes.
 function readErrorData(data, sources) {
   if (data === undefined) {
     return { envelope: errorEnvelope };
@@ -404,7 +397,6 @@ function readErrorData(data, sources) {
   return { envelope: errorDataEnvelope(built.schema), example: built.example };
 }
 
-// The codes of the catalog are what an error answers with: a status none of them has is never sent.
 function buildErrorResponse(statusCode, signature, { description, codes, data } = {}, sources = {}) {
   const statusCodes = Object.keys(ERROR_CATALOG).filter((code) => ERROR_CATALOG[code].statusCode === statusCode);
 
@@ -431,8 +423,6 @@ function buildErrorResponse(statusCode, signature, { description, codes, data } 
   };
 }
 
-// The refusals a response map lacks, each with every code of its status: what .defaultResponses() adds, and what the
-// docs add to a guarded route.
 export function addErrorResponses(response, statusCodes) {
   const signature = 'addErrorResponses(response, statusCodes)';
 
@@ -448,7 +438,6 @@ export function addErrorResponses(response, statusCodes) {
   };
 }
 
-// The codes a guard adds to a status, named after those the route declares for it, or alone where it declares none.
 export function addErrorCodes(response, statusCode, codes) {
   const signature = 'addErrorCodes(response, statusCode, codes)';
 
@@ -475,8 +464,6 @@ export function addErrorCodes(response, statusCode, codes) {
   };
 }
 
-// One list of keys gives both the schema of "data" and its example. "array" is a list with its pagination,
-// sort and filters: the result of query.getAll() that reply.list() sends.
 function buildSuccessResponse(statusCode, sources, {
   data,
   format = OBJECT_FORMAT,
@@ -506,7 +493,6 @@ function buildSuccessResponse(statusCode, sources, {
     : response;
 }
 
-// A text of a media type of its own, such as a page or a stream of events: it has no envelope, and no "data" to filter.
 function buildMediaResponse(statusCode, {
   mediaType,
   data,
@@ -598,8 +584,6 @@ function buildResponses({ steps, responses }) {
     : { ...responses };
 }
 
-// The cursor a list answers carries the columns of the last row of its page in the clear, whether or not its query
-// takes one back: each must be a field of the row.
 function assertCursorList({ sources, parts, lists }) {
   const isTaken = Object.hasOwn(parts.querystring?.properties ?? {}, CURSOR_PARAMETER);
   const isAnswered = lists.length > 0 && Object.hasOwn(sources.pagination?.properties ?? {}, NEXT_CURSOR_FIELD);
@@ -634,7 +618,6 @@ function buildRouteSchema(state) {
   return freezeDeep(structuredClone({ ...state.meta, ...state.parts, response: buildResponses(state) }));
 }
 
-// Every step is optional and comes in any order; a step given twice fails when the module of the route loads.
 export function createSchema(...sources) {
   const state = {
     sources: readSources(sources),
@@ -670,7 +653,6 @@ export function createSchema(...sources) {
 
       return builder;
     },
-    // The statuses still missing are filled in by build(): a .response() of one of them may come later.
     defaultResponses() {
       takeStep(state, DEFAULT_RESPONSES_STEP);
 

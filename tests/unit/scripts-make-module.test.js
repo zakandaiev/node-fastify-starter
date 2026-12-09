@@ -15,10 +15,9 @@ import {
 import nodePath from 'node:path';
 import { describe, test } from 'node:test';
 
-// A name no project is likely to give a module of its own: the tests run in a copy of the project as it is, and in the
-// repository itself on a dry run. Two words: a template that takes one form of the name for another shows.
 const MODULE = 'scaffold-samples';
 const MIGRATION = formatMigrationId(Number.parseInt(REPOSITORY_MIGRATIONS.at(-1), 10) + 1, 'scaffold_samples');
+const TASKS_MIGRATION = REPOSITORY_MIGRATIONS.find((id) => id.slice(id.indexOf('_') + 1) === 'tasks');
 const ENCODING = 'utf8';
 
 const NAMES_LINE = '⏳ Module names: the table scaffold_samples, the entity scaffold-sample and the routes /api/v1/scaffold-samples; a wrong singular is given by --singular';
@@ -37,47 +36,19 @@ const CREATED = Object.freeze([
   'tests/integration/modules/scaffold-samples.test.js',
 ]);
 
-const CHANGED = Object.freeze([
-  'src/enums/table.js',
-  'tests/unit/enums/table.test.js',
-  'tests/helper/migration.js',
-  'tests/integration/migrations.test.js',
-  'tests/integration/core/cache.test.js',
-  'tests/integration/core/db/helper-cache.test.js',
-  'tests/integration/core/db/query-cache.test.js',
-  'tests/integration/schemas/entity.test.js',
-]);
+const TABLE_ENUM = 'src/enums/table.js';
+const CHANGED = Object.freeze([TABLE_ENUM]);
 
-const USERS_REACH_ANCHOR = '\n});\nconst GROUPS_REACH';
-const USERS_REACH_JOINED = `  [TABLE.SCAFFOLD_SAMPLES]: 1,${USERS_REACH_ANCHOR}`;
+const TABLE_ANCHOR = '\n});\n\n// The tables whose rows a delete';
 
-// The entry each list kept by hand gains, right before the text that ends the list.
 const JOINED = Object.freeze([
-  ['src/enums/table.js', '  SCAFFOLD_SAMPLES: \'scaffold_samples\',\n});\n\n// The tables whose rows a delete'],
-  ['src/enums/table.js', '    TABLE.SCAFFOLD_SAMPLES,\n  ]),\n  [TABLE.GROUPS]:'],
-  ['tests/unit/enums/table.test.js', '      SCAFFOLD_SAMPLES: \'scaffold_samples\',\n    });\n    assert.ok(Object.isFrozen(TABLE));'],
-  ['tests/helper/migration.js', `  '${MIGRATION}',\n]);\nexport const REPOSITORY_SEEDS`],
-  ['tests/helper/migration.js', '  \'scaffold_samples\',\n]);\n\n// The words of the migrator'],
-  ['tests/integration/migrations.test.js', '  \'scaffold_samples.title\': HUMAN,\n});\n\nconst ADMIN_GROUP'],
-  ['tests/integration/core/cache.test.js', USERS_REACH_JOINED],
-  ['tests/integration/core/db/helper-cache.test.js', USERS_REACH_JOINED],
-  ['tests/integration/core/db/query-cache.test.js', USERS_REACH_JOINED],
-  ['tests/integration/schemas/entity.test.js', '\n\nconst SCAFFOLD_SAMPLE_UNTOLD_COLUMNS = Object.freeze([\'user_id\']);\n\n// What a type of a column says'],
-  ['tests/integration/schemas/entity.test.js', '  test(\'describe the scaffold samples as the table scaffold_samples holds them, in the order of its columns, but for their user, told not at all\', () => {\n    const { scaffold_samples: table } = tables;'],
+  [TABLE_ENUM, `  SCAFFOLD_SAMPLES: 'scaffold_samples',${TABLE_ANCHOR}`],
+  [TABLE_ENUM, '    TABLE.SCAFFOLD_SAMPLES,\n  ]),\n  [TABLE.GROUPS]:'],
 ].map((entry) => Object.freeze(entry)));
 
-// An entry of a sorted list lands between the entries of the core that sort around it, whatever a project added there.
-const SORTED = Object.freeze([
-  ['tests/unit/enums/table.test.js', ['        TABLE.NOTIFICATIONS,\n', '        TABLE.SCAFFOLD_SAMPLES,\n', '        TABLE.SESSIONS,\n']],
-  ['tests/integration/schemas/entity.test.js', ['\'#schemas/entity/notification.js\';\n', 'import { properties as scaffoldSampleProperties } from \'#schemas/entity/scaffold-sample.js\';\n', '\'#schemas/entity/session.js\';\n']],
-].map((entry) => Object.freeze(entry)));
-
-// The table of the longest name a module may have: its index, idx_<table>_user, is the 64 characters of a name of MariaDB.
 const LONGEST_NAME = `${'a'.repeat(54)}s`;
 const TOO_LONG_NAME = `${'a'.repeat(55)}s`;
 
-// Names that would break the code of a careless template: a singular JavaScript reserves, which no variable may be named,
-// and one that makes lockAccount, the name of a function the service imports.
 const RISKY_NAMES = Object.freeze(['voids', 'accounts']);
 
 const WRITTEN_SCRIPT_REGEXP = /^✅ Module (?:created|changed): (.+\.js)$/;
@@ -111,20 +82,6 @@ function readFiles(root, paths) {
   return mapSeries(paths, (path) => readFile(nodePath.join(root, path), ENCODING));
 }
 
-function isInOrder(text, parts) {
-  const indexes = parts.map((part) => text.indexOf(part));
-
-  return indexes.every((index, position) => index !== -1 && (position === 0 || index > indexes[position - 1]));
-}
-
-async function replaceInFile(root, path, from, to) {
-  const absolute = nodePath.join(root, path);
-  const text = await readFile(absolute, ENCODING);
-
-  assert.equal(text.split(from).length, 2, `${path} holds ${JSON.stringify(from)} once`);
-  await writeFile(absolute, text.split(from).join(to));
-}
-
 describe('make-module: the plan', () => {
   test('names the files it would create and change on a dry run, and writes none of them', async () => {
     const { code, lines } = await makeModule([MODULE, '--dry-run']);
@@ -133,7 +90,7 @@ describe('make-module: the plan', () => {
     assert.deepEqual(lines, [
       NAMES_LINE,
       ...listPlan('would create', 'would change'),
-      '🎉 Module dry run: 10 files would be created and 8 changed',
+      '🎉 Module dry run: 10 files would be created and 1 changed',
     ]);
     assert.deepEqual(await listPresent(absPath.root, CREATED), CREATED.map(() => false));
   });
@@ -196,27 +153,25 @@ describe('make-module: the plan', () => {
 
     assert.equal(existing.code, 1);
     assert.match(existing.lines.at(-1), /^❌ Module failed: the module would replace what exists: src\/schemas\/entity\/user\.js, src\/modules\/users\/users\.repository\.js, src\/modules\/users\/users\.service\.js, src\/routes\/v1\/users\/index\.js, src\/routes\/v1\/users\/controller\.js, tests\/unit\/routes\/users\.test\.js/);
-    assert.deepEqual([taken.code, taken.lines.at(-1)], [1, '❌ Module failed: the migration 0012_tasks of the project has the name of the table "tasks" already']);
+    assert.deepEqual([taken.code, taken.lines.at(-1)], [1, `❌ Module failed: the migration ${TASKS_MIGRATION} of the project has the name of the table "tasks" already`]);
     assert.equal(clashing.code, 1);
     assert.match(clashing.lines.at(-1), /^❌ Module failed: the module would write code that does not parse, give it another name: src\/routes\/v1\/paginations\/controller\.js:\d+ Parsing error: Identifier 'paginationSchema' has already been declared$/);
   });
 });
 
 describe('make-module: the files', () => {
-  test('writes the module, joins its table to each list kept by hand in its place, and says what it did', async (t) => {
+  test('writes the module, joins its table to the end of TABLE and of the tables a delete of users reaches, and says what it did', async (t) => {
     const root = await createProjectCopy(t);
     const { code, lines } = await makeModule([MODULE], root);
     const joined = await readFiles(root, JOINED.map(([path]) => path));
-    const sorted = await readFiles(root, SORTED.map(([path]) => path));
 
     assert.equal(code, 0, lines.join('\n'));
     assert.deepEqual(lines, [NAMES_LINE, ...listPlan('created', 'changed'), SUCCESS_LINE]);
     assert.deepEqual(await listPresent(root, CREATED), CREATED.map(() => true));
     assert.deepEqual(JOINED.filter(([, text], index) => !joined[index].includes(text)), []);
-    assert.deepEqual(SORTED.filter(([, parts], index) => !isInOrder(sorted[index], parts)), []);
   });
 
-  test('refuses a second run of the same module, and one whose files are gone but whose table the lists hold, and changes nothing', async (t) => {
+  test('refuses a second run of the same module, and one whose files are gone but whose table TABLE holds, and changes nothing', async (t) => {
     const root = await createProjectCopy(t);
 
     await makeModule([MODULE], root);
@@ -238,39 +193,36 @@ describe('make-module: the files', () => {
     assert.deepEqual(await readFiles(root, CHANGED), changedBefore);
   });
 
-  test('writes nothing when a list kept by hand has lost its anchor, holds it twice, holds a line that is no entry or is not there, and names the file and what it looked for', async (t) => {
+  test('writes nothing when TABLE has lost its anchor or holds it twice, when the tables a delete of users reaches hold a line that is no entry, and when src/enums/table.js is not there, and names the file and what it looked for', async (t) => {
     const root = await createProjectCopy(t);
-    const target = 'tests/integration/core/cache.test.js';
-    const path = nodePath.join(root, target);
+    const path = nodePath.join(root, TABLE_ENUM);
     const original = await readFile(path, ENCODING);
-    const others = CHANGED.filter((changed) => changed !== target && changed !== 'src/enums/table.js');
-    const othersBefore = await readFiles(root, others);
-    const variants = [original.replace(USERS_REACH_ANCHOR, '\n});\n\nconst GROUPS_REACH'), `${original}${USERS_REACH_ANCHOR}`];
+    const variants = [
+      original.replace(TABLE_ANCHOR, '\n});\n// The tables whose rows a delete'),
+      `${original}${TABLE_ANCHOR}`,
+      original.replace('    TABLE.API_KEYS,\n', '    TABLE.API_KEYS,\n    // a note\n'),
+    ];
     const refusals = await mapSeries(variants, async (text) => {
       await writeFile(path, text);
 
-      return makeModule([MODULE], root);
+      const { code, lines } = await makeModule([MODULE], root);
+
+      return { code, lines, text: await readFile(path, ENCODING) };
     });
 
-    await writeFile(path, original);
-    await replaceInFile(root, 'src/enums/table.js', '    TABLE.API_KEYS,\n', '    TABLE.API_KEYS,\n    // a note\n');
-
-    const noted = await makeModule([MODULE], root);
-
-    await replaceInFile(root, 'src/enums/table.js', '    TABLE.API_KEYS,\n    // a note\n', '    TABLE.API_KEYS,\n');
     await rm(path);
 
     const missing = await makeModule([MODULE], root);
-    const anchor = JSON.stringify(USERS_REACH_ANCHOR);
+    const anchor = JSON.stringify(TABLE_ANCHOR);
 
-    assert.deepEqual([...refusals, noted, missing].map(({ code, lines }) => [code, lines.at(-1)]), [
-      [1, `❌ Module failed: ${target} holds 0 times, not once, the text a new table a delete of users reaches is put by: ${anchor}`],
-      [1, `❌ Module failed: ${target} holds 2 times, not once, the text a new table a delete of users reaches is put by: ${anchor}`],
-      [1, '❌ Module failed: src/enums/table.js holds a line that is no entry of the list a new table a delete of users reaches joins: "    // a note"'],
-      [1, `❌ Module failed: ${target} is not there: a new table a delete of users reaches joins a list it keeps`],
+    assert.deepEqual([...refusals, missing].map(({ code, lines }) => [code, lines.at(-1)]), [
+      [1, `❌ Module failed: ${TABLE_ENUM} holds 0 times, not once, the text a new table is put by: ${anchor}`],
+      [1, `❌ Module failed: ${TABLE_ENUM} holds 2 times, not once, the text a new table is put by: ${anchor}`],
+      [1, `❌ Module failed: ${TABLE_ENUM} holds a line that is no entry of the list a new table a delete of users reaches joins: "    // a note"`],
+      [1, `❌ Module failed: ${TABLE_ENUM} is not there: a new table joins a list it keeps`],
     ]);
+    assert.deepEqual(refusals.map(({ text }) => text), variants);
     assert.deepEqual(await listPresent(root, CREATED), CREATED.map(() => false));
-    assert.deepEqual(await readFiles(root, others), othersBefore);
   });
 
   test('renders every template into code that lint passes, for names that a careless template would break', async (t) => {

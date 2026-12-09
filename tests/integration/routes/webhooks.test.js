@@ -50,7 +50,6 @@ const SKIP = testRedis.skip || testDb.skip;
 const WEBHOOK_URL = '/api/v1/webhooks/twilio';
 const CODE_URL = `${ME_URL}/phone/code`;
 
-// The address the app gives Twilio and checks a signature against: the public one of config.app, https by default.
 const SIGNED_URL = `https://${TEST_ENV.APP_HOST}${WEBHOOK_URL}`;
 const HTTPS_PORT = 443;
 const ROW_PARAM = 'id';
@@ -59,8 +58,6 @@ const INTERNATIONAL_PREFIX = '+';
 const MOBILE_PREFIX = `${INTERNATIONAL_PREFIX}38067`;
 const SUBSCRIBER_DIGITS = 7;
 
-// The sid the receiver gives each message Twilio takes, which the drain records and a report of the file names; and the
-// sid of a message of another attempt.
 const MESSAGE_SID = answerSmsByDefault({ path: SMS_PATH.TWILIO_MESSAGES }).body.sid;
 const EARLIER_MESSAGE_SID = `SM${'fedcba9876543210'.repeat(2)}`;
 const OTHER_ACCOUNT_SID = `AC${'fedcba9876543210'.repeat(2)}`;
@@ -79,12 +76,9 @@ const TWILIO_STATUS = Object.freeze({
 });
 const BETWEEN_STATUSES = Object.freeze([TWILIO_STATUS.QUEUED, TWILIO_STATUS.SENDING, TWILIO_STATUS.SENT, TWILIO_STATUS.ACCEPTED]);
 
-// Of the error codes of Twilio: an unknown handset is the recipient's, a text the carrier filtered is the app's.
 const RECIPIENT_FAILURE_CODE = '30005';
 const APP_FAILURE_CODE = '30007';
 
-// The tests of the file raise the same alerts: a mark of their dedupe lasts a millisecond, but in the test that counts
-// the alerts of many refusals.
 const SHORT_DEDUPE = '0.001s';
 const LONG_DEDUPE = '1h';
 
@@ -102,7 +96,6 @@ const WEB_ROW_SQL = `
   VALUES (:id, :userId, :channel, :type, '{}', :status, CURRENT_TIMESTAMP(3))
 `;
 
-// Twilio alone, unless the test says otherwise: the drain sends each code through it.
 async function openWebhookApp(t, { sms = { env: TWILIO_TEST_ENV }, alert } = {}) {
   const alerts = await createAlertReceiver(t);
   const receiver = await createSmsReceiver(t);
@@ -139,7 +132,6 @@ function toQuery(id) {
   return `?${ROW_PARAM}=${id}`;
 }
 
-// A status callback as Twilio posts it, with the parameters the route does not name.
 function toReport(number, status, extra = {}) {
   return {
     ApiVersion: API_VERSION,
@@ -155,7 +147,6 @@ function toReport(number, status, extra = {}) {
   };
 }
 
-// Signed over the address with its query and over the parameters, as Twilio signs: a test changes what it sends after.
 function reportRequest({
   query,
   params,
@@ -184,7 +175,6 @@ function readRows(fastify, ids) {
   return mapSeries(ids, (id) => readRow(fastify, id));
 }
 
-// What the drain sends until a claim of it comes back short: rows of the other tests of the file wait too.
 async function drainAll(fastify, drain = createNotificationDrain()) {
   const { isFull } = await runInApp(fastify, () => drain.drain());
 
@@ -193,7 +183,6 @@ async function drainAll(fastify, drain = createNotificationDrain()) {
     : true;
 }
 
-// A code texted to a number of its own: the drain sends its SMS, and its row records the sid the receiver gave.
 async function textCode(fastify) {
   const device = await signInAs(fastify);
   const number = createNumber();
@@ -224,7 +213,6 @@ function readAlerts(alerts, fields) {
   }));
 }
 
-// No Bearer challenge: no token lets a report in.
 function assertRefused(response) {
   assertError(response, ERROR_CODE.AUTHENTICATION_ERROR);
   assert.equal(response.headers[HEADER.WWW_AUTHENTICATE], undefined);

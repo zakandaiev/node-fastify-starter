@@ -19,7 +19,6 @@ const CHECK_URLS = Object.freeze(['/health/mariadb', '/health/redis', '/health/m
 const CACHE_REDIS_URL = '/health/cache-redis';
 const PING_URL = '/api/v1/system/ping';
 
-// Nothing listens on port 1: a cache Redis of its own that is down.
 const CACHE_REDIS_DOWN_ENV = Object.freeze({ APP_CACHE_REDIS_HOST: '127.0.0.1', APP_CACHE_REDIS_PORT: '1' });
 
 const UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE_ERROR';
@@ -35,7 +34,6 @@ const PUBLIC_CLIENT = Object.freeze({ remoteAddress: '8.8.8.8' });
 const PROBES_PER_METHOD = 5;
 const ONE_REQUEST = Object.freeze({ max: 1, window: '1m' });
 
-// Any work of the event loop is pressure: the check refuses every request a sample or two after the start.
 const PRESSURE_OF_ANY_WORK = Object.freeze({
   maxEventLoopDelay: '1s',
   maxEventLoopUtilization: Number.MIN_VALUE,
@@ -118,7 +116,6 @@ describe('health plugin: GET /health/live', () => {
   });
 });
 
-// Each check of a report with its status, and a whole number of milliseconds for each.
 function readCheckStatuses(checks) {
   Object.values(checks).forEach((check) => {
     assert.deepEqual(Object.keys(check), ['status', 'latencyMs']);

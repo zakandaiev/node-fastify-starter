@@ -17,9 +17,6 @@ import { assertSignal, mapSeries } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 import { isFunction, isNumber, isObject } from '#utils/type.js';
 
-// What processRow(row) resolves with: the work done, the row cancelled for a reason, or a temporary failure to retry.
-// A retry may carry its cause, the text its alert at the last attempt is deduped by, when its error names the row; a
-// success of a queue that keeps it may carry its delivery, { provider, providerMessageId }.
 export const OUTBOX_OUTCOME = Object.freeze({
   SUCCESS: 'success',
   CANCELLED: 'cancelled',
@@ -28,8 +25,7 @@ export const OUTBOX_OUTCOME = Object.freeze({
 
 const OUTCOMES = Object.freeze(Object.values(OUTBOX_OUTCOME));
 
-// The rows of a claim are taken up until this share of its lease has passed: the row taken up last has the rest of the
-// lease to end in, so no worker takes it back meanwhile.
+// The row a claim takes up last has the rest of the lease to end in, so no worker takes it back meanwhile.
 const LEASE_SHARE = 0.5;
 
 const KEY_SEPARATOR = ':';
@@ -84,8 +80,6 @@ async function readOutcome(processRow, row) {
   }
 }
 
-// The work is done and must not be done again: the row stays claimed, held here, and the next drain records it before
-// it claims anything. Its lease is the time that leaves: another worker may take it back after that.
 async function recordSuccess(state, run, row, delivery = null) {
   const { queue } = state;
 
@@ -141,7 +135,6 @@ async function recordOutcome(state, run, row, outcome) {
   return recordFailure(state, run, row, outcome);
 }
 
-// False when the outcome is not written: the database is failing, and the rest of the claim is not taken up.
 async function processOne(state, run, row) {
   const outcome = await readOutcome(state.processRow, row);
 
@@ -154,8 +147,8 @@ async function processOne(state, run, row) {
   }
 }
 
-// What the row a claim takes up last has left of its lease, at least: a step of its work that may wait longer would
-// outlive the lease, and another worker would do the row again.
+// A step of the work of a row that may wait longer than this would outlive the lease, and another worker would do the
+// row again.
 export function readLastRowLeaseMs(leaseMs) {
   if (!isNumber(leaseMs) || leaseMs <= 0) {
     throw new TypeError('readLastRowLeaseMs(leaseMs) requires the lease in milliseconds, above zero');
@@ -198,9 +191,7 @@ async function processFrom(state, run, claim, index) {
   return processFrom(state, run, claim, index + 1);
 }
 
-// One claim for each drain, and whether it came back full: the worker then drains again, after the other queue, so
-// neither waits while one has a backlog. The clock of the claim starts before it is asked for: the lease runs from a
-// moment of the database inside it.
+// The clock of the claim starts before it is asked for: the lease runs from a moment of the database inside it.
 async function drainClaim(state, run) {
   if (run.signal?.aborted) {
     return false;

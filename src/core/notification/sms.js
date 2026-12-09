@@ -14,9 +14,6 @@ function readRoom(compose) {
   return SMS_MAX_LENGTH - compose('').length;
 }
 
-// The texts of a template from the fullest to the barest, each a function of one part that may be cut, such as the
-// name of the app. The first whose own words leave the part its whole length, or at least minPartLength, is taken; the
-// last is taken in any case, the part cut to the room it leaves.
 export function composeSms(variants, part, { minPartLength = 0 } = {}) {
   if (!isNonEmptyArray(variants) || !variants.every((variant) => isFunction(variant)) || !isString(part)) {
     throw new TypeError('composeSms(variants, part, { minPartLength }) requires a non-empty list of functions of the part and the part, a string');

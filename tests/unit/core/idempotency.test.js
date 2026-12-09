@@ -43,11 +43,9 @@ const UNKEPT_MESSAGE = 'Idempotent answer was not kept: it is no envelope or lar
 const PAST_SEND_MESSAGE = 'Idempotent answer went out past onSend and was not kept: its retry runs again';
 const CEILING_MESSAGE = 'readIdempotencyKey(headers, maxLength) requires the ceiling of a key, a positive integer';
 
-// Two bytes in UTF-8 and one character: an answer of these fits answerMaxBytes in characters, and not in bytes.
 const MULTIBYTE_LETTER = 'ї';
 const MULTIBYTE_COUNT = 9000;
 
-// Well past a lease and a ttl of SHORT, on the clock of the process the memory runs on.
 const SHORT = '0.05s';
 const PAST_SHORT_MS = 120;
 
@@ -98,7 +96,6 @@ function toEnvelopeText(sections, requestId) {
   return JSON.stringify(createEnvelope({ ...sections, requestId }));
 }
 
-// The first run of a request, answered: its retry has something to replay.
 async function answerFirst(opened, statusCode, sections, request = opened.createRequest()) {
   assert.equal(await opened.guard.claim(request), null);
   assert.equal(opened.guard.settle(request, statusCode, sections === null ? undefined : toEnvelopeText(sections, request.id)), true);

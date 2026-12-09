@@ -46,7 +46,6 @@ const SHORT_TIMEOUT = '0.2s';
 const SHORT_TIMEOUT_MS = 200;
 // The millisecond clock of libuv floors the moment a timer starts at: a timer may fire a millisecond early.
 const TIMER_SLACK_MS = 5;
-// Far below the default deadline of 5s: a failure that waited for the deadline is not the one under test.
 const QUICK_MS = 2000;
 
 const MAX_BYTES = 64;
@@ -63,7 +62,6 @@ const BINARY_BODY_BYTES = 256 * 1024;
 // A label over 63 characters: the lookup of such a name fails without a query.
 const UNRESOLVABLE_SITE = `${'a'.repeat(64)}.test`;
 
-// What the error of fetch() and of the socket may tell: what they quote stays out.
 const CAUSE_KEYS = Object.freeze(['type', 'code', 'syscall', 'cause']);
 const HEADER_VALUE = 'upstream-header-value';
 
@@ -79,7 +77,6 @@ function openContext(sections = {}) {
   return { config, sink, run };
 }
 
-// A local upstream: "answer" writes each response as node:http lets it, and every request is recorded once read.
 async function createUpstream(t, answer) {
   const requests = [];
   const sockets = new Set();
@@ -114,7 +111,6 @@ async function createUpstream(t, answer) {
   return { url: `http://${LOOPBACK}:${server.address().port}`, requests };
 }
 
-// The status to answer with is the last segment of the path: /v1/status/404.
 function answerWithStatus(request, response) {
   const status = Number(request.url.split('?')[0].split('/').at(-1));
 
@@ -131,7 +127,6 @@ function answerJson(status, body) {
   return answer;
 }
 
-// Writes a chunk at a time and never ends: only a reader that stops reading gets out.
 function streamForever(response) {
   const timer = setInterval(() => response.write(STREAM_CHUNK), STREAM_INTERVAL_MS);
 
@@ -148,7 +143,6 @@ function assertUpstreamFailure(error, reason, label = reason) {
   return error.cause;
 }
 
-// What a line of the log and the Error block of an alert hold of it.
 function readLoggedText(error) {
   return JSON.stringify(serializeError(error));
 }
@@ -591,7 +585,6 @@ describe('fetchUpstream in a route', () => {
 
     t.after(() => fastify.close());
 
-    // Outside the API prefix: the contract of a route (security, a typed response schema) is not under test here.
     fastify.get('/upstream', async () => {
       await fetchUpstream(url, { service: SERVICE });
 

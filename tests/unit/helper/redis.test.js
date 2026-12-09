@@ -20,7 +20,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const UUID_VERSION = 7;
 const PREFIX_REGEXP = /^nfs-test:([0-9a-f-]{36}):$/;
 
-// "FLUSH" is spelled in two parts here, so that this file does not find itself.
 const FLUSH_REGEXP = new RegExp(`\\b${'FLU'}SH(ALL|DB)\\b`, 'i');
 const SOURCE_DIRECTORIES = ['src', 'scripts', 'tests'];
 

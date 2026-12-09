@@ -13,14 +13,12 @@ const RECOVERY_KEY = 'cache-redis-back';
 const KEY_SEPARATOR = ':';
 
 // An outage is named by the stretch of time this process noticed it in: the processes that notice it in the same one
-// send one alert while the main Redis keeps the marks, and a later outage is a new one. A process that notices it
-// later (a Redis that hangs, no traffic, a start during the outage) sends its own.
+// send one alert while the main Redis keeps the marks, and a later outage is a new one.
 function readOutageKey(prefix, redis, outage, stretchMs) {
   return [prefix, redis.address, Math.floor((nowUtc().getTime() - outage.downMs) / stretchMs)].join(KEY_SEPARATOR);
 }
 
-// false sends the watchdog back for another try later: the alert was throttled or reached none of the channels
-// it tried. A dedupe hit is this very outage already reported, by this process or another one.
+// false has the watchdog call again later; a dedupe hit is this very outage already reported, here or elsewhere.
 async function reportOutage(fastify, redis, outage, stretchMs) {
   fastify.log.warn({ cache: outage }, `${redis.label} is down: the cache is off and reads go to the database`);
 
@@ -46,9 +44,7 @@ async function reportRecovery(fastify, redis, outage, stretchMs) {
   return true;
 }
 
-// One line at the start says where the cache lives. Its Redis is watched in both cases: an outage takes no request
-// down, so nothing else would tell of it. The reports run in the context of the app as it is when they fire,
-// with the services of the later plugins in it.
+// The reports read fastify.context when they fire: the later plugins have added their services to it by then.
 async function useCache(fastify) {
   const { redis, cacheRedis, config } = fastify;
 

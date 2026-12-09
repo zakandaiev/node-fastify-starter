@@ -70,14 +70,11 @@ const MODES = Object.freeze([
 
 const POOL_OF_ONE = Object.freeze({ connectionLimit: 1 });
 
-// How long a process takes a session it has found alive for alive: over within a test.
 const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.2s' });
 
-// How long a command waits for a Redis that hangs: until the test lets it go on, or a part of a second.
 const PATIENT = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '5s', socketTimeout: '10s' });
 const IMPATIENT = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '0.6s' });
 
-// What a test holds and a regression never lets go of fails the test at this, instead of holding the run for ever.
 const HANG_TIMEOUT_MS = 15000;
 
 const SHORT_READ = '0.3s';
@@ -275,7 +272,6 @@ async function openProxiedApp(t, deadlines) {
   return { ...opened, proxy };
 }
 
-// The table of each statement of one request: those a test runs beside it carry no id of a request.
 function listStatements(sink, requestId) {
   return findLogLines(sink, QUERY_MESSAGE)
     .filter((line) => line.requestId === requestId)
@@ -787,7 +783,6 @@ describe('POST /api/v1/auth/refresh', { skip: testRedis.skip || testDb.skip }, (
     fastify.server.on('connection', (socket) => sockets.push(socket));
     await fastify.listen({ host: LOOPBACK, port: 0 });
 
-    // The one connection of the pool waits at the gate, and the refresh waits for it.
     const held = runInApp(fastify, () => fastify.db.query(gate.statement));
 
     await gate.findWaiter(testDb);

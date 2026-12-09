@@ -41,7 +41,6 @@ function dropEmptyValue(query, key, field) {
   return true;
 }
 
-// "?status=" is a filter left unused, not a value to refuse with 422.
 function dropEmptyQueryValues(request, reply, done) {
   if (isObject(request.query)) {
     const fields = getPath(request.routeOptions.schema, QUERY_FIELDS_PATH);

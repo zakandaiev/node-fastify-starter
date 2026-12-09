@@ -16,7 +16,6 @@ const CEILING_MESSAGE = 'assertActorHolds(actor, { requirement, scopes, ceiling 
 
 const MANAGE_GROUPS = Object.freeze([SCOPE.GROUPS_MANAGE]);
 
-// An active actor whose groups grant these scopes, "*" for full access, on a database of the test.
 function openActor(granted) {
   const config = createTestConfig();
   const stub = createKeyDb();

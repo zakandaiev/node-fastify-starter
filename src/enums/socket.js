@@ -9,7 +9,6 @@ export const SOCKET_CLOSE_CODE = Object.freeze({
   UNAUTHORIZED: 4401,
 });
 
-// A type of the frames a socket sends, so no message or event of a route may take it.
 export const SOCKET_FRAME_TYPE = Object.freeze({
   ERROR: 'error',
 });

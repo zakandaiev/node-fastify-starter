@@ -8,12 +8,12 @@ of `src/core` or `src/utils` is added, changed or removed.
 
 `npm run make:module invoices` writes a module of rows each user owns, named by its plural in lower case, words joined
 by hyphens: the migration of its table with a `title`, the entity schema, the repository, the service, the routes of
-`/api/v1/invoices` (list, read, create, change, delete, each `{ auth: true }`) with their tests, and the table in each
-list of step 7. Run it with `--dry-run` first: its first line names the table and the entity, and
+`/api/v1/invoices` (list, read, create, change, delete, each `{ auth: true }`) with their tests, and the table in
+`TABLE` and `TABLE_DEPENDENTS`. Run it with `--dry-run` first: its first line names the table and the entity, and
 `--singular=invoice` gives a singular the rules of English miss; a real run is undone by deleting the files it created
-and restoring those it changed. Then `npm run migrate:up` and `npm run lint && npm test`. The steps say what it wrote
-and how the module grows, here by `number` and `status`; rows managed for others copy `users` (and its `PATCH /me`), an
-insert by a manager `groups`.
+and restoring `src/enums/table.js`. Then `npm run migrate:up` and `npm run lint && npm test`. The steps say what it
+wrote and how the module grows, here by `number` and `status`; rows managed for others copy `users` (and its
+`PATCH /me`), an insert by a manager `groups`.
 
 ### 1. The table
 
@@ -132,17 +132,18 @@ export const postInvoiceSchema = createSchema(invoiceSchema)
 
 The generator writes the tests of `tests/unit/routes/`, `tests/integration/routes/` (a database per file from
 `createTestDb()`; a race goes through `Promise.all` and `testDb.openKeeper`) and `tests/integration/modules/`, on the
-helpers of `tests/helper/`, and a case of `tests/integration/schemas/entity.test.js` that compares the schema with the
-table, the columns the API hides (`user_id`) listed apart, as `SESSION_UNTOLD_COLUMNS` is. A name added by hand joins
-the lists kept by hand, as the generator puts the table in them:
+helpers of `tests/helper/`. The test of `tests/integration/modules/` holds the case of the table:
+`assertDescribesTable()` of `tests/helper/entity.js` compares the schema with the columns, but for those the API hides
+(`INVOICE_UNTOLD_COLUMNS`: `user_id`), and `INVOICE_TEXT_COLLATIONS` names the collation of each text column (`title`
+is `HUMAN`; `number` and `status` join it as `MACHINE`). A module made by hand copies that case. A new enum gets a test
+of its own in `tests/unit/enums/`.
 
-- `REPOSITORY_MIGRATIONS` and `REPOSITORY_TABLES` of `tests/helper/migration.js`, in file order; each text column in
-  `TEXT_COLLATIONS` (`HUMAN` or `MACHINE`) of `tests/integration/migrations.test.js`;
-- `tests/unit/enums/table.test.js`; a table a delete of `users` or `groups` reaches, also `USERS_REACH` or
-  `GROUPS_REACH` of `tests/integration/core/{cache,db/helper-cache,db/query-cache}.test.js`;
-- a new enum, its test in `tests/unit/enums/`; a value of `UNIQUE_INDEX`, `SCOPE`, `AUDIT_ACTION` or `ERROR_CODE`, its
-  test there (`unique-index`, `auth`, `error-code`); a scope also `SORTED_CATALOG_CODES` and the codes of the catalog
-  test in `tests/integration/routes/groups.test.js`; a `unique` map also `tests/unit/core/schema/unique.test.js`.
+The tests of the starter pin only what the core holds ([GUIDE](GUIDE.md#22-npm-scripts-and-tests)), so these recipes
+fail none of them but two checks kept on purpose. A column added to a table of the core is told by its entity schema or
+listed among the columns the API hides in the case of that table in `tests/integration/schemas/entity.test.js`
+(`USER_UNTOLD_COLUMNS`; `groups` gets a list of its own and `assertDescribesTable()`), so no column reaches the API, or
+stays out of it, unchosen. An alert channel joins the receiver of the tests
+([Add an alert channel](#add-an-alert-channel)).
 
 ## Add a file field to a route
 
@@ -151,10 +152,11 @@ A file comes in the body of the route that writes its row, and the row keeps its
 the client side: [FRONTEND](FRONTEND.md#files).
 
 1. **The column** `avatar_key VARCHAR(64) NULL`, with a comment and an index: the key, never the URL. The entity schema
-   gives `avatarUrl: nullable(url('…'))` instead; `tests/integration/schemas/entity.test.js` lists the URL as computed
-   and the key as untold.
-2. **`STORAGE_KEY_COLUMNS`** of `src/enums/table.js` and its unit test name the column: **`storage.cleanup` deletes
-   every file older than a day that no listed column names.**
+   gives `avatarUrl: nullable(url('…'))` instead; the case of its table passes the schema without the URL (`omit()`, as
+   `USER_COMPUTED_FIELDS` does) and lists the key as untold: in the test of the module, or in
+   `tests/integration/schemas/entity.test.js` for a table of the core.
+2. **`STORAGE_KEY_COLUMNS`** of `src/enums/table.js` names the column: **`storage.cleanup` deletes every file older than
+   a day that no listed column names.**
 3. **The option** `files`, beside `security` on a `POST`, `PUT` or `PATCH` route:
 
    ```js
@@ -359,10 +361,9 @@ to SMS providers and to Telegram name `/api/v1`.
    reaches every answer Fastify sends for the route. An `onRequest` of the route runs behind the global `onRequest`
    hooks and misses their refusals: those of the pressure guard, of a closing server and of the origin check.
 6. **The clients**: [FRONTEND.md](FRONTEND.md) names the old route, its successor and the sunset. A page of the same
-   origin and an app read the headers as they come, a page of another origin once `EXPOSED_HEADERS` of
-   `src/plugins/060.cors.js` and of `tests/unit/plugins/cors.test.js` list them, with the title of the test that names
-   what a page may read. The request lines give the path of each call, not its user: to see who still calls, the hook
-   may log `request.user?.id`.
+   origin and an app read the headers as they come, a page of another origin once `exposedHeaders` of
+   `src/config/cors.js` lists them. The request lines give the path of each call, not its user: to see who still calls,
+   the hook may log `request.user?.id`.
 7. **The tests**:
    - `tests/unit/core/response/deprecation.test.js`: the hook gives `@1798761600`, `Thu, 01 Jul 2027 00:00:00 GMT` and
      `</api/v2/invoices>; rel="successor-version"` for the entry above and the prefix `/api`, refuses a date that ends
@@ -374,15 +375,14 @@ to SMS providers and to Telegram name `/api/v1`.
      `/api/v2/invoices`, which the successor takes now (`Method 'GET' already declared`): move it to `/api/v0/invoices`;
    - `tests/integration/routes/invoices.test.js`: the same on a `200` and on that of its `HEAD`;
    - the successor as any route: its method, path and `security` by `listDeclaredRoutes()`, its `401`, its `403` if it
-     has `scopes`, and its `200`; the names join `tests/unit/enums/header.test.js`.
+     has `scopes`, and its `200`.
 8. **After the sunset**, in a release: the old route goes with its handler, schema, tests, entry and line of
    FRONTEND.md, and its path answers `404`. A test of another feature that calls it moves to the successor and expects
    what the successor answers: search `tests/` for the path and for the constants and helpers that build its request,
    then run each file that uses them, as a spelling such as `%67roups` for `groups` shows only by its failure. A
    constant the other routes of the folder share stays. A test of the spec that lists the operations of the old path
-   changes. The last entry takes the file, the hook with its test, and the names out of `HEADER`,
-   `tests/unit/enums/header.test.js`, `EXPOSED_HEADERS` and `tests/unit/plugins/cors.test.js`: lint does not see a name
-   that is gone, and each answer would expose an empty one.
+   changes. The last entry takes the file, the hook with its test, and the names out of `HEADER` and `exposedHeaders`:
+   lint does not see a name that is gone, and each answer would expose an empty one.
 
 ## Add a notification type
 
@@ -393,16 +393,17 @@ through the worker ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)
 2. **The template** `src/core/notification/templates/invoice-paid.js`, listed in `NOTIFICATION_TEMPLATES`, exports by
    default `{ example, web, email }`. `web(payload, locale, { timeZone })` gives `{ title, body, url }` (no `web`, no
    inbox entry); `email(payload, locale, { timeZone })` gives `composeEmail(title, blocks, { locale })`, or `null` to
-   cancel the row; `sms(payload, locale, { timeZone })` gives `{ text }` of at most 70 characters, one segment in any
-   language (`composeSms()` of `src/core/notification/sms.js` cuts the app name to fit); `telegram(payload, locale,
-   { timeZone })` gives `composeTelegram(title, paragraphs, { url })` of `src/core/notification/telegram.js`, at most
-   4,096 characters; `push(payload, locale, { timeZone })` gives `{ title, body, url }`, its JSON within 2,048 bytes;
-   FCM and APNs read it and a lock screen shows it, so it names no contact and no text a user typed: the security
-   notices pass `web` their payload without such fields (`omit()`). Texts for each `LOCALE`,
-   moments through `formatDateTime()`. Rows render at each send and read: a field an older payload lacks gives a
-   neutral text, never a throw. `isAddressable: true` lets it go to an address of its own (`to: { userId, email }`,
-   `{ userId, phone }` or `{ userId, telegramChatId }`), as a code does; `isMutable: true` lets a user's switches silence it, never a security notice
-   or a code; `payload.expiresAt` cancels a row not sent by then.
+   cancel the row by a field the payload holds, never for the example or an empty payload; `sms(payload, locale,
+   { timeZone })` gives `{ text }` of at most 70 characters, one segment in any language (`composeSms()` of
+   `src/core/notification/sms.js` cuts the app name to fit); `telegram(payload, locale, { timeZone })` gives
+   `composeTelegram(title, paragraphs, { url })` of `src/core/notification/telegram.js`, at most 4,096 characters;
+   `push(payload, locale, { timeZone })` gives `{ title, body, url }`, its JSON within 2,048 bytes; FCM and APNs read it
+   and a lock screen shows it, so it names no contact and no text a user typed: the security notices pass `web` their
+   payload without such fields (`omit()`). Texts for each `LOCALE`, moments through `formatDateTime()`. Rows render at
+   each send and read: a field an older payload lacks gives a neutral text, never a throw. `isAddressable: true` lets
+   it go to an address of its own (`to: { userId, email }`, `{ userId, phone }` or `{ userId, telegramChatId }`), as a
+   code does; `isMutable: true` lets a user's switches silence it, never a security notice or a code;
+   `payload.expiresAt` cancels a row not sent by then.
 3. **The event** calls `notify()` inside its `withTransaction()`; `payload.secret` reaches the send alone:
 
    ```js
@@ -419,11 +420,12 @@ through the worker ([GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker)
 
    Deploy the worker that knows a type before the API that writes it: until then its rows wait, and
    `outbox.stuck_check` reports them.
-4. **The tests**: `tests/unit/core/notification/render.test.js` renders each locale, the example and an empty payload
-   (a type without `web`, or with a `null` email, needs a case of its own); the type joins
-   `tests/unit/enums/notification.test.js`, and with `isMutable: true` the silenced types of
-   `tests/unit/core/notification/recipient.test.js`; the event writes its rows, none when it fails (`account.test.js`).
-   Dev mode shows the email at `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk`.
+4. **The tests**: `tests/unit/core/notification/render.test.js` renders every type in each locale from its example, an
+   empty payload and one of any shape, opens its Telegram with a title that links to a page of the site, and holds a
+   type whose example carries `secret.code` to `null` without the code on every channel, which
+   `tests/unit/core/notification/recipient.test.js` keeps from `isMutable`. What the type itself tells gets a case of
+   its own in a test file of the module; the event writes its rows, none when it fails (`account.test.js`). Dev mode
+   shows the email at `GET /api/v1/dev/notifications/invoice.paid/email?locale=uk`.
 
 ## Add a language
 
@@ -434,15 +436,15 @@ of the row, when its event names one, then `defaultLocale` of `src/config/notifi
 takes at once: a new account has no language, and its welcome goes in `defaultLocale`. Errors keep an English `message`
 for developers: a client shows its own text by `code`. Copy `uk`; the sample adds Polish.
 
-1. **The name**: `PL: 'pl'` at the end of `LOCALE` of `src/enums/locale.js`, the value in upper case as the name; the
-   lists of the tests follow that order. The value is the primary subtag of a language `Intl` knows
+1. **The name**: `PL: 'pl'` at the end of `LOCALE` of `src/enums/locale.js`, the value in upper case as the name. The
+   value is the primary subtag of a language `Intl` knows
    (`Intl.DateTimeFormat.supportedLocalesOf(['pl'])`), never a country code (`ua`, `cz`): `pl-PL` and the
    `language_code` of a Telegram resolve to it, one value serves every region (`pt-BR` and `pt-PT` are `pt`), and a
    language written in two scripts (`zh-Hans`, `zh-Hant`) gets one of them. From then on the API and its docs take
    `"locale": "pl"`, the dev previews `?locale=pl`; the column needs no migration. A language is no country, and the
    sample sends SMS to no new one: Polish numbers would also take `48` in `callingCodes` of
-   `src/config/notification.js`, its test and [GUIDE](GUIDE.md#sms-providers-and-failover), and a provider that reaches
-   them, as Kyivstar texts `380` alone.
+   `src/config/notification.js` and in [GUIDE](GUIDE.md#sms-providers-and-failover), and a provider that reaches them,
+   as Kyivstar texts `380` alone.
 2. **The texts**: `[LOCALE.PL]` beside `[LOCALE.UK]` in `TEXTS` of each template of `src/core/notification/templates/`,
    with the same keys and functions, each function of a field of the payload with a neutral text of its own for
    `null`, a field an older payload lacks; in `FOOTERS` of `src/core/notification/email.js`; in `REPLY_TEXTS` of
@@ -463,15 +465,10 @@ for developers: a client shows its own text by `code`. Copy `uk`; the sample add
 3. **The tests**: `render.test.js`, `email.test.js`, `dev.test.js` and `tests/unit/schemas/entity.test.js` take every
    value of `LOCALE` themselves, `tests/unit/enums/notification.test.js` checks that `Intl` knows it, and
    `tests/integration/routes/users-telegram.test.js` sends in each the bare `/start` and that of a chat of another
-   account, the only check of `REPLY_TEXTS` (it needs MariaDB and Redis). By hand, or the suite fails: `LOCALE` in
-   `tests/unit/enums/notification.test.js`, `FOOTERS` of `tests/unit/core/notification/email.test.js`, the `422` list
-   of `tests/unit/routes/users.test.js` (`['en', 'uk', 'pl', null]`), the refusal of
-   `tests/integration/modules/users.test.js` (`one of en, uk, pl`), `readOpenLinkReply()` and `readTakenReply()` of
-   `users-telegram.test.js`. By hand, as no loop checks them: the Polish forms beside the Ukrainian ones in
-   `tests/unit/core/notification/locale.test.js`, and in `render.test.js` the SMS (a host of 51 characters less the
-   words keeps the line beside a name cut to 8, one more drops it), the expiry and `Czas:` beside `Час:` in the labels
-   of a moment it leaves out. The tests use `de` and `de-DE` as a language no template knows: before German, swap them
-   for another.
+   account, the only check of `REPLY_TEXTS` (it needs MariaDB and Redis). What no loop checks goes to a test file of
+   the project, such as `tests/unit/core/notification/locale-pl.test.js`: the Polish forms of `formatDateTime()` and
+   `formatMinutes()`, the SMS (a host of 51 characters less the words keeps the line beside a name cut to 8, one more
+   drops it), the expiry, and no `Czas:` for a moment a template leaves out.
 4. **The docs**: the languages of [GUIDE](GUIDE.md#15-notifications-the-outbox-and-the-worker) and the `locale` of
    [FRONTEND](FRONTEND.md#profile-and-users). Read the texts in dev mode: every channel of a type at
    `GET /api/v1/dev/notifications/<type>?locale=pl`, the SMS at `user.verify_phone`, an email as its page at
@@ -490,9 +487,9 @@ gives back.
    `.` as the name, at most 64 characters.
 2. **The column** of the result comes by a migration (`npm run migrate:make -- --names=invoices_accounting_id`):
    `ALTER TABLE invoices ADD COLUMN accounting_id VARCHAR(64) NULL AFTER status;`, and
-   `ALTER TABLE invoices DROP COLUMN accounting_id;` in its down file. The migration joins `REPOSITORY_MIGRATIONS`, the
-   column `TEXT_COLLATIONS` (`MACHINE`), and the field the entity schema or the columns the API hides, as in
-   [Add a module](#7-the-tests).
+   `ALTER TABLE invoices DROP COLUMN accounting_id;` in its down file. The column joins the case of the table in the
+   test of the module, as in [Add a module](#7-the-tests): `MACHINE` in `INVOICE_TEXT_COLLATIONS`, and its field the
+   entity schema or the columns the API hides.
 3. **The event**, such as the service that marks an invoice paid, writes the task inside its `withTransaction()`: a
    rollback leaves none, a key already taken gives `null`.
 
@@ -616,8 +613,9 @@ gives back.
    gives `{ accounting }`, frozen to its leaves as every section is: `{ url, token, timeout: '10s' }`, or `null`
    without the variables. It joins `createConfig()` of `src/config/index.js` as `invoices`, and its timeout stays below
    the time of an attempt.
-7. **The record and the worker**: the core imports no module, so `src/worker.js` merges the handlers of the module with
-   `TASK_HANDLERS` of `#core/task/drain.js`; it refuses to start while a type of `TASK_TYPE` has no handler.
+7. **The record and the worker**: the core imports no module, so the map of the module joins `APP_TASK_HANDLERS` of
+   `src/modules/handlers.js` beside `TASK_HANDLERS` of the core, and `src/worker.js` runs it; the worker refuses to
+   start while a type of `TASK_TYPE` has no handler.
 
    ```js
    // src/modules/invoices/invoices.service.js
@@ -625,11 +623,11 @@ gives back.
      [TASK_TYPE.INVOICE_EXPORT]: runInvoiceExportTask,
    });
 
-   // src/worker.js: the check in place of assertWorkerConfig(config), the start in start()
-   const taskHandlers = Object.freeze({ ...TASK_HANDLERS, ...INVOICE_TASK_HANDLERS });
-
-   assertWorkerConfig(config, { taskHandlers });
-   state.worker = startWorker(context, { taskHandlers });
+   // src/modules/handlers.js
+   export const APP_TASK_HANDLERS = Object.freeze({
+     ...TASK_HANDLERS,
+     ...INVOICE_TASK_HANDLERS,
+   });
    ```
 
    Deploy the worker that knows a type before the API that writes it: until then its rows wait, and
@@ -668,12 +666,8 @@ gives back.
    cancelled with the settings off; `pending` after a `503` and after an answer without an id, with its error and one
    attempt; `failed` with one `Task failed` at the last attempt, its `attempts` set to one below
    `config.worker.maxAttempts` first; nothing written once its claim is lost (`claimRows()` of `#core/outbox/index.js`,
-   then the handler with another `claimToken`). The settings get `tests/unit/config/invoices.test.js`, and
-   `tests/unit/config/env.test.js` the format of the token and the pair. From the new type on, the `TASK_HANDLERS` test
-   of `tests/unit/core/task.test.js` names the types of the core alone and gives `assertTaskHandlers()` the merged map,
-   the type joins `tests/unit/enums/notification.test.js`, `launch()` of `tests/integration/core/worker.test.js` gives
-   `startWorker()` the merged map when a test gives none, and `tests/unit/core/worker.test.js` sees the map of the core
-   alone, its default, refused.
+   then the handler with another `claimToken`). The settings get `tests/unit/config/invoices.test.js`, the format of the
+   token and the pair among them, through `createTestEnv()` of `tests/helper/config.js`, which parses the env.
 
 ## Add a scheduled job
 
@@ -689,8 +683,8 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    retries (`retryOnLockConflict()`); otherwise it deadlocks with the cleanup. Where a claim with `SKIP LOCKED` reads
    the same index, as in the outbox, the cleanup reads its ids without a lock and locks only them by the primary key: the
    first row past a locked range stays locked until the commit, and the claim passes it over.
-3. **The record and the settings**: the core imports no module, so the worker and `npm run job` merge the records of
-   the module with `JOB_HANDLERS`:
+3. **The record and the settings**: the core imports no module, so the records of the module join `APP_JOB_HANDLERS` of
+   `src/modules/handlers.js` beside `JOB_HANDLERS` of the core, and the worker and `npm run job` run them:
 
    ```js
    // src/modules/invoices/invoices.service.js
@@ -701,14 +695,11 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
      }),
    });
 
-   // src/worker.js
-   const handlers = Object.freeze({ ...JOB_HANDLERS, ...INVOICE_JOB_HANDLERS });
-
-   assertScheduleConfig(config, { handlers });
-   state.scheduler = startScheduler(context, { handlers });
-
-   // scripts/job.js, in runUntilSignal()
-   return await runJobOnce(name, { handlers, signal: controller.signal });
+   // src/modules/handlers.js
+   export const APP_JOB_HANDLERS = Object.freeze({
+     ...JOB_HANDLERS,
+     ...INVOICE_JOB_HANDLERS,
+   });
 
    // src/config/schedule.js, under jobs
    [JOB.INVOICE_REMINDER]: { schedule: { dailyAt: '08:00' }, timeout: '10m', batchSize: 500, maxBatches: 20 },
@@ -718,10 +709,7 @@ The scheduler runs in the worker ([GUIDE](GUIDE.md#18-the-scheduler-and-cleanups
    alert. `signal` ends at the `timeout` and when the worker stops: check it between batches, as `runBatches()` does. A
    record may add `isResumable: true` (a run gets the last `cursor`) and `isEnabled(config)` with `offReason`. A
    schedule is `{ every: '15m', offset: '7m' }` or `{ dailyAt: 'HH:MM' }` in UTC; without settings a job is off.
-4. **The tests**: the batch touches only its rows, within `limit` (`session-cleanup.test.js`);
-   `tests/unit/core/scheduler/jobs.test.js` builds the merged map as the entrypoints do, checks it in its first test
-   and gives it to `assertScheduleConfig()` in its last; the job joins `HANDLERS` of
-   `tests/unit/core/scheduler/index.test.js`, `tests/unit/enums/job.test.js` and `tests/unit/config/schedule.test.js`.
+4. **The tests**: the batch touches only its rows, within `limit` (`session-cleanup.test.js`).
    `npm run job -- --name=invoice.reminder` runs it once.
 
 ## Add an OIDC provider
@@ -775,10 +763,10 @@ optional keys.
 3. **On** with both set: `GET /api/v1/auth/<id>` and its `/callback`, an entry in `GET /api/v1/auth/providers`, the id
    in the start line `Sign-in is set up`; off, its paths are `404`. Half of the credentials, or a record out of these
    rules, stops the start.
-4. **The tests**: the record joins `tests/unit/config/oauth.test.js`; test `readProviderProfile(record, claims)` with
-   claims as the provider writes them; end to end, `createMockProvider()` and `signInThroughProvider()` of
-   `tests/helper/oauth.js` walk the flow (`tests/integration/routes/oauth.test.js`). By hand: the `.env` of the
-   [quick start](../README.md#quick-start), then `/api/v1/auth/<id>` in a browser.
+4. **The tests**: test `readProviderProfile(record, claims)` with claims as the provider writes them; end to end,
+   `createMockProvider()` and `signInThroughProvider()` of `tests/helper/oauth.js` walk the flow
+   (`tests/integration/routes/oauth.test.js`). By hand: the `.env` of the [quick start](../README.md#quick-start), then
+   `/api/v1/auth/<id>` in a browser.
 
 ## Add an alert channel
 
@@ -810,9 +798,11 @@ receiver and sends it. Copy `slack` for JSON to a secret address, `telegram` for
      the address is the secret.
    - Keep to the receiver: its longest message (Telegram 4096 characters, Slack 4000, Discord 2000), all markup
      escaped (`breakBacktickRuns()` in a code block), no mentions, `isSilent` without a sound.
-4. **The tests**: `tests/unit/core/alert/channels.test.js` against `createAlertReceiver(t, respond)` of
-   `tests/helper/alert.js`, no secret in the log; the variable in `tests/unit/config/alert.test.js` and `env.test.js`.
-   On a server, `npm run alert:test` sends a silent alert to every channel for real and exits `1` when one fails.
+4. **The tests**, in a file of its own, `tests/unit/core/alert/chat.test.js`, against `createAlertReceiver(t, respond)`
+   of `tests/helper/alert.js`, no secret in the log. Its variables and path join `env` and `paths` of
+   `describeReceiver()` there (an API channel also its base URL in `config`, as `telegramApiUrl`): the test that turns
+   each channel on reads them and fails `0 !== 1` for a channel without them. On a server, `npm run alert:test` sends a
+   silent alert to every channel for real and exits `1` when one fails.
 
 ## Add an SMS provider
 
@@ -822,7 +812,8 @@ Copy `twilio` for a provider that posts delivery reports, `kyivstar` for one wit
 1. **The name**: `ACME: 'acme'` in `src/enums/notification-provider.js`.
 2. **The settings**: its variables in `ENV_SCHEMA` (formats, and `dependencies` so that all or none of the required
    ones are set) and `.env.example`; `[NOTIFICATION_PROVIDER.ACME]: readAcme(env)` under `sms.providers` of
-   `src/config/notification.js`, `null` without them, and its id in `failover` where it should come.
+   `src/config/notification.js`, `null` without them, and its id in `failover` where it should come. A country it
+   brings joins `callingCodes` there: the app texts no other.
 3. **The record** `src/core/notification/providers/acme.js` joins `NOTIFICATION_PROVIDERS`:
    - `callingCodes`: the first digits of the numbers it reaches, or `null`; `maxCalls`: the most calls of one send
      (the start checks the chain against the lease of the worker).
@@ -836,8 +827,10 @@ Copy `twilio` for a provider that posts delivery reports, `kyivstar` for one wit
      kept for a form only (another media type needs its own parser in `src/routes/v1/webhooks/index.js`);
      `parseWebhook(request)` giving a list of `{ notificationId, providerMessageId, isDelivered, reason, isAppFailure }`,
      empty for a status to ignore. The route `POST /api/v1/webhooks/acme` follows.
-4. **The tests**: `tests/unit/core/notification/` against `createSmsReceiver(t, respond)` of `tests/helper/sms.js`:
-   the request it sends, each refusal it classifies, the signature of a report.
+4. **The tests**, in a file of its own under `tests/unit/core/notification/`, against `createSmsReceiver(t, respond)` of
+   `tests/helper/sms.js`: the request it sends, each refusal it classifies, the signature of a report. A drain test with
+   it on first adds its addresses to `PROVIDER_URLS` there: `readSmsSection()` points each provider that is on at the
+   receiver.
 
 ## Remove a feature you do not need
 
@@ -966,8 +959,7 @@ when the API changed. The dev sign-in needs no removal: it exists only with `APP
 
 The avatar of `PATCH /api/v1/users/me` is the only file field; the copy of a provider's picture fills it.
 
-1. A migration drops `idx_users_avatar_key` and `avatar_key`; its down file adds them back as `0010_users_avatar_key`
-   and `0014_users_avatar_key_index` made them.
+1. A migration drops `idx_users_avatar_key` and `avatar_key`; its down file adds them back as `0001_users` makes them.
 2. The code `grep -rl avatar src tests` lists, then `USER_PROVIDER_PICTURE` of `TASK_TYPE` with its entry of
    `TASK_HANDLERS`. The `tasks` table stays.
 3. `avatar_key` leaves `STORAGE_KEY_COLUMNS`. `storage.cleanup` fails on an empty list: a file field of your own puts

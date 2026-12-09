@@ -47,10 +47,8 @@ const SHORT_TIERS = Object.freeze({
   user: Object.freeze({ max: USER_MAX, window: SHORT_WINDOW }),
 });
 
-// Retry-After is rounded up to a whole second: a window shorter than one still says 1.
 const SHORT_WINDOW_SECONDS = 1;
 
-// The dedupe mark of an alert ends before reportWindow does: the alert of the next window is not held back by it.
 const SHORT_REPORT_WINDOW = '0.3s';
 const SHORT_DEDUPE_TTL = '0.1s';
 
@@ -60,8 +58,7 @@ const EXCEEDED_MESSAGE = 'Rate limit exceeded';
 const BANNED_MESSAGE = 'Rate limit ban reached';
 const WARNING_CLASS = 'warning';
 
-// inject() comes from loopback with no header that names a client: an internal request, never counted. A client is
-// named in X-Forwarded-For, which loopback, a trusted proxy, may write; a socket of its own must have a public address.
+// inject() comes from loopback with no header that names a client: an internal request, never counted.
 const CLIENT = '8.8.8.8';
 const NEIGHBOUR = '8.8.4.4';
 const PUBLIC_SOCKET = '1.1.1.1';
@@ -211,7 +208,6 @@ function forgerAddress(index) {
   return `9.9.${index}.1`;
 }
 
-// As readMiniAppLimitKey reads initData: the person a body names, and the address alone for a body of any other shape.
 function readBodyPersonKey(request) {
   const person = request.body?.person;
 

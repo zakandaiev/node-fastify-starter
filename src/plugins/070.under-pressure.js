@@ -59,8 +59,7 @@ function readLimits(pressure) {
   };
 }
 
-// The average delay since the last sample. A sample without a tick is a loop that was blocked all the time since the
-// last one: that time is the delay.
+// A sample without a tick is a loop that was blocked all the time since the last one: that time is the delay.
 function createDelaySampler() {
   const histogram = monitorEventLoopDelay({ resolution: DELAY_RESOLUTION_MS });
   let sampledAt = performance.now();
@@ -85,9 +84,8 @@ function createDelaySampler() {
   };
 }
 
-// The utilization of the last utilizationWindow: an average since the start never rises over a limit again in a process
-// that has run for a while, and the last sample alone takes one busy second for pressure. Until the window has filled,
-// the time it lacks counts as idle.
+// An average since the start never rises over a limit again in a process that has run for a while, and the last
+// sample alone takes one busy second for pressure.
 function createUtilizationWindow({ windowMs, sampleMs }) {
   const size = Math.round(windowMs / sampleMs);
   const snapshots = [performance.eventLoopUtilization()];
@@ -116,8 +114,6 @@ function readPressure({ delay, utilization }, limits) {
     : null;
 }
 
-// Once when it starts and once when it ends, not on every refusal: a process that cannot keep up must not pay for an
-// alert on each request it turns away. A guest can cause it, so the class is "warning".
 function reportChange(fastify, pressure, previous) {
   if (pressure === null) {
     fastify.log.info({ pressure: previous }, RELIEF_MESSAGE);
@@ -176,7 +172,6 @@ function watchPressure(fastify, limits) {
   return state;
 }
 
-// A route that must answer under pressure, such as /health/live, says so in config.isPressureExempt.
 function createPressureGuard(state) {
   return async function refuseUnderPressure(request) {
     if (state.pressure === null || request.routeOptions.config?.isPressureExempt === true) {

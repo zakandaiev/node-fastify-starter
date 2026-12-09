@@ -25,7 +25,7 @@ const ERROR_OMITTED_KEYS = Object.freeze(['sql', 'validation']);
 // Fastify builds the text of these errors from the raw URL, query string included.
 const URL_ERROR_CODES = Object.freeze(['FST_ERR_BAD_URL', 'FST_ERR_REP_ALREADY_SENT']);
 
-// A getter of an error may throw: the property is replaced, the rest of the error is logged.
+// A getter of an error may throw.
 function readProperty(source, key) {
   try {
     return source[key];
@@ -80,10 +80,9 @@ function readHiddenProperties(error) {
   };
 }
 
-// Built here and not by pino.stdSerializers.err: that one tags the error it walks with a symbol, so a frozen
-// error makes the log call throw, and it does not look into arrays and plain objects the error holds.
-// The texts built here win over own properties of the same names: @fastify/error assigns "message" in its
-// constructor, and that enumerable copy would bring back the query string the cut has removed.
+// Not pino.stdSerializers.err: it tags the error with a symbol, so a frozen error makes the log call throw, and it skips
+// arrays and plain objects the error holds. The texts here win over own properties: @fastify/error assigns an enumerable
+// "message" in its constructor, which would bring back the query string the cut has removed.
 function toPlainError(error) {
   const texts = { type: readErrorType(error), ...readErrorTexts(error) };
   const ownKeys = Object.keys(error).filter((key) => !Object.hasOwn(texts, key));
@@ -132,8 +131,6 @@ function readJsonForm(value, key) {
     : toPlainObject(written);
 }
 
-// The form JSON.stringify would write for an object that is not a plain one, so that it is walked before
-// it is written: an error or a secret inside it must not pass by the masking.
 function readObjectForm(value, key) {
   if (isError(value) || ArrayBuffer.isView(value)) {
     return toPlainObject(value);
@@ -201,7 +198,7 @@ function serializeReply(reply) {
 }
 
 // Fastify writes the raw URL into a message of its own, beside no error to cut: the warning of a reply whose head has
-// gone already ("... in the "/callback?code=…" (GET) route?"). An address in a text of a message loses its query.
+// gone already ("... in the "/callback?code=…" (GET) route?").
 function serializeMessage(message) {
   return serializeError(isString(message)
     ? cutAddressTails(message)
@@ -217,9 +214,8 @@ const SERIALIZERS = Object.freeze({
   res: serializeReply,
 });
 
-// An instance gets its plain form here as well, or the walk passes it by and its secrets are written;
-// an error under any other key than "err" is cleaned like one under it. What pino hands to a serializer
-// is left for it: the req and res serializers read getters of a prototype, which a copy does not carry.
+// An instance gets its plain form here as well, or the walk passes it by and its secrets are written. What pino hands
+// to a serializer is left for it: the req and res serializers read getters of a prototype, which a copy does not carry.
 function cleanMergeValue(value, key, depth) {
   const isLeftAlone = value === null
     || typeof value !== 'object'

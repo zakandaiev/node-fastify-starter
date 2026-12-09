@@ -68,9 +68,6 @@ async function onFatal(state, error, event) {
   }
 }
 
-// For an entrypoint, once: an exception nothing caught and a rejection nothing awaited leave the process
-// in a state nobody knows. Either is logged and alerted, and the process shuts down gracefully with the code 1;
-// once "timeout" has passed it exits anyway.
 export function handleFatalErrors({ context, shutdown, timeout } = {}) {
   if (!context || !isFunction(shutdown)) {
     throw new TypeError('handleFatalErrors({ context, shutdown, timeout }) requires the context of the app and a function that shuts it down');

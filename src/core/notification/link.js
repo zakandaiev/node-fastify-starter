@@ -7,5 +7,5 @@ export function toSiteUrl(path) {
     throw new TypeError(`toSiteUrl(path) requires a path of the site, such as "/settings/sessions": received ${inspect(path)}`);
   }
 
-  return `${getContext().config.app.url}${path}`;
+  return `${getContext().config.app.siteUrl}${path}`;
 }

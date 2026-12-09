@@ -92,8 +92,8 @@ export async function findLivePushSubscriptions(userId, providerIds) {
   return (await run(LIVE_SQL, { userId, providerIds })).fetchAll();
 }
 
-// A token reaches one device: registered under another session, the device has left it. The endpoint of Web Push is no
-// secret, so its subscription moves only for whoever holds the auth secret it was made with.
+// The endpoint of Web Push is no secret, so its subscription moves only for whoever holds the auth secret it was made
+// with.
 async function leaveOtherSession({ tokenHash, sessionId, keys }) {
   const holder = (await run(HOLDER_SQL, { tokenHash, sessionId })).fetch();
 
@@ -151,8 +151,6 @@ async function writeSubscription({
   return id;
 }
 
-// Web Push encrypts a push to the keys of its subscription and signs it with the key of the app it was made for: FCM
-// keeps both itself.
 function hasKeysOfProvider(provider, { keys, vapidKeyHash }) {
   if (provider !== NOTIFICATION_PROVIDER.WEBPUSH) {
     return keys === null && vapidKeyHash === null;
@@ -161,8 +159,8 @@ function hasKeysOfProvider(provider, { keys, vapidKeyHash }) {
   return isWebPushKey(keys?.p256dh) && isWebPushAuth(keys?.auth) && isString(vapidKeyHash) && SHA256_HEX_REGEXP.test(vapidKeyHash);
 }
 
-// The user first, as every flow of a session locks it: one who is blocked gets 403. Of two registrations of one token
-// under two sessions, the one that comes second fails on its hash and runs once more, as if it came after the other.
+// The user first, as every flow of a session locks it. Of two registrations of one token under two sessions, the one
+// that comes second fails on its hash and runs once more, as if it came after the other.
 export async function savePushSubscription({
   userId,
   sessionId,
@@ -221,8 +219,6 @@ async function deleteEnded(limit) {
   return deleteByIds(TABLE.PUSH_SUBSCRIPTIONS, rows.map((row) => row.id));
 }
 
-// The devices of the sessions that have ended, revoked or expired: none of them gets a push any more. No age is kept: the
-// token of a device is a capability of its session, gone with it.
 export async function deleteEndedPushSubscriptions({ limit } = {}) {
   if (!isPositiveInteger(limit)) {
     throw new TypeError('deleteEndedPushSubscriptions({ limit }) requires limit to be a positive integer');

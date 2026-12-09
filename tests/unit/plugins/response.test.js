@@ -541,8 +541,6 @@ describe('reply decorators', () => {
     assert.equal(isReached, false);
   });
 
-  // With reply.send(error) inside fail(), the handler below answered a second time while the hook was awaited:
-  // an unhandled rejection, and the process was gone.
   test('fail() without a return in an async handler answers once while an onError hook is awaited', async (t) => {
     const { fastify, sink } = await buildWarnLoggedApp(t);
 
@@ -562,7 +560,6 @@ describe('reply decorators', () => {
     assert.deepEqual(sink.lines.map((line) => line.msg), ['Request failed']);
   });
 
-  // fail() is a throw: in a callback that runs after the handler returned nothing catches it.
   test('an error of a later callback is answered through reply.send(error), with the same envelope', async (t) => {
     const fastify = await buildTestApp();
     t.after(() => fastify.close());
@@ -657,8 +654,6 @@ describe('reply decorators', () => {
   });
 });
 
-// The startup contract proves a typed schema for some 2xx status. Without one for the status that is sent,
-// Fastify writes the envelope as it is, and every column of the row goes to the client.
 describe('reply decorators and the response schema of the route', () => {
   function declare(fastify, url, response, handler) {
     fastify.get(url, { security: PUBLIC, schema: { response } }, handler);

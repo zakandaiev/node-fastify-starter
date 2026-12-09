@@ -52,14 +52,10 @@ import { freezeDeep, pick } from '#utils/object.js';
 import { PERSON_NAME_RAW_MAX_LENGTH } from '#utils/person.js';
 import { REDIRECT_PATH_MAX_LENGTH, URL_MAX_LENGTH } from '#utils/validate.js';
 
-// The callback of a provider is the path of its start and this: index.js declares it, the start sends the flow cookies
-// and the provider there.
 export const CALLBACK_PATH = '/callback';
 
-// The sign-in of a Telegram Mini App: under the path of the provider whose identities it signs in to.
 export const MINI_APP_PATH = '/mini-app';
 
-// The sign-in of an app through the sheet of Sign in with Apple: under the path of the provider it signs in to.
 export const APPLE_NATIVE_PATH = '/native';
 
 const CALLBACK_FORM_KEYS = Object.freeze(['code', 'state', 'error']);
@@ -72,8 +68,6 @@ const NATIVE_FIELDS = Object.freeze(['codeChallenge', REDIRECT_URI_FIELD]);
 const LINK_FIELD = 'link';
 const REDIRECT_FIELD = 'redirect';
 
-// What a refused native start names, as a schema would: a field its pair needs, a field of the browser that comes with
-// them, a deep link the config does not list.
 const REQUIRED_OPERATOR = 'required';
 const EXCLUDED_OPERATOR = 'not';
 const LISTED_OPERATOR = 'enum';
@@ -89,8 +83,6 @@ const authState = freezeDeep({
   },
 });
 
-// The tokens a client without cookies holds, and the whole seconds each lives: a native app has the pair, the dev sign-in
-// hands out the access token beside its cookies.
 const tokenFields = freezeDeep({
   properties: {
     accessToken: { type: 'string', description: 'The access token, for the header Authorization: Bearer' },
@@ -241,8 +233,6 @@ function toRedirectUri(config, callbackPath) {
   return `${config.app.url}${callbackPath}`;
 }
 
-// A native start names both of its fields and neither of the browser: an app has no session in the system browser to
-// link to, and its sign-in ends at its deep link alone.
 function findNativeRefusal(query, config) {
   const missing = NATIVE_FIELDS.find((field) => query[field] === undefined);
 
@@ -295,7 +285,6 @@ function readNativeStart(request) {
   return { codeChallenge: query.codeChallenge, target: query.redirectUri };
 }
 
-// A link is asked for by a user who is signed in: its flow carries the session it starts under.
 async function readLinkSession(request) {
   if (request.query.link !== true) {
     return null;
@@ -377,8 +366,7 @@ async function finishLink(request, reply, flow) {
   return redirectUnstored(reply, location);
 }
 
-// No session and no cookie: the app makes its session by the exchange of the code. The deep link has passed the
-// allow-list with the flow cookies, so the location cannot fail once the code is written.
+// The deep link has passed the allow-list with the flow cookies, so the location cannot fail once the code is written.
 async function finishNativeSignIn(request, reply, flow) {
   const { codeChallenge, target } = flow.started;
   const { code } = await signInForNativeApp({
@@ -392,8 +380,6 @@ async function finishNativeSignIn(request, reply, flow) {
   return redirectUnstored(reply, toNativeLocation(request.server.config, { target, code }));
 }
 
-// The state of the query is that of the cookie in the browser that started the flow alone: the callback URL of
-// another flow, sent to a victim, signs nobody in.
 export async function getSignInCallback(request, reply) {
   const client = readClient(request);
   const { config } = request.server;
@@ -436,9 +422,6 @@ export const getSignInCallbackSchema = createSchema(signInFields)
   .response(HTTP_STATUS.FOUND, { description: 'To the page or the deep link the sign-in ends on, or to the one that tells of the failure' })
   .build();
 
-// The answer a provider posts from its page: the browser goes on to the GET of the callback with what the GET reads,
-// where the cookies of the flow ride. A name it posted waits for that GET in a cookie of its own; nothing else is read or
-// written here.
 export async function postSignInCallback(request, reply) {
   const callbackPath = request.routeOptions.url;
   const { code, state, error } = request.body;
@@ -448,8 +431,6 @@ export async function postSignInCallback(request, reply) {
   return redirectUnstored(reply, toCallbackLocation(request.server.config, callbackPath, { code, state, error }), HTTP_STATUS.SEE_OTHER);
 }
 
-// The form a provider of responseMode form_post posts, under its media type: another one is a 415, and a field the form
-// does not declare is dropped as a query drops it.
 export function readFormCallbackSchema(provider) {
   const nameFields = provider.formName === undefined
     ? {}
@@ -525,7 +506,6 @@ export const postLogoutSchema = createSchema(authState)
   .defaultResponses()
   .build();
 
-// The pair goes in the body alone, which nobody may store: the routes of a native app set and clear no cookie.
 function sendTokens(reply, issued) {
   reply.header(HEADER.CACHE_CONTROL, CACHE_CONTROL.NO_STORE);
 
@@ -635,8 +615,6 @@ export const postMiniAppSchema = createSchema(authState, miniAppSignIn)
   .defaultResponses()
   .build();
 
-// The sheet of an app hands over the code it got for that app: exchanged as that app, it signs in to the identity the
-// sign-in on the web reaches too, and answers with the pair of a native app.
 export async function postAppleNative(request, reply) {
   const { provider } = readAppleNativeSettings(request.server.config);
   const {
@@ -657,7 +635,6 @@ export async function postAppleNative(request, reply) {
   return sendTokens(reply, issued);
 }
 
-// The apps it takes are those of config.oauth.appleNative: another bundle id is a 422 before any call to Apple.
 export function readAppleNativeSchema(settings) {
   const appFields = {
     properties: {

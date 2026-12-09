@@ -20,7 +20,6 @@ const WINDOW_MS = 1000;
 const MAX = 2;
 const CLOCK_START = 1_800_000_000_000;
 
-// Counting in memory is far below this; waiting for a connection or a command is not.
 const FAST_COUNT_MS = 200;
 
 const KEY = 'ip:8.8.8.8';

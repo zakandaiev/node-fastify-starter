@@ -31,7 +31,6 @@ function assertRun({ settings, signal, cursor }) {
   }
 }
 
-// The names of the tables and columns are the code's own, quoted by the driver: no value of a row or a file names one.
 function toNamedSql(driver) {
   return Object.entries(STORAGE_KEY_COLUMNS)
     .flatMap(([table, columns]) => columns.map((column) => {
@@ -42,8 +41,6 @@ function toNamedSql(driver) {
     .join(UNION);
 }
 
-// The age is that of the UUIDv7 the key was made with: a key of another version has no time and is never old, nor is
-// one ahead of the clock of the database.
 function isOld(key, { nowMs, minAgeMs }) {
   const madeAt = uuidTimestamp(key.slice(0, UUID_LENGTH));
 
@@ -95,8 +92,6 @@ async function walkBatches(batches, index, walk) {
   return walkBatches(batches, index + 1, { ...walk, count, cursor: batches[index].at(-1) });
 }
 
-// A stop or the deadline heard during the listing ends the run as one heard between batches does: capped, the rest left
-// to the next run.
 async function listKeys(listing) {
   try {
     return { keys: await getStorage().list(listing), isStopped: false };

@@ -1,24 +1,21 @@
 import { createConfig } from '#config/index.js';
 import { TELEGRAM_API_URL } from '#config/telegram.js';
+import { ALERT_CHANNEL } from '#enums/alert-channel.js';
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { convertStringToMs } from '#utils/date.js';
+import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-const NO_CHANNELS = Object.freeze({
-  telegram: null,
-  webhook: null,
-  slack: null,
-  discord: null,
-});
+const NO_CHANNELS = Object.freeze(Object.fromEntries(Object.values(ALERT_CHANNEL).map((name) => [name, null])));
+const CORE_CHANNELS = Object.freeze([ALERT_CHANNEL.TELEGRAM, ALERT_CHANNEL.WEBHOOK, ALERT_CHANNEL.SLACK, ALERT_CHANNEL.DISCORD]);
 const TELEGRAM_CHANNEL = Object.freeze({
   botToken: TELEGRAM_TEST_ENV.APP_ALERT_TELEGRAM_BOT_TOKEN,
   chatId: TELEGRAM_TEST_ENV.APP_ALERT_TELEGRAM_CHAT_ID,
 });
 
-// Never sent anywhere: a config test only reads them.
 const WEBHOOK_ENV = Object.freeze({
   APP_ALERT_WEBHOOK_URL: 'https://alerts.example.com/webhook',
   APP_ALERT_SLACK_URL: 'https://alerts.example.com/slack',
@@ -37,7 +34,7 @@ function assertPositiveInteger(value, name) {
 }
 
 describe('config.alert', () => {
-  test('has every channel off without its settings', () => {
+  test('has every channel of ALERT_CHANNEL off without its settings', () => {
     assert.deepEqual(buildConfig().alert.channels, NO_CHANNELS);
     assert.deepEqual(createTestConfig().alert.channels, NO_CHANNELS);
   });
@@ -51,10 +48,10 @@ describe('config.alert', () => {
     assert.equal(buildConfig().alert.telegramApiUrl, TELEGRAM_API_URL);
   });
 
-  test('turns a webhook, Slack and Discord on with their addresses, several channels at once', () => {
+  test('turns a webhook, Slack and Discord of the core on with their addresses, several channels at once', () => {
     const { channels } = buildConfig({ ...TELEGRAM_TEST_ENV, ...WEBHOOK_ENV }).alert;
 
-    assert.deepEqual(channels, {
+    assert.deepEqual(pick(channels, CORE_CHANNELS), {
       telegram: TELEGRAM_CHANNEL,
       webhook: { url: WEBHOOK_ENV.APP_ALERT_WEBHOOK_URL },
       slack: { url: WEBHOOK_ENV.APP_ALERT_SLACK_URL },

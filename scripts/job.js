@@ -13,12 +13,12 @@ import { runJobOnce } from '#core/scheduler/index.js';
 import { createStorage } from '#core/storage/index.js';
 import { JOB } from '#enums/job.js';
 import { JOB_RUN_STATUS } from '#enums/job-run-status.js';
+import { APP_JOB_HANDLERS } from '#modules/handlers.js';
 import { argv } from 'node:process';
 
 const ARG_NAMES = Object.freeze(['name']);
 const LABEL = 'Job';
 
-// The verdict line is the output; a run that failed or stopped at its ceiling writes its own line with the details.
 const LOG_LEVEL = 'warn';
 
 const CAPPED_NOTE = ' (stopped at its ceiling: the rest waits for the next run)';
@@ -37,8 +37,6 @@ function readName(args) {
   return name;
 }
 
-// The alerts of a run keep their dedupe and throttle in Redis, as those of the workers do: the run waits for it to be
-// ready, and goes on without it.
 function connectRedis(clients) {
   clients.redis.connect();
   clients.cacheRedis.connect();
@@ -53,13 +51,12 @@ async function runUntilSignal(name, config) {
   const removeStopHandler = handleStopSignals({ stop: () => controller.abort(), echoWindow: config.app.signalEchoWindow });
 
   try {
-    return await runJobOnce(name, { signal: controller.signal });
+    return await runJobOnce(name, { handlers: APP_JOB_HANDLERS, signal: controller.signal });
   } finally {
     removeStopHandler();
   }
 }
 
-// The services of the worker, made by the same factories: the job runs as a scheduled run of it would.
 async function runInServices(name, config) {
   const log = createLogger({ level: LOG_LEVEL });
   const db = createDb(config.db);
@@ -107,7 +104,6 @@ function isComplete(outcome) {
   return outcome.status === JOB_RUN_STATUS.DONE && !isCutShort(outcome);
 }
 
-// A run that was not made is a refusal: runJobOnce() gives its reason instead of an outcome.
 function describeOutcome(name, outcome) {
   if (outcome.status === JOB_RUN_STATUS.DONE) {
     return isCutShort(outcome)
@@ -120,7 +116,6 @@ function describeOutcome(name, outcome) {
     : `❌ ${name} refused: ${outcome.reason}`;
 }
 
-// Resolves with the exit code and never rejects: whatever went wrong is the line it prints.
 export async function runJob({ readConfig, args = argv.slice(2), print = console.log } = {}) {
   let label = LABEL;
 

@@ -33,7 +33,6 @@ const LIST_SIGNATURE = 'storage.list({ after, limit, signal })';
 const LIST_REFUSAL = `${LIST_SIGNATURE} requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)`;
 const SIGNAL_REFUSAL = `${LIST_SIGNATURE} requires signal to be an AbortSignal`;
 
-// More than twice the limit of the listings that read them: the names held are sorted and cut on the way.
 const MANY_KEYS = 30;
 const LIST_LIMIT = 4;
 
@@ -71,7 +70,6 @@ function createRootPath() {
   return nodePath.join(directory, uuidv7(), 'upload');
 }
 
-// Two levels of the root are not there yet: a put makes both.
 function openStorage(root = createRootPath()) {
   return { root, storage: createLocalStorage({ root, publicPath: PUBLIC_PATH, baseUrl: BASE_URL }) };
 }

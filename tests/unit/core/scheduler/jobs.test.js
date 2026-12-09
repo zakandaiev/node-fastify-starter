@@ -5,6 +5,7 @@ import { assertScheduleConfig } from '#core/scheduler/index.js';
 import { JOB_HANDLERS } from '#core/scheduler/jobs.js';
 import { removeOrphanFiles } from '#core/storage/cleanup.js';
 import { JOB } from '#enums/job.js';
+import { APP_JOB_HANDLERS } from '#modules/handlers.js';
 import { TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
@@ -32,7 +33,6 @@ const SLOT = new Date('2026-11-30T03:10:00.000Z');
 
 const { jobs: JOBS } = createTestConfig().schedule;
 
-// Outside a context: a batch that reached the database would throw there.
 function runCleanup(name, { settings = JOBS[name], signal = AbortSignal.abort() } = {}) {
   return JOB_HANDLERS[name].run({
     settings,
@@ -43,8 +43,20 @@ function runCleanup(name, { settings = JOBS[name], signal = AbortSignal.abort() 
 }
 
 describe('JOB_HANDLERS', () => {
-  test('has a handler for every job of JOB, in its order, and for nothing else, frozen', () => {
-    assert.deepEqual(Object.keys(JOB_HANDLERS), Object.values(JOB));
+  test('has a handler for each job of the core, named and ordered as in JOB, frozen', () => {
+    assert.deepEqual(Object.keys(JOB_HANDLERS), [
+      JOB.OUTBOX_STUCK_CHECK,
+      JOB.SESSION_CLEANUP,
+      JOB.NOTIFICATION_CLEANUP,
+      JOB.TASK_CLEANUP,
+      JOB.STORAGE_CLEANUP,
+      JOB.JOB_RUN_CLEANUP,
+      JOB.VERIFICATION_CODE_CLEANUP,
+      JOB.SIGN_IN_CODE_CLEANUP,
+      JOB.PUSH_SUBSCRIPTION_CLEANUP,
+      JOB.ALERT_CANARY,
+    ]);
+    assert.partialDeepStrictEqual(Object.values(JOB), Object.keys(JOB_HANDLERS));
     assert.ok(isDeepFrozen(JOB_HANDLERS));
     Object.entries(JOB_HANDLERS).forEach(([name, handler]) => assert.equal(typeof handler.run, 'function', name));
   });
@@ -123,9 +135,9 @@ describe('JOB_HANDLERS', () => {
     )));
   });
 
-  test('passes the check the entrypoints make of the config of the app, in every mode', () => {
+  test('passes the check the entrypoints make of the config of the app with the handlers of the app, in every mode', () => {
     Object.values(MODE).forEach((mode) => {
-      assert.equal(assertScheduleConfig(createConfig(createTestEnv({ APP_MODE: mode }))), true, mode);
+      assert.equal(assertScheduleConfig(createConfig(createTestEnv({ APP_MODE: mode })), { handlers: APP_JOB_HANDLERS }), true, mode);
     });
   });
 });

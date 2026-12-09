@@ -7,6 +7,7 @@ import { FILTER_OPERATOR, FILTER_TYPE } from '#enums/filter-type.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
+import { CODE_SEPARATOR, describeStatusCodes, listStatusCodes } from '#root/tests/helper/error.js';
 import { createHoled, isDeepFrozen } from '#root/tests/helper/object.js';
 import {
   errorDataEnvelope,
@@ -32,30 +33,28 @@ import { UUID_LENGTH } from '#utils/id.js';
 import { freezeDeep, omit, pick } from '#utils/object.js';
 import { EMAIL_MAX_LENGTH } from '#utils/validate.js';
 import assert from 'node:assert/strict';
-import { STATUS_CODES } from 'node:http';
 import { describe, test } from 'node:test';
 import { inspect } from 'node:util';
 
 const PUBLIC = Object.freeze({ auth: false });
 
-// A path no route of src/routes takes: the same path there would fail these tests on a duplicate route.
 const PROBE_URL = '/api/v1/schema-probe';
 const USERS_URL = `${PROBE_URL}/users`;
 const GROUPS_URL = `${PROBE_URL}/groups`;
 const ITEMS_URL = `${PROBE_URL}/items`;
 
-const CONFLICT_DESCRIPTION = 'Conflict: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED, API_KEY_LIMIT, PUSH_KEY_MISMATCH';
+const CONFLICT_DESCRIPTION = describeStatusCodes(HTTP_STATUS.CONFLICT);
 const ERROR_STATUSES = Object.freeze([...new Set(Object.values(ERROR_CATALOG).map((entry) => entry.statusCode))]);
 
-const RESPONSE_SIGNATURE = 'createSchema(...sources).response(409)';
-const CONFLICT_CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: NO_CHANGES, CONTACT_TAKEN, IDENTITY_TAKEN, GROUP_PROTECTED, CODE_INVALID, CODE_EXPIRED, REQUEST_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED, API_KEY_LIMIT, PUSH_KEY_MISMATCH';
+const CODES_REFUSAL = 'takes "codes" as distinct codes of src/enums/error-code.js that answer with this status';
+const CONFLICT_CODES_REFUSAL = describeCodesRefusal(HTTP_STATUS.CONFLICT);
 const PROTECTED_DESCRIPTION = 'Conflict: GROUP_PROTECTED, NO_CHANGES';
 const NO_CODE_REFUSAL = 'no code of src/enums/error-code.js answers with this status';
 
 const ADD_SIGNATURE = 'addErrorResponses(response, statusCodes)';
 const ADD_REFUSAL = `${ADD_SIGNATURE} requires the response map of a route and a list of HTTP statuses`;
 
-const UNAUTHORIZED_DESCRIPTION = 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED';
+const UNAUTHORIZED_DESCRIPTION = describeStatusCodes(HTTP_STATUS.UNAUTHORIZED);
 
 const DEFAULT_ERROR_STATUSES = Object.freeze([400, 401, 403, 404, 413, 415, 422, 429, 500, 503]);
 
@@ -125,13 +124,11 @@ const FEED_SOURCE = freezeDeep({
 
 const LEAK = /row-secret/;
 
-// A row as the table gives it: every column of the entity and one the API never shows.
 const USER_ROW = Object.freeze({ ...userSchema.example, passwordHash: 'row-secret' });
 
 const LIST_FIELDS = Object.freeze(['id', 'firstName', 'status', 'createdAt']);
 const ITEM_FIELDS = Object.freeze(['id', 'firstName', 'status']);
 
-// The fields an error of a code may carry, with an example of attemptsLeft alone: resendIn has none to show.
 const ATTEMPTS_LEFT = 2;
 const ATTEMPTS_SOURCE = freezeDeep({
   properties: {
@@ -182,7 +179,6 @@ const FIELDS = freezeDeep({
   seenAt: dateTimeUtc('Seen at'),
 });
 
-// build() requires a success response: 204 adds nothing else to the schema.
 function buildWithSuccess(builder) {
   return builder.response(HTTP_STATUS.NO_CONTENT).build();
 }
@@ -215,15 +211,14 @@ function assertRefused(run, reason, name) {
   assert.throws(run, { name: 'TypeError', message: reason }, name);
 }
 
-function listStatusCodes(statusCode) {
-  return Object.keys(ERROR_CATALOG).filter((code) => ERROR_CATALOG[code].statusCode === statusCode);
+function describeCodesRefusal(statusCode) {
+  return `createSchema(...sources).response(${statusCode}) ${CODES_REFUSAL}: ${listStatusCodes(statusCode).join(CODE_SEPARATOR)}`;
 }
 
 function createErrorExample(code) {
   return { status: 'error', code, message: ERROR_CATALOG[code].message };
 }
 
-// No literal holds a hole: the linter refuses a sparse array.
 // AJV compiles a pattern with the "u" flag.
 function toRegExp(schema) {
   return new RegExp(schema.pattern, 'u');
@@ -1010,16 +1005,16 @@ describe('createSchema: response', () => {
   test('describes an error status by the error envelope, with its codes and an example of the first one', () => {
     assert.deepEqual(readErrorResponse(HTTP_STATUS.NOT_FOUND), {
       ...errorEnvelope,
-      description: 'Not Found: NOT_FOUND_ERROR',
+      description: describeStatusCodes(HTTP_STATUS.NOT_FOUND),
       examples: [{ status: 'error', code: ERROR_CODE.NOT_FOUND_ERROR, message: ERROR_CATALOG.NOT_FOUND_ERROR.message }],
     });
     assert.deepEqual(readErrorResponse(HTTP_STATUS.UNAUTHORIZED), {
       ...errorEnvelope,
-      description: 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED',
+      description: UNAUTHORIZED_DESCRIPTION,
       examples: [{ status: 'error', code: ERROR_CODE.AUTHENTICATION_ERROR, message: ERROR_CATALOG.AUTHENTICATION_ERROR.message }],
     });
     assert.equal(readErrorResponse(HTTP_STATUS.CONFLICT).description, CONFLICT_DESCRIPTION);
-    assert.equal(readErrorResponse(HTTP_STATUS.BAD_GATEWAY).description, 'Bad Gateway: UPSTREAM_ERROR');
+    assert.equal(readErrorResponse(HTTP_STATUS.BAD_GATEWAY).description, describeStatusCodes(HTTP_STATUS.BAD_GATEWAY));
     assert.equal(readErrorResponse(HTTP_STATUS.NOT_FOUND, { description: 'No such user' }).description, 'No such user');
   });
 
@@ -1085,7 +1080,7 @@ describe('createSchema: response', () => {
   test('refuses the codes of another status beside data as it refuses them alone', () => {
     assertRefused(
       () => createSchema(ATTEMPTS_SOURCE).response(HTTP_STATUS.CONFLICT, { codes: [ERROR_CODE.NOT_FOUND_ERROR], data: ['attemptsLeft'] }),
-      `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`,
+      CONFLICT_CODES_REFUSAL,
     );
   });
 
@@ -1126,7 +1121,7 @@ describe('createSchema: response', () => {
       const response = readErrorResponse(statusCode, { codes });
 
       assert.deepEqual(omit(response, ['description', 'examples']), errorEnvelope, String(statusCode));
-      assert.equal(response.description, `${STATUS_CODES[statusCode]}: ${codes.join(', ')}`, String(statusCode));
+      assert.equal(response.description, describeStatusCodes(statusCode, codes), String(statusCode));
       assert.deepEqual(omit(response.examples[0], ['validation']), createErrorExample(codes[0]), String(statusCode));
       assert.deepEqual(readErrorResponse(statusCode, { codes, description: 'Refused' }), { ...response, description: 'Refused' }, String(statusCode));
     });
@@ -1134,33 +1129,31 @@ describe('createSchema: response', () => {
 
   test('refuses codes of another status, an unknown code, an empty list and what is not a list of codes, naming the status and the codes it takes', () => {
     NOT_CONFLICT_CODES.forEach((codes) => {
-      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`, inspect(codes));
+      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), CONFLICT_CODES_REFUSAL, inspect(codes));
     });
     assertRefused(
       () => createSchema(userSchema).response(HTTP_STATUS.FORBIDDEN, { codes: [ERROR_CODE.GROUP_PROTECTED] }),
-      'createSchema(...sources).response(403) takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: AUTHORIZATION_ERROR, ORIGIN_ERROR',
+      describeCodesRefusal(HTTP_STATUS.FORBIDDEN),
     );
   });
 
   test('refuses a code given twice, every code of the status given and one of them again among them, naming the status and the codes it takes', () => {
     REPEATED_CODES.forEach((codes) => {
-      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`, inspect(codes));
+      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), CONFLICT_CODES_REFUSAL, inspect(codes));
     });
   });
 
-  // every() skips a hole: the description would name an empty code, or the example none.
   test('refuses a hole among the codes as it refuses undefined there', () => {
     [new Array(1), createHoled(2, { 0: ERROR_CODE.GROUP_PROTECTED }), createHoled(2, { 1: ERROR_CODE.GROUP_PROTECTED })].forEach((codes) => {
-      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`, inspect(codes));
+      assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes }), CONFLICT_CODES_REFUSAL, inspect(codes));
     });
   });
 
-  // undefined alone is no list given, as for "data" and "required": null is a value, and not a list.
   test('refuses codes: null as it refuses data: null, and does not read it as every code of the status', () => {
-    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes: null }), `${RESPONSE_SIGNATURE} ${CONFLICT_CODES_REFUSAL}`);
+    assertRefused(() => createSchema(userSchema).response(HTTP_STATUS.CONFLICT, { codes: null }), CONFLICT_CODES_REFUSAL);
     assertRefused(
       () => createSchema(userSchema).response(HTTP_STATUS.UNAUTHORIZED, { description: 'Sign in first', codes: null }),
-      'createSchema(...sources).response(401) takes "codes" as distinct codes of src/enums/error-code.js that answer with this status: AUTHENTICATION_ERROR, SESSION_REVOKED',
+      describeCodesRefusal(HTTP_STATUS.UNAUTHORIZED),
     );
   });
 
@@ -1306,7 +1299,6 @@ describe('addErrorResponses', () => {
     });
   });
 
-  // every() and filter() skip a hole: a list of holes alone would add nothing and refuse nothing.
   test('refuses statuses with a hole as it refuses undefined there', () => {
     [new Array(1), new Array(2), createHoled(2, { 0: HTTP_STATUS.UNAUTHORIZED }), createHoled(2, { 1: HTTP_STATUS.FORBIDDEN })].forEach((statusCodes) => {
       assertRefused(() => addErrorResponses({}, statusCodes), ADD_REFUSAL, inspect(statusCodes));
@@ -1716,7 +1708,6 @@ describe('createSchema in a route of the app', () => {
     });
   });
 
-  // limit is the field of the real schema modules that carries a default.
   test('drops the unknown keys of a PATCH body and fills no default, where a plain body fills it', async (t) => {
     const fastify = await createApp(t);
     const bodies = {};

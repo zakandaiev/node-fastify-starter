@@ -1,6 +1,6 @@
-# For local development and CI. The database keeps its root account only and Redis its default user, each with the
-# password of the app: the tests create databases, accounts and ACL users, and "migrate:verify" builds a database of its
-# own. Production makes its own accounts.
+# The database keeps its root account only and Redis its default user, each with the password of the app: the tests
+# create databases, accounts and ACL users, and "migrate:verify" builds a database of its own. Production makes its own
+# accounts.
 
 x-logging: &logging
   driver: json-file
@@ -68,8 +68,7 @@ services:
     logging: *logging
     restart: unless-stopped
 
-  # For the tests only: "docker compose up --wait minio" starts it, the stack never does. Its root account is the one
-  # tests/helper/s3.js signs with.
+  # Its root account is the one tests/helper/s3.js signs with; "docker compose up --wait minio" starts it for the tests.
   minio:
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     command: [server, /data]

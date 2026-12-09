@@ -59,7 +59,6 @@ const NO_BATCH = 0;
 const ONE_ROW = 1;
 const FIRST_STATEMENT = 1;
 
-// Every message of a run its signal has stopped says so, whatever else ended it at that moment.
 const STOPPED = 'Stopped by a signal';
 const NOTHING_RUN = ': nothing was run';
 
@@ -235,7 +234,6 @@ function describeHolder(holder) {
     : `, on connection ${holder}: its row in information_schema.processlist tells what it is doing, and KILL ${holder} frees the lock if that migrator is gone`;
 }
 
-// A wait that was cut is not told as a migrator that held on for too long: the advice to kill it would be wrong.
 async function describeLockFailure(job, query, { database, isCut }) {
   if (isCut) {
     return `The wait for the lock of the database "${database}" was cut short before ${job.lockTimeout} had passed, by KILL QUERY most likely: run the command again`;
@@ -244,8 +242,6 @@ async function describeLockFailure(job, query, { database, isCut }) {
   return `Another migrator has held the lock of the database "${database}" for longer than ${job.lockTimeout}${describeHolder(await readHolder(query, LOCK_PREFIX))}`;
 }
 
-// "down" does not wait: what there is to roll back is decided by what the other migrator does meanwhile, and
-// a run that has waited would roll back a batch its caller has never seen. The signal cuts the wait by KILL QUERY.
 async function acquireLock(job, { connection, query }, isWaiting) {
   const first = await tryLock(query, NO_WAIT);
 
@@ -343,7 +339,6 @@ function runLocked(job, fn, { isWaiting = true } = {}) {
   });
 }
 
-// Before the first run the table is not there: that reads as nothing applied.
 async function readRows(query, sql = ROWS_SQL, binding = {}) {
   try {
     const { rows } = await query(sql, binding);
@@ -379,7 +374,6 @@ function readState(migration, row, checksum) {
     : MIGRATION_STATE.CHANGED;
 }
 
-// "checksum" is what the row holds, "fileChecksum" what the up file gives now.
 function toItem(migration, row, file = { sql: null, checksum: null }) {
   return {
     ...migration,
@@ -393,7 +387,6 @@ function toItem(migration, row, file = { sql: null, checksum: null }) {
   };
 }
 
-// A row whose file this build does not have: the database is ahead of the build, as after a rollback to an older image.
 function toMissingItem(row) {
   const migration = {
     ...pick(row, ['type', 'version', 'name']),
@@ -405,8 +398,7 @@ function toMissingItem(row) {
   return toItem(migration, row);
 }
 
-// A row and a file are one migration when the version (as a number) and the name are both the same: two branches
-// may each have made a migration under one number, and the file of the one is not the row of the other.
+// Not by the version alone: two branches may each have made a migration under one number.
 function isSameMigration(row, migration) {
   return row.version === migration.version && row.name === migration.name;
 }
@@ -430,17 +422,13 @@ function describeRowKey(row) {
   return `type = '${row.type}' AND version = ${row.version}`;
 }
 
-// A file corrected after it failed must not come back as "changed", so the UPDATE records the file as it is
-// now. After a rollback that failed on a changed file that is not what the database holds, and it is said.
 function describeChecksumNote(dirty, checksum) {
   return checksum === dirty.checksum
     ? ''
     : `. The up file is not the text the row was marked with: the UPDATE records the file as it is now; without "checksum" in it the row keeps the text it has, and the ${dirty.type} reads as changed`;
 }
 
-// A file that failed, or whose run was cut short, has left its row marked: what it applied is not known, so
-// nothing runs until a person has looked, a seed included. The row does not tell whether an up or a down file
-// marked it, so both recipes speak of what the up file makes.
+// A dirty row of any type stops every run: what its file applied is not known.
 async function assertClean(job, rows) {
   const dirty = rows.find((row) => row.isDirty);
 
@@ -467,9 +455,6 @@ function assertUnchanged(items) {
   }
 }
 
-// A file that is not applied must not share its number or its name with a row that has no file. Under one
-// number two branches have each made a migration: the row would be rolled back with the down file of the other.
-// Under one name the file got another number after a database took it: it would be applied twice.
 function assertIdentity(items) {
   const orphans = items.filter((item) => !item.upPath);
   const unapplied = items.filter((item) => item.upPath && item.batch === null);
@@ -523,8 +508,6 @@ function toRowChangedError(mark) {
   return new Error(`The row of ${formatMigrationId(mark.binding.version, mark.binding.name)} in ${TABLE} is not what the migrator left: it was changed while the migrator worked`);
 }
 
-// A write to the table that must find its row. The statement and its values are kept apart from the connection,
-// so that the same write can be made through another one, or printed for a person to make.
 async function writeMark(query, mark) {
   const { affectedRows } = await query(mark.sql, mark.binding);
 
@@ -545,9 +528,8 @@ function isRowAbsent(row) {
   return !row;
 }
 
-// A write the lost connection could not make, made through a connection of its own. The first try may have
-// reached the table with only its answer lost, so what counts is the row as it stands afterwards. The session
-// of the file still holds its lock at this point: no other migrator is at work on the row.
+// The first try may have reached the table with only its answer lost, so what counts is the row as it stands
+// afterwards. The session of the file still holds its lock at this point: no other migrator is at work on the row.
 function writeAlone(run, mark) {
   return run.driver.withScript({ database: run.database }, async (script) => {
     await script.query(mark.sql, mark.binding);
@@ -560,8 +542,6 @@ function writeAlone(run, mark) {
   });
 }
 
-// A first statement that gave up on a lock has changed nothing when it is one statement that defines something;
-// a block or a call in its place may have done a part of its work before it waited.
 function hasOnlyWaited(step, dbError) {
   return dbError?.statementNumber === FIRST_STATEMENT && isLockConflict(dbError) && startsWithDefinition(step.sql);
 }
@@ -571,7 +551,6 @@ function isNothingSent(run, error) {
   return Boolean(run.signal?.aborted) && error === run.signal.reason;
 }
 
-// The driver proves a whole rollback, or the file has not begun at all.
 function isNothingApplied(run, step, error) {
   const dbError = findDbError(error);
 
@@ -590,7 +569,6 @@ async function takeMarkBack(run, step) {
   }
 }
 
-// A file that has left nothing behind leaves no mark either: there is nothing for a person to look at.
 async function toFileError(run, step, error) {
   const failure = `${describeStop(run)}${describeFailure(step, error)}`;
 
@@ -605,14 +583,10 @@ async function toFileError(run, step, error) {
   return new Error(`${failure}; nothing of the file was applied, but its mark could not be taken back. Take it back by hand: ${describeMark(run, step.unmark)}`, { cause: error });
 }
 
-// Only the migrator knows that the file is complete: the refusal of the next run would call it "not known".
 function describeUnrecorded(run, step, close, reason) {
   return `${step.fileName} has run to its end, but that could not be recorded: ${reason}. Record it by hand: ${describeMark(run, close)}`;
 }
 
-// The file has run to its end and its row could not be closed. When the connection that holds the lock is
-// lost, the row is closed through a connection of its own: with files left the run stops there, the lock
-// being gone, and after the last file it is done. A row changed by hand keeps the words about that.
 async function closeAlone(run, step, close, error) {
   if (!(error instanceof LockLostError)) {
     const dbError = findDbError(error);
@@ -649,7 +623,6 @@ async function closeMark(run, step, durationMs) {
   }
 }
 
-// A file of the live database runs under the second lock; one that builds the reference of "verify" does not.
 async function openFileSession(run, script, step) {
   await script.query(FILE_SESSION_SQL, {
     seconds: convertStringToWholeSeconds(run.tableLockTimeout),
@@ -681,7 +654,6 @@ async function runText(run, script, step) {
   return Math.round(performance.now() - startedAt);
 }
 
-// The mark may have reached the table before the connection was lost; the file has not been sent either way.
 async function markFile(run, step) {
   try {
     await writeMark(run.query, step.mark);
@@ -710,9 +682,7 @@ async function runSteps(run, script, step) {
   await run.onFileFinish?.(step.fileName, durationMs);
 }
 
-// The row is marked before the file is sent and closed after it: whatever ends the run in between leaves the
-// mark, because how much of the file the server has applied cannot be told then. The connection is opened
-// before the mark, so a file that could not even get a connection leaves none.
+// The connection is opened before the mark, so a file that could not even get a connection leaves none.
 async function runFile(run, step) {
   assertNotStoppedBefore(run, step);
 
@@ -744,7 +714,6 @@ function listAhead(items) {
   return items.filter((item) => item.state === MIGRATION_STATE.MISSING).map((item) => item.id);
 }
 
-// A build that has lost its files (an image made without the folder) would otherwise say "nothing to do".
 function assertBuildHasFiles(job, items) {
   if (items.length && items.every((item) => !item.upPath)) {
     throw new Error(`This build has no ${job.type} file in ${resolveMigrationDirectory(job.directory, job.type)}, and the database holds ${items.length} applied: the build has lost its ${job.type}s`);
@@ -785,8 +754,6 @@ function applyUp(run, item, { batch, isLast }) {
   });
 }
 
-// The table of the migrator is made with the first file to record: a run that was refused, or had nothing to do,
-// writes nothing at all.
 async function runUp(run) {
   const { pending, batch, ahead } = await planUp(run);
 
@@ -798,9 +765,7 @@ async function runUp(run) {
   return toResult(run, pending.map((item) => item.upPath), { ahead });
 }
 
-// A file whose version is lower than an applied one runs too, and a row the build has no file for is passed
-// over and named in "ahead": the database may be ahead of the build. A dry run reads under the lock as well:
-// without it, a file another migrator is running would read as one that failed.
+// A dry run reads under the lock as well: without it, a file another migrator is running would read as one that failed.
 export async function migrateUp({
   type, names, namesExclude, isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
@@ -825,8 +790,6 @@ async function readDown(run, item) {
   return { ...item, downSql: sql };
 }
 
-// A seed that was applied after a migration fills the tables of it: rolled back first, the migration would
-// leave the seed recorded as applied with its rows gone, and the next "up" of the seeds would do nothing.
 function assertNoSeedAbove(run, rows, selected) {
   const lowestBatch = Math.min(...selected.map((item) => item.batch));
   const seed = rows.find((row) => row.type === MIGRATION_TYPE.SEED && row.batch > lowestBatch);
@@ -836,9 +799,8 @@ function assertNoSeedAbove(run, rows, selected) {
   }
 }
 
-// Without names: what the last batch of the type applied. With names: those migrations, whatever batch applied
-// them, in the reverse of the order the database recorded: a lower version may have been applied after a higher
-// one it depends on. A changed file does not stand in the way: a migration under work is rolled back to be changed.
+// In the reverse of the order the database recorded: a lower version may have been applied after a higher one it
+// depends on. A changed file does not stand in the way: a migration under work is rolled back to be changed.
 async function planDown(run) {
   const rows = await readRows(run.query);
 
@@ -896,9 +858,8 @@ function buildCreateDatabase(run, name, defaults) {
   return run.driver.prepare(`CREATE DATABASE ${name} CHARACTER SET :charset COLLATE :collation COMMENT :comment`, defaults).text;
 }
 
-// Dropped and created anew, with the defaults it had: that also takes what no list of tables names (routines,
-// events). The session that drops a database loses it as its default, so the script ends by entering it again;
-// every other session, this run's own and a running app's, keeps its default and finds the new database under it.
+// The session that drops a database loses it as its default, so the script ends by entering it again; every other
+// session, this run's own and a running app's, keeps its default and finds the new database under it.
 async function recreateDatabase(run) {
   const name = run.driver.escapeName(run.database);
   const create = buildCreateDatabase(run, name, await readDatabaseDefaults(run.database, { query: run.query }));
@@ -922,13 +883,11 @@ async function recreateDatabase(run) {
   }
 }
 
-// What a dry run of "fresh" reads in place of the table: after the drop there is no row.
 function readNothing() {
   return { rows: [] };
 }
 
-// Everything the database holds is gone after this, so it runs in dev mode only. The files are checked before
-// anything is dropped. Seeds are not applied.
+// The files are checked before anything is dropped.
 export async function migrateFresh({
   isDryRun, directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
@@ -956,8 +915,6 @@ export async function migrateFresh({
   });
 }
 
-// Never throws for what it shows and waits for nobody: a dirty or a changed migration is a state here, not
-// a refusal, and the file a migrator is running at this moment is told apart from one that failed.
 export async function getMigrationStatus({ type, directory } = {}) {
   const job = createJob({ type, directory }, 'getMigrationStatus(options)');
   const rows = await readRows(job.db.query, STATUS_SQL, { prefix: FILE_LOCK_PREFIX });
@@ -980,8 +937,6 @@ async function createReference(run, reference) {
   }
 }
 
-// Through the connection of the run, and through one of its own when that one is lost. A reference that stays
-// behind is told by a line of the result: it must not pass for a clean run.
 async function dropReference(run, reference) {
   const sql = `DROP DATABASE IF EXISTS ${run.driver.quoteName(reference)}`;
   const isDropped = await isDone(() => run.query(sql))
@@ -1052,8 +1007,6 @@ async function compareWithReference(run, applied, reference) {
   };
 }
 
-// The reference goes whether the comparison was made or failed. A failure of the comparison is the error told,
-// with a word about a reference that could not be dropped after it.
 async function compareAndDrop(run, applied, reference) {
   await createReference(run, reference);
 
@@ -1089,9 +1042,6 @@ function describePending(items) {
     : [];
 }
 
-// What the live database must hold is what its own rows say was applied, built again from the files of this
-// build: a migration that is not applied yet takes no part, and a dirty one does, so that the comparison tells
-// how much of its file is there.
 async function verifyLocked(run) {
   const items = await describeMigrations(run, await readRows(run.query));
   const applied = sortBy(sortBy(items.filter((item) => item.batch !== null), 'version'), 'batch');
@@ -1116,9 +1066,6 @@ async function verifyLocked(run) {
   };
 }
 
-// Builds a database on the same server from the files of the migrations the live one has recorded, and
-// compares the live one with it: a table altered by hand shows as a difference. The collations the migrations
-// give are checked on the way. Every up file runs once more for this, in a database of its own.
 export async function verifyMigrations({
   directory, signal, onLockWait, onFileStart, onFileFinish,
 } = {}) {
@@ -1129,8 +1076,7 @@ export async function verifyMigrations({
   return runLocked(job, (run) => verifyLocked(run));
 }
 
-// The migrations this build knows that are not applied, or are half applied: none means the database is ready
-// for the build. What the database holds beyond them is not counted. Only the names of the files are read.
+// Only the names of the files are read: a health check calls this on every poll.
 export async function findPendingMigrations({ directory = MIGRATION_DIRECTORY, signal } = {}) {
   const db = getDb();
   const migrations = await listMigrations({ directory, type: MIGRATION_TYPE.MIGRATION });
@@ -1147,8 +1093,6 @@ export async function findPendingMigrations({ directory = MIGRATION_DIRECTORY, s
     .map((migration) => migration.id);
 }
 
-// What an entrypoint asks before it takes work: a build must not run on a database that lacks what its
-// migrations make.
 export async function assertMigrated({ directory = MIGRATION_DIRECTORY } = {}) {
   const pending = await findPendingMigrations({ directory });
 

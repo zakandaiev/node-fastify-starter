@@ -14,7 +14,6 @@ import {
 const CHECK_NAMES = Object.freeze(Object.values(HEALTH_CHECK));
 const REGISTRY_SIGNATURE = 'createHealthRegistry(checks, { timeout, log })';
 
-// What a probe is answered 200 with: a report without a critical check that fails, a check that is ready.
 const PASSING_STATUSES = Object.freeze([HEALTH_STATUS.HEALTHY, HEALTH_STATUS.DEGRADED, HEALTH_CHECK_STATUS.READY]);
 
 const FAILED_MESSAGE = 'Health check failed';
@@ -69,7 +68,6 @@ async function settleCheck(entry, run, signal) {
   }
 }
 
-// The deadline aborts the signal of the run: what the check ends with after that is the answer to its abort.
 async function readOutcome(state, entry, run) {
   try {
     await withTimeout((signal) => settleCheck(entry, run, signal), state.timeoutMs, { isUnref: true });
@@ -85,8 +83,6 @@ async function readOutcome(state, entry, run) {
   }
 }
 
-// One line when the state changes, none for a poll that finds it as it was: a check that fails is probed every few
-// seconds. A first run that passes has nothing to tell.
 function recordOutcome(state, entry, { status, error }) {
   const isReady = status === HEALTH_CHECK_STATUS.READY;
   const wasReady = entry.isReady;
@@ -229,8 +225,6 @@ async function checkRedis(redis, settings) {
   return true;
 }
 
-// The policy is read once for each connection: a client that comes back may be on another server, after a failover or
-// a restart with another config.
 function createRedisCheck(name, redis, { policy, log }) {
   const connection = { isPolicyRead: false };
 
@@ -261,7 +255,6 @@ async function checkMigrations(context, signal) {
   return true;
 }
 
-// The checks of the services of the app and of the worker. The cache Redis has its own only when it is not the main one.
 export function listServiceChecks(context) {
   if (!isObject(context) || !context.db || !context.redis || !context.cacheRedis) {
     throw new TypeError('listServiceChecks(context) requires a context with its database and its clients of Redis');
@@ -285,7 +278,7 @@ export function listServiceChecks(context) {
 }
 
 // By performance.now(), which the scheduler stamps the end of each tick with: a step of the wall clock neither hides a
-// tick that hangs nor makes a fresh one stale. Until its first tick has ended, and after stop(), it is not running.
+// tick that hangs nor makes a fresh one stale.
 function checkScheduler(scheduler, staleAfterMs) {
   const state = scheduler?.readState() ?? null;
 
@@ -302,7 +295,6 @@ function checkScheduler(scheduler, staleAfterMs) {
   return true;
 }
 
-// readScheduler() gives the scheduler of the worker, or null before it has started.
 export function createSchedulerCheck(readScheduler, scheduleConfig) {
   if (!isFunction(readScheduler) || !isPositiveDuration(scheduleConfig?.tickStaleAfter)) {
     throw new TypeError('createSchedulerCheck(readScheduler, scheduleConfig) requires a function that gives the scheduler or null, and config.schedule');

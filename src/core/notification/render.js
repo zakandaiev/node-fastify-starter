@@ -13,7 +13,6 @@ const SIGNATURE = 'renderNotification({ type, channel, payload, locale, timeZone
 // writes keeps within 2048, the rest left to the tags and the data each provider adds.
 export const PUSH_MESSAGE_MAX_BYTES = 2048;
 
-// What a message of each channel must hold: a template that leaves one out fails here, before anything is sent.
 const MESSAGE_FIELDS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: Object.freeze(['title', 'body']),
   [NOTIFICATION_CHANNEL.EMAIL]: Object.freeze(['subject', 'text', 'html']),
@@ -24,7 +23,6 @@ const MESSAGE_FIELDS = Object.freeze({
 
 const LINKED_CHANNELS = Object.freeze([NOTIFICATION_CHANNEL.WEB, NOTIFICATION_CHANNEL.PUSH]);
 
-// The longest text a channel takes: an SMS of one segment, a message of the Bot API.
 const TEXT_MAX_LENGTHS = Object.freeze({
   [NOTIFICATION_CHANNEL.SMS]: SMS_MAX_LENGTH,
   [NOTIFICATION_CHANNEL.TELEGRAM]: TELEGRAM_MAX_LENGTH,
@@ -58,8 +56,6 @@ function findMessageFault(channel, message) {
     : findChannelFault(channel, message);
 }
 
-// The locale and the zone of the user may be anything stored: the template gets one of its own languages and a zone
-// the engine knows.
 export function renderNotification({
   type,
   channel,

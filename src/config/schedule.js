@@ -3,19 +3,13 @@ import { freezeDeep } from '#utils/object.js';
 
 export function createScheduleConfig() {
   return freezeDeep({
-    // How often the scheduler of the worker reads the clock of the database: a due slot waits at most this long.
     tickInterval: '15s',
 
-    // A scheduler whose last tick ended longer ago than this is down in the health of the worker: a tick hangs on a
-    // database that stopped answering.
     tickStaleAfter: '1m',
 
-    // A run past its timeout gets this long to end its batch and record itself; after it, a row still running is taken
-    // for abandoned: its process stopped or hung.
     finishGrace: '1m',
 
-    // A job has a schedule, { every, offset } or { dailyAt: 'HH:MM' } in UTC, and the time one run may take. A job that
-    // works in batches has the rows of a batch and the batches of a run: what is left past them waits for the next slot.
+    // A schedule is { every, offset } or { dailyAt: 'HH:MM' }, in UTC.
     jobs: {
       [JOB.OUTBOX_STUCK_CHECK]: {
         schedule: { every: '5m' },
@@ -26,8 +20,6 @@ export function createScheduleConfig() {
         timeout: '10m',
         batchSize: 1000,
         maxBatches: 100,
-
-        // After its refresh token can no longer be used: a revoked session expires as a live one does.
         keepFor: '30d',
       },
       [JOB.NOTIFICATION_CLEANUP]: {
@@ -35,8 +27,6 @@ export function createScheduleConfig() {
         timeout: '10m',
         batchSize: 1000,
         maxBatches: 100,
-
-        // After the row reached its final status: the web notifications of the inbox go with the others.
         keepFor: '90d',
       },
       [JOB.TASK_CLEANUP]: {
@@ -70,7 +60,7 @@ export function createScheduleConfig() {
         batchSize: 1000,
         maxBatches: 100,
 
-        // After the code was sent: not shorter than config.verification.dailyWindow, whose caps count these rows.
+        // Not shorter than config.verification.dailyWindow, whose caps count these rows.
         keepFor: '1d',
       },
       [JOB.SIGN_IN_CODE_CLEANUP]: {
@@ -78,12 +68,9 @@ export function createScheduleConfig() {
         timeout: '10m',
         batchSize: 1000,
         maxBatches: 100,
-
-        // After the code expired: nobody can exchange it by then, and a day of them is left to look into a failed sign-in.
         keepFor: '1d',
       },
       [JOB.PUSH_SUBSCRIPTION_CLEANUP]: {
-        // Every hour, not at night: the token of a device whose session has ended goes within the hour.
         schedule: { every: '1h' },
         timeout: '10m',
         batchSize: 1000,

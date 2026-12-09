@@ -38,16 +38,13 @@ export const PROVIDER_FAILURE_REASON = Object.freeze({
   REDIRECT: 'redirect',
 });
 
-// An address that is no URL or one of a private network, which the fetch refuses before it connects, and a redirect,
-// which it never follows: the provider took nothing, and the settings or the network of the app need a person.
 const REFUSED_WAY_REASONS = Object.freeze({
   [UPSTREAM_FAILURE.INVALID_URL]: PROVIDER_FAILURE_REASON.ADDRESS,
   [UPSTREAM_FAILURE.REFUSED_ADDRESS]: PROVIDER_FAILURE_REASON.PRIVATE_ADDRESS,
   [UPSTREAM_FAILURE.TOO_MANY_REDIRECTS]: PROVIDER_FAILURE_REASON.REDIRECT,
 });
 
-// A provider answered and did not take the message: its status and its own code tell why, never its text, which may
-// quote the recipient or the message.
+// The status and the provider's own code tell why, never its text, which may quote the recipient or the message.
 export class ProviderRefusal extends Error {
   constructor({
     provider,
@@ -68,7 +65,6 @@ export class ProviderRefusal extends Error {
   }
 }
 
-// The code a provider puts into the answer of a refusal, as a number: an API may write it as text or as a number.
 export function readProviderCode(answer, key) {
   const value = toNumber(answer?.[key]);
 
@@ -92,8 +88,6 @@ export function hasErrorDetail(answer, type) {
   return findErrorDetail(answer, type) !== null;
 }
 
-// The code a detail of the error names under key, such as the errorCode of the FcmError of FCM: a name, where
-// readProviderCode() reads a number.
 export function readErrorDetailCode(answer, { type, key }) {
   const code = findErrorDetail(answer, type)?.[key];
 
@@ -102,7 +96,6 @@ export function readErrorDetailCode(answer, { type, key }) {
     : null;
 }
 
-// The JSON of a success, or a ProviderRefusal with the status and the code the answer names under codeKey.
 export function readProviderAnswer(answer, { provider, codeKey }) {
   const parsed = parseJsonObject(answer.text);
 
@@ -117,7 +110,6 @@ export function isRefusalByServer(refusal) {
   return refusal.status === HTTP_STATUS.TOO_MANY_REQUESTS || refusal.status >= SERVER_ERROR_MIN;
 }
 
-// A refusal of the server itself (a limit, a fault) is temporary: another provider or a later attempt may send it.
 export function classifyServerRefusal(refusal) {
   return {
     kind: CHANNEL_FAILURE.TEMPORARY,
@@ -131,8 +123,6 @@ export function toCodeReason(code) {
   return `${CODE_REASON_PREFIX}${code}`;
 }
 
-// What a person must fix: the credentials, or what the code of the answer names. A 401 is the credentials whatever its
-// code unless the code comes first, for a provider whose 401 with a code of its own refuses a key that is not the app's.
 export function classifyAppRefusal(refusal, { isCodeFirst = false } = {}) {
   const isAuth = refusal.status === HTTP_STATUS.UNAUTHORIZED && !(isCodeFirst && refusal.providerCode !== null);
 
@@ -154,8 +144,6 @@ function readNetworkKind(code) {
     : { kind: CHANNEL_FAILURE.UNKNOWN, reason: PROVIDER_FAILURE_REASON.INTERRUPTED };
 }
 
-// A failure of the way there, the same for every provider. Only one that never reached it is surely unsent: after a
-// deadline or a connection cut mid-way the provider may have taken the message, and no other provider repeats it at once.
 export function classifyWayFailure(error) {
   const upstreamError = findUpstreamError(error);
 

@@ -37,7 +37,6 @@ function buildConfig(env) {
   return createConfig(createTestEnv(env));
 }
 
-// A job at a time of the day runs once a day.
 function readPeriodMs({ every = DAILY }) {
   return convertStringToMs(every);
 }
@@ -55,8 +54,11 @@ describe('config.schedule', () => {
     assert.ok(isDeepFrozen(buildConfig().schedule));
   });
 
-  test('ticks every 15 seconds, and runs each job on its schedule with its timeout and its batches: the stuck check every 5 minutes, the cleanups at night ten minutes apart but that of the devices of ended sessions every hour, the canary once a week', () => {
-    assert.deepEqual(createScheduleConfig(), SCHEDULE);
+  test('ticks every 15 seconds, and runs each job of the core on its schedule with its timeout and its batches: the stuck check every 5 minutes, the cleanups at night ten minutes apart but that of the devices of ended sessions every hour, the canary once a week', () => {
+    const schedule = createScheduleConfig();
+
+    assert.deepEqual({ ...schedule, jobs: null }, { ...SCHEDULE, jobs: null });
+    Object.entries(SCHEDULE.jobs).forEach(([name, job]) => assert.deepEqual(schedule.jobs[name], job, name));
   });
 
   test('has the settings of every job of JOB and of no other: a job without them would be off', () => {
@@ -108,7 +110,7 @@ describe('config.schedule', () => {
     const { schedule } = createTestConfig({ schedule: { tickInterval: '1s' } });
 
     assert.equal(schedule.tickInterval, '1s');
-    assert.deepEqual(schedule.jobs, SCHEDULE.jobs);
+    assert.deepEqual(schedule.jobs, buildConfig().schedule.jobs);
     assert.ok(isDeepFrozen(schedule));
   });
 });

@@ -27,19 +27,16 @@ const EXPIRED_MESSAGE = 'The close stopped waiting for the handlers still runnin
 
 const SHORT_CLOSE_TIMEOUT = '0.5s';
 
-// The streams end before the closing plugin cuts what is left: their wait is below its deadline.
 const SHORT_STREAM_CLOSE_TIMEOUT = '0.2s';
 const SHORT_CLOSE_MS = convertStringToMs(SHORT_CLOSE_TIMEOUT);
 const DEFAULT_CLOSE_MS = convertStringToMs(createTestConfig().app.closeTimeout);
 
-// A timer may fire a little before its time by the clock of performance.now(); a close it ends comes this late at most.
+// A timer may fire a little before its time by the clock of performance.now().
 const EARLY_MS = 20;
 const LATE_MS = 1500;
 
-// Longer than a close may take: one that only the client of the stalled upload ends, by leaving, fails the test.
 const STALLED_CLIENT_MS = 5000;
 
-// Long enough for a close that waits for nothing to have ended.
 const SETTLE_MS = 100;
 
 const NEVER = new Promise(() => {});
@@ -76,8 +73,6 @@ function describeRawAnswer({ statusCode, headers, body }) {
   };
 }
 
-// A preClose hook after the one of the plugin: once it is reached the app is closing, and the server listens until the
-// test lets the close go on.
 function holdClose(fastify) {
   const reached = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -131,7 +126,6 @@ function declareHeld(fastify, url, { failure = null } = {}) {
   return { started: started.promise, finish: () => finish.resolve(true) };
 }
 
-// After the plugin's own, which has put Connection: close on the reply by then.
 function failServerErrorBodies(fastify) {
   fastify.addHook('onSend', async (request, reply) => {
     if (reply.statusCode >= HTTP_STATUS.INTERNAL_SERVER_ERROR) {

@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 describe('JOB', () => {
-  test('names the scheduled jobs of the worker, each name being its value in upper case with an underscore for the dot', () => {
-    assert.deepEqual(JOB, {
+  test('names the scheduled jobs of the worker, those of the core among them, each name being its value in upper case with an underscore for the dot', () => {
+    assert.partialDeepStrictEqual(JOB, {
       OUTBOX_STUCK_CHECK: 'outbox.stuck_check',
       SESSION_CLEANUP: 'session.cleanup',
       NOTIFICATION_CLEANUP: 'notification.cleanup',

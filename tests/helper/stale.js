@@ -6,17 +6,15 @@ const TIME_DIGITS = 12;
 const TIME_HIGH_DIGITS = 8;
 const TAIL_START = 13;
 
-// A run that was killed leaves its databases and its Redis keys behind: the next run removes those older than this.
+// Only what a killed run left is this old: what the files that run beside this one have made is younger.
 export const STALE_AFTER = '1h';
 
-// A UUIDv7 as uuidv7() would have made it at that moment: a name dated in the past, or in the future.
 export function uuidv7At(ms) {
   const time = ms.toString(16).padStart(TIME_DIGITS, '0');
 
   return `${time.slice(0, TIME_HIGH_DIGITS)}-${time.slice(TIME_HIGH_DIGITS)}${uuidv7().slice(TAIL_START)}`;
 }
 
-// The moment is the UUIDv7 the name carries. A name without one is not of the tests' making and is left alone.
 export function isStaleId(id) {
   const createdAt = uuidTimestamp(id);
 

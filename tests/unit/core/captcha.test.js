@@ -14,7 +14,7 @@ import {
   createSiteverifyReceiver,
   refuseSiteverify,
 } from '#root/tests/helper/captcha.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { assertAppError, assertTypeError } from '#root/tests/helper/error.js';
 import { createLogSink } from '#root/tests/helper/log.js';
 import { getFreePort } from '#root/tests/helper/process.js';
@@ -284,6 +284,21 @@ describe('verifyCaptcha: a token Google refuses', () => {
     });
 
     assert.deepEqual(await verifyInTurn(verify, hostnames.length), hostnames.map(() => passOf(0.9)));
+  });
+
+  test('takes a token solved on the frontend of APP_SITE_HOST in any case, beside one of the host of the app, and still refuses one of a host beside them that no list names', async (t) => {
+    const answers = ['www.app.test', 'WWW.App.Test', 'app.test', 'blog.app.test'].map((hostname) => answerSiteverify({ hostname }));
+    const { verify } = await openSiteverify(t, {
+      respond: answerInTurn(answers),
+      env: { ...CAPTCHA_TEST_ENV, ...SITE_TEST_ENV },
+    });
+
+    assert.deepEqual(await verifyInTurn(verify, answers.length), [
+      passOf(0.9),
+      passOf(0.9),
+      passOf(0.9),
+      { isPassed: false, reason: CAPTCHA_REFUSAL.FOREIGN_HOSTNAME, hostname: 'blog.app.test' },
+    ]);
   });
 
   test('refuses a token of another action, or of none, takes the action in any case, and names the one it got only in the alphabet of an action', async (t) => {

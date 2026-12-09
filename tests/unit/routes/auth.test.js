@@ -12,6 +12,7 @@ import { readBodyRefreshLimitKey, readRefreshLimitKey } from '#core/rate-limit/i
 import { assertRouteContract } from '#core/schema/route.js';
 import { COOKIE } from '#enums/cookie.js';
 import { HEADER } from '#enums/header.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { TOKEN_TYPE } from '#enums/token-type.js';
 import {
@@ -40,6 +41,7 @@ import {
 import { waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import { APPLE_SIGNING, createAppleMockProvider, withProvider } from '#root/tests/helper/oauth.js';
 import { REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
 import {
@@ -67,7 +69,6 @@ const APPLE_NATIVE_URL = '/api/v1/auth/apple/native';
 const PUBLIC = Object.freeze({ auth: false });
 const GUARDED = Object.freeze({ auth: true });
 
-// A sign-in and a refresh count apart, the refresh by the person of its cookie and the address, or of its body.
 function readSignInSecurity(fastify) {
   const { auth } = fastify.config.rateLimit.routes;
 
@@ -79,19 +80,16 @@ function readSignInSecurity(fastify) {
 }
 const SCOPES = Object.freeze(['users:read']);
 
-// Google with both credentials, Telegram without, in dev mode.
 const GOOGLE_DEV_ENV = Object.freeze({
   APP_MODE: 'dev',
   APP_OAUTH_GOOGLE_CLIENT_ID: 'google-client-id',
   APP_OAUTH_GOOGLE_CLIENT_SECRET: 'google-client-secret',
 });
 
-// A native app with a deep link of a reverse-domain scheme.
 const NATIVE_ENV = Object.freeze({ APP_NATIVE_REDIRECT_URIS: 'com.example.app:/oauth' });
 const NATIVE_ORIGIN_MESSAGE = 'config.oauth.native names a deep link of https://www.app.test, an origin of config.cors.allowedOrigins: the pages of the site would read the code of a sign-in there';
 const TOKEN_KEYS = Object.freeze(['id', 'scopes', 'accessToken', 'refreshToken', 'accessExpiresIn', 'refreshExpiresIn']);
 
-// The apps of Apple, signed in by the key that signs their client secret.
 const BUNDLE_ID = 'com.example.app';
 const OTHER_BUNDLE_ID = 'com.example.other';
 const APPLE_KEY_ENV = Object.freeze({
@@ -103,7 +101,6 @@ const APPLE_APPS_ENV = Object.freeze({ ...APPLE_KEY_ENV, APP_OAUTH_APPLE_BUNDLE_
 const APPLE_KEYLESS_MESSAGE = 'config.oauth.appleNative lists bundle ids without the key that signs the client secret of an app: set APP_OAUTH_APPLE_TEAM_ID, APP_OAUTH_APPLE_KEY_ID and APP_OAUTH_APPLE_PRIVATE_KEY';
 const APPLE_NATIVE_KEYS = Object.freeze(['bundleId', 'authorizationCode', 'firstName', 'lastName']);
 
-// The record of Apple as the repository writes it: what the schemas of its routes are made of.
 const APPLE_RECORD = findProvider(createTestConfig().oauth, 'apple');
 const CALLBACK_FORM_KEYS = Object.freeze(['code', 'state', 'error']);
 const CALLBACK_RESPONSE_CODES = Object.freeze(['302', '303']);
@@ -128,7 +125,6 @@ const PROVIDERS_URL = '/api/v1/auth/providers';
 const GOOGLE_START_URL = '/api/v1/auth/google';
 const LOGIN_DEV_URL = '/api/v1/auth/login-dev';
 
-// APP_HOST of the tests is "app.test", over https.
 const SIGN_IN_PAGE_URL = 'https://app.test/auth/login';
 
 function issueFor(fastify) {
@@ -274,7 +270,6 @@ function isLimited(response) {
   return response.statusCode === 429 && response.json().code === 'RATE_LIMIT_ERROR';
 }
 
-// The providers of the config of env, with the record of Apple on the mock in place of the one of the repository.
 function withAppleMock(mock, env = {}) {
   return { providers: withProvider(createTestConfig({ env }).oauth.providers, mock.record) };
 }
@@ -296,7 +291,6 @@ describe('POST /api/v1/auth/refresh with the database down', () => {
 
     assertUnauthenticated(responses, requests.map(([name]) => name));
     assert.deepEqual(describeAnswer(genuine), describeUnavailable(genuine));
-    // The first of them all to raise an alert is the genuine one.
     assert.deepEqual(readTitles(receiver), [DATABASE_CONNECTION_TITLE]);
   });
 
@@ -332,7 +326,6 @@ describe('POST /api/v1/auth/refresh with the database down', () => {
   });
 });
 
-// The routes a registration of the auth and the session routes declares, under prefixes of their own.
 async function listDeclaredRoutes(fastify) {
   const routes = [];
 
@@ -610,7 +603,7 @@ describe('routes of auth and sessions: what they say', () => {
 
     assert.deepEqual([readKeys(body), body.required, body.properties.bundleId.enum], [APPLE_NATIVE_KEYS, ['bundleId', 'authorizationCode'], bundleIds]);
     assert.deepEqual(readKeys(response[200].properties.data), TOKEN_KEYS);
-    assert.deepEqual([response[409].description, response[502].description], ['Conflict: CONTACT_TAKEN', 'Bad Gateway: UPSTREAM_ERROR']);
+    assert.deepEqual([response[409].description, response[502].description], ['Conflict: CONTACT_TAKEN', describeStatusCodes(HTTP_STATUS.BAD_GATEWAY)]);
   });
 
   test('the sign-in of an app of Apple answers a body its schema refuses with 422 before any call to Apple: a bundle id the config does not list, the listed one in upper case, none, no code, an empty one, one that is no text, a name longer than its field; a body it takes goes on to Apple', async (t) => {
@@ -638,7 +631,6 @@ describe('routes of auth and sessions: what they say', () => {
       responses.map((response) => unique(response.json().validation.map((entry) => entry.column))),
       bodies.map(([field]) => [field]),
     );
-    // The mock knows no such code: Apple has been asked, as that app.
     assert.deepEqual([taken.statusCode, taken.json()], [401, errorBody(taken, 'AUTHENTICATION_ERROR', 'Authentication error')]);
     assert.deepEqual(mock.requests.map(({ form }) => form.client_id), [BUNDLE_ID]);
   });

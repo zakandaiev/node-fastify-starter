@@ -35,7 +35,6 @@ function assertRefused(schedule, message) {
     && message.test(error.message), JSON.stringify(schedule));
 }
 
-// Moments spread over a few years, at no round time of day.
 function sampleMoments(count) {
   const startMs = at('2025-03-01T00:00:00.000Z');
   const stepMs = 7 * DAY_MS + 13 * HOUR_MS + 17 * MINUTE_MS + 19;

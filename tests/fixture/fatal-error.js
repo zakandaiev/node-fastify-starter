@@ -6,7 +6,6 @@ import { writeSync } from 'node:fs';
 import { argv, stdout } from 'node:process';
 import { setImmediate as nextLoop } from 'node:timers/promises';
 
-// node tests/fixture/fatal-error.js <failure> <shutdown> <timeout> [<webhook url>]
 const [, , failureName, shutdownName, timeout, webhookUrl] = argv;
 
 const SHUTDOWN_MESSAGE = 'Shutdown ran';
@@ -50,7 +49,6 @@ async function shutdownAtOnce() {
   return true;
 }
 
-// The second failure comes while the first one is still shutting the process down.
 async function shutdownFailingAgain() {
   log.info(SHUTDOWN_MESSAGE);
   Promise.reject(new Error('The shutdown failed as well'));
@@ -59,7 +57,6 @@ async function shutdownFailingAgain() {
   return true;
 }
 
-// A handle nobody closes, as a server whose close hangs: the process cannot exit by itself.
 function shutdownNever() {
   log.info(SHUTDOWN_MESSAGE);
   setInterval(() => {}, KEEP_ALIVE_MS);

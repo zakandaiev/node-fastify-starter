@@ -6,7 +6,6 @@ import { isNonNegativeInteger, isObject } from '#utils/type.js';
 const STRING_TYPE = 'string';
 const ARRAY_TYPE = 'array';
 
-// The keywords that cost more than the length of the value: a regexp, a format and a pairwise comparison.
 const TEXT_KEYWORDS = Object.freeze(['pattern', 'format']);
 const ITEMS_KEYWORD = 'uniqueItems';
 
@@ -65,7 +64,6 @@ function gateItems(schema, path, { label, isStrict }) {
 
 // With allErrors AJV runs pattern, format and uniqueItems even on a value that has failed maxLength or maxItems:
 // a regexp over the whole body, every pair of a 50 000-item array. Under "if" they run only within the limit.
-// Not strict, a schema without the limit is left as it is: a shared schema may serve a response only.
 export function gateExpensiveKeywords(schema, { label = '"schema"', isStrict = true } = {}) {
   return mapSchema(schema, (subschema, path) => gateItems(gateText(subschema, path, { label, isStrict }), path, { label, isStrict }));
 }

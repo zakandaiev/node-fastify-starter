@@ -40,11 +40,9 @@ const UNAVAILABLE_RETRY_AFTER_SECONDS = '120';
 
 const DEFAULT_PRESSURE = createTestConfig().app.pressure;
 
-// The shortest sample the plugin takes: ten ticks of its delay histogram.
 const SAMPLE_MS = 100;
 const SETTLE_SAMPLES = 3;
 
-// Any work of the event loop is more than this share of the window: every sample after ready finds pressure.
 const EVERY_SAMPLE = Object.freeze({
   maxEventLoopDelay: '1s',
   maxEventLoopUtilization: 0.000001,
@@ -52,7 +50,6 @@ const EVERY_SAMPLE = Object.freeze({
   sampleInterval: '0.1s',
 });
 
-// A loop kept busy fills the window of three samples within two, and an idle one empties it as fast.
 const HALF_BUSY = Object.freeze({
   maxEventLoopDelay: '1s',
   maxEventLoopUtilization: 0.5,
@@ -60,8 +57,7 @@ const HALF_BUSY = Object.freeze({
   sampleInterval: '0.1s',
 });
 
-// No share of a window is above 1: only the delay can be. Its limit is far above the lateness that a machine loaded
-// several times over gives the ticks of an idle loop.
+// The delay limit is far above the lateness that a machine loaded several times over gives the ticks of an idle loop.
 const LATE_ONLY = Object.freeze({
   maxEventLoopDelay: '0.3s',
   maxEventLoopUtilization: 1,
@@ -87,7 +83,6 @@ const BUSY_HOLD_MS = 5;
 // its resolution, is above the limit in every sample while the loop is held.
 const LATE_HOLD_MS = 500;
 
-// A sampler that ran through a start held late this long would take whole samples of late ticks.
 const LATE_START_MS = SETTLE_SAMPLES * LATE_SAMPLE_MS;
 
 const START_BUSY_MS = convertStringToMs(LONG_WINDOW.utilizationWindow);
@@ -109,8 +104,6 @@ function holdEventLoop(ms) {
   return spins;
 }
 
-// Holds of holdMs with a turn of the event loop between them, until stopped: the timers of the sampler and of its delay
-// histogram still run, and every tick of the histogram comes about holdMs late.
 function keepBusy(holdMs) {
   const state = { isBusy: true };
 
@@ -136,7 +129,6 @@ function keepBusy(holdMs) {
   return stopBusy;
 }
 
-// A plugin that holds the start late, as one that compiles many schemas does.
 async function holdStartLate() {
   const stopBusy = keepBusy(LATE_HOLD_MS);
 
@@ -197,7 +189,6 @@ function readUtilizationAlerts(receiver) {
   return receiver.requests.filter((request) => readBlock(request.body, 'Error')?.type === UTILIZATION_TYPE);
 }
 
-// The sampler tells nothing while there is no pressure: a test that waits for it to have sampled waits for its time.
 function waitForSamples(count, sampleMs = SAMPLE_MS) {
   return sleep(count * sampleMs);
 }

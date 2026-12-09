@@ -7,37 +7,10 @@ import {
 } from '#core/error/classify.js';
 import { AppError } from '#core/error/index.js';
 import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
-import { ERROR_CODE } from '#enums/error-code.js';
+import { ERROR_CATALOG, ERROR_CODE } from '#enums/error-code.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { inspect } from 'node:util';
-
-const CATALOGUE_STATUSES = Object.freeze({
-  BAD_REQUEST_ERROR: 400,
-  CAPTCHA_ERROR: 400,
-  AUTHENTICATION_ERROR: 401,
-  SESSION_REVOKED: 401,
-  AUTHORIZATION_ERROR: 403,
-  ORIGIN_ERROR: 403,
-  NOT_FOUND_ERROR: 404,
-  NO_CHANGES: 409,
-  CONTACT_TAKEN: 409,
-  IDENTITY_TAKEN: 409,
-  GROUP_PROTECTED: 409,
-  CODE_INVALID: 409,
-  CODE_EXPIRED: 409,
-  REQUEST_IN_PROGRESS: 409,
-  IDEMPOTENCY_KEY_REUSED: 409,
-  API_KEY_LIMIT: 409,
-  PUSH_KEY_MISMATCH: 409,
-  PAYLOAD_TOO_LARGE_ERROR: 413,
-  UNSUPPORTED_MEDIA_TYPE_ERROR: 415,
-  VALIDATION_ERROR: 422,
-  RATE_LIMIT_ERROR: 429,
-  SERVER_ERROR: 500,
-  UPSTREAM_ERROR: 502,
-  SERVICE_UNAVAILABLE_ERROR: 503,
-});
 
 const OWN_CODES = Object.freeze([
   [404, 'NOT_FOUND_ERROR'],
@@ -69,7 +42,6 @@ function classifyStatus(statusCode) {
   return classifyError(createForeignError({ statusCode }));
 }
 
-// What the driver throws for a row that breaks a unique index: the value in its text is masked already.
 function createDuplicate(constraint = 'uq_users_email', fields = {}) {
   return Object.assign(new DbError(`Duplicate entry '***' for key '${constraint}'`, {
     kind: DB_ERROR_KIND.UNIQUE,
@@ -206,8 +178,8 @@ describe('isSchemaError', () => {
 
 describe('classifyError: AppError', () => {
   test('answers with the code of the error and the status of that code in the catalogue', () => {
-    Object.values(ERROR_CODE).forEach((code) => {
-      assert.deepEqual(classifyError(new AppError(code)), { code, statusCode: CATALOGUE_STATUSES[code] });
+    Object.entries(ERROR_CATALOG).forEach(([code, entry]) => {
+      assert.deepEqual(classifyError(new AppError(code)), { code, statusCode: entry.statusCode });
     });
   });
 

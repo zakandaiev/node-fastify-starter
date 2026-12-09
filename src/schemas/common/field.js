@@ -34,7 +34,6 @@ export function uuid(description) {
   return withDescription({ type: 'string', maxLength: UUID_LENGTH, pattern: UUID_REGEXP.source }, description);
 }
 
-// A text of randomToken() or a SHA-256 in base64url, in the one spelling that decodes back to its bytes.
 export function token(description) {
   return withDescription({
     type: 'string',
@@ -44,13 +43,11 @@ export function token(description) {
   }, description);
 }
 
-// Any script, not ASCII only; the address is checked once trimmed, lower-cased and in NFC, the form it is stored in.
 export function email(description) {
   return withDescription({ type: 'string', maxLength: EMAIL_MAX_LENGTH, format: SCHEMA_FORMAT.EMAIL }, description);
 }
 
-// An international number with its "+", as typed with spaces, dots, hyphens and brackets; stored in E.164, which the
-// column of one holds within PHONE_E164_MAX_LENGTH.
+// As typed, with spaces, dots, hyphens and brackets; stored in E.164, which its column holds within PHONE_E164_MAX_LENGTH.
 export function phone(description, { maxLength = PHONE_RAW_MAX_LENGTH } = {}) {
   if (!isPositiveInteger(maxLength)) {
     throw new TypeError('phone(description, { maxLength }) requires maxLength to be a whole number above zero');
@@ -75,8 +72,6 @@ export function url(description) {
   return withDescription({ type: 'string', maxLength: URL_MAX_LENGTH, format: URI_FORMAT }, description);
 }
 
-// Empty text is refused by default: a field is cleared with null, so a column does not hold both '' and NULL
-// for the same "nothing".
 export function text(description, { minLength = 1, maxLength = SCHEMA_LIMITS.textMaxLength } = {}) {
   if (!isNonNegativeInteger(minLength) || !isPositiveInteger(maxLength) || minLength > maxLength) {
     throw new TypeError('text(description, { minLength, maxLength }) requires whole lengths with minLength not above maxLength');
@@ -85,8 +80,7 @@ export function text(description, { minLength = 1, maxLength = SCHEMA_LIMITS.tex
   return withDescription({ type: 'string', minLength, maxLength }, description);
 }
 
-// A name a person gives in a form: the format holds it to a word of letters (isValidPersonName), which may be shorter
-// than its column.
+// The format holds it to isValidPersonName(), which may be shorter than its column.
 export function personName(description, { maxLength = SCHEMA_LIMITS.textMaxLength } = {}) {
   return { ...text(description, { maxLength }), format: SCHEMA_FORMAT.PERSON_NAME };
 }
@@ -99,7 +93,6 @@ export function enumOf(values, description) {
   return withDescription({ type: 'string', enum: [...values] }, description);
 }
 
-// For a JSON column such as profile, meta or payload: an object of any keys, written out as it is.
 export function json(description) {
   return withDescription({ type: 'object', additionalProperties: true, [SCHEMA_KEYWORD.JSON]: true }, description);
 }
@@ -125,8 +118,7 @@ function joinTypes(types) {
     : types;
 }
 
-// The reverse of nullable() for a query parameter: it is text, and with "null" among its types coercion would
-// turn an empty value into null.
+// For a query parameter: with "null" among its types, coercion would turn an empty value into null.
 export function withoutNull(field) {
   if (!isObject(field)) {
     throw new TypeError('withoutNull(field) requires the schema of a field');

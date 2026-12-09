@@ -58,7 +58,6 @@ const PARAMETER_REGEXP_OPEN = '(';
 const REGEXP_ESCAPE = '\\';
 const PARENTHESIS_DEPTHS = Object.freeze({ '(': 1, ')': -1 });
 
-// The hooks Fastify reads from the options of a route.
 const ROUTE_HOOK_NAMES = Object.freeze([
   'onRequest',
   'preParsing',
@@ -82,17 +81,14 @@ export const IDEMPOTENCY_DECORATOR = Symbol('idempotency');
 export const FILES_DECORATOR = Symbol('files');
 export const SOCKET_DECORATOR = Symbol('socket');
 
-// The mark defineSocket() puts on the handler it builds.
 export const SOCKET_HANDLER = Symbol('socket handler');
 
 const FILE_METHODS = Object.freeze([HTTP_METHOD.POST, HTTP_METHOD.PUT, HTTP_METHOD.PATCH]);
 
 const SOCKET_REFUSED_PARTS = Object.freeze([BODY_PART, 'response']);
 
-// A key no guard reads, such as a misspelt "scope", would leave the route to every user who signs in.
 const SECURITY_KEYS = Object.freeze(['auth', 'scopes', 'rateLimit', 'captcha', 'idempotency', 'apiKey', 'crossSiteOrigins']);
 
-// Where the origin check finds the origins security.crossSiteOrigins of a route adds to its list: its plugin copies them.
 export const CROSS_SITE_ORIGINS_CONFIG = 'crossSiteOrigins';
 
 function isUnderPrefix(url, prefix) {
@@ -103,8 +99,7 @@ function isTypedMap(map) {
   return isObject(map) && Object.values(map).every((schema) => isTypedSchema(schema));
 }
 
-// json() and a map of keys are open forms, taken only as the value of a field that has a name: as "data" itself,
-// a row of a list, a branch or a value of another map they would let every column of their type out.
+// Elsewhere than as the value of a named field, json() and a map of keys would let every column of their type out.
 function isTypedProperties(properties) {
   return isObject(properties) && Object.values(properties).every((schema) => isJsonField(schema) || isTypedSchema(schema, true));
 }
@@ -211,8 +206,7 @@ function listSubschemas(schema) {
 }
 
 // In a merge the closed side answers "false" for every property only the other side names, and the serializer
-// writes a value under the schema "false" as it is: a nested object goes out whole. So additionalProperties:
-// false is refused on a schema that holds branches and on everything under it; "if" is never merged.
+// writes a value under the schema "false" as it is: a nested object goes out whole.
 function closesMerge(schema, isMerged = false) {
   const isInMerge = isMerged || holdsMerge(schema);
 
@@ -233,7 +227,6 @@ function readEnvelopeData(envelope) {
     : envelope.properties?.data;
 }
 
-// A media type whose answer the serializer writes as JSON, and the contract reads "data" from.
 export function isJsonMediaType(mediaType) {
   return mediaType === MEDIA_TYPE.ANY || mediaType.toLowerCase().includes(JSON_MEDIA_FRAGMENT);
 }
@@ -244,7 +237,6 @@ function findJsonMedia(content) {
     .map(([, media]) => media);
 }
 
-// A response described by media type carries "data" only when it is JSON: a file or a stream has none.
 export function hasTypedData(response) {
   if (!isObject(response) || !isObject(response.content)) {
     return isFilter(readEnvelopeData(response));
@@ -326,8 +318,6 @@ function readPathParameters(url) {
   return names;
 }
 
-// Without a field in the params schema any text reaches the handler: a malformed id fails there, a 500 with an alert in
-// place of the 404 the validator answers.
 function assertPathParameters(routeOptions) {
   const properties = routeOptions.schema?.params?.properties;
   const undeclared = readPathParameters(routeOptions.url).find((name) => !isObject(properties) || !Object.hasOwn(properties, name));
@@ -368,7 +358,6 @@ function assertSynchronous(routeOptions) {
   }
 }
 
-// A segment of the path is the keyword propertyNames, not a field of that name, when no map keyword precedes it.
 function isUnderPropertyNames(path) {
   return path.some((segment, index) => segment === PROPERTY_NAMES_KEYWORD && !SUBSCHEMA_MAP_KEYWORDS.includes(path[index - 1]));
 }
@@ -511,8 +500,6 @@ function assertRateLimit(fastify, routeOptions) {
   return true;
 }
 
-// A limit keyed by the body counts in preValidation, once the body is read: what runs before it would go uncounted. So the
-// route reads no token and no captcha, takes no files, and reads no more than the app does before it counts.
 function assertBodyKey(fastify, routeOptions) {
   const { auth, captcha, rateLimit } = routeOptions.security;
 
@@ -535,8 +522,6 @@ function assertBodyKey(fastify, routeOptions) {
   return true;
 }
 
-// A token is spent by its first check: a request a browser or a proxy may send again, and the HEAD twin of a GET, would
-// be refused the second time. Every check spends the Google quota of the key, which only a limit bounds.
 function assertCaptcha(fastify, routeOptions) {
   const { captcha, rateLimit } = routeOptions.security;
 
@@ -565,8 +550,6 @@ function assertCaptcha(fastify, routeOptions) {
   return true;
 }
 
-// The key and the answer it keeps belong to the user of the token. A form sends its files again with every retry, under
-// new storage keys, so its retry would never match. Every kept answer stays in the main Redis, which evicts nothing.
 function assertIdempotency(fastify, routeOptions) {
   const { idempotency, auth, rateLimit } = routeOptions.security;
 
@@ -601,8 +584,6 @@ function assertIdempotency(fastify, routeOptions) {
   return true;
 }
 
-// A key acts by its scopes alone and never as the person: a route without scopes would let it do whatever its user does.
-// No browser sends one, so no captcha, and a socket is kept by the session a key has none of.
 function assertApiKey(routeOptions) {
   const {
     apiKey,
@@ -641,8 +622,6 @@ function assertOwnOrigins(routeOptions) {
   }
 }
 
-// The page of another site may post to a route that reads no session, such as the form a provider answers with: a route
-// that reads one would act for the user of the browser on a request another site made.
 function assertCrossSiteOrigins(routeOptions) {
   const { crossSiteOrigins, auth } = routeOptions.security;
 
@@ -669,7 +648,6 @@ function assertCrossSiteOrigins(routeOptions) {
   return true;
 }
 
-// A guard is put on the routes declared after its plugin, in scopes opened after it: any other would be open to anyone.
 // The form is checked for every route that has security, also outside the prefixes: auth: 'true' would let anyone in.
 function assertGuard(fastify, routeOptions) {
   assertOwnLimit(routeOptions);
@@ -695,7 +673,7 @@ function assertGuard(fastify, routeOptions) {
   }
 }
 
-// The plugin makes a socket route of any truthy websocket, and of a route with wsHandler whatever its websocket.
+// @fastify/websocket makes a socket route of any truthy websocket, and of a route with wsHandler whatever its websocket.
 function assertSocketForm(routeOptions) {
   const { websocket, wsHandler, handler } = routeOptions;
   const isSocketHandler = handler?.[SOCKET_HANDLER] === true;
@@ -719,8 +697,8 @@ function assertSocketForm(routeOptions) {
   return true;
 }
 
-// No method check: the plugin refuses all but GET, and a rule of GET alone would refuse the HEAD twin, which keeps
-// websocket: true.
+// No method check: @fastify/websocket refuses all but GET, and a rule of GET alone would refuse the HEAD twin, which
+// keeps websocket: true.
 function assertSocketRoute(fastify, routeOptions) {
   assertSocketForm(routeOptions);
 
@@ -751,7 +729,7 @@ function assertSocketRoute(fastify, routeOptions) {
 }
 
 // Plugins push hooks of their own into the lists of a route (compress, the limiter): a list its author shares between
-// routes would collect those of every route, and a frozen one would fail the start. Each route gets lists of its own.
+// routes would collect those of every route, and a frozen one would fail the start.
 function copyRouteHooks(routeOptions) {
   ROUTE_HOOK_NAMES
     .filter((name) => routeOptions[name] !== undefined)
@@ -784,8 +762,8 @@ function readRouteFiles(routeOptions, upload) {
   }
 }
 
-// The multipart plugin reads the files by the options in the config of the route. What checks a body after this sees the
-// one with the file fields as any other.
+// Before the schema is prepared: guardBodyMediaTypes() and the docs must see the body with its file fields, or a body
+// of another media type goes unchecked and the docs show no file picker.
 function expandFiles(fastify, routeOptions, upload) {
   if (routeOptions.files === undefined) {
     return null;

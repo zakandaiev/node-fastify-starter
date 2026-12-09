@@ -33,8 +33,7 @@ const LIVE_SQL = `
   WHERE id = :sid AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP(3)
 `;
 
-// What this process knows of sessions. Revoked ones have a map of their own, so the traffic of live ones cannot push them
-// out before their time.
+// Revoked sessions have a map of their own, so the traffic of live ones cannot push them out before their time.
 const { getMemory: getState, findMemory: findState } = createAppMemory(() => ({
   alive: new Map(),
   revoked: new Map(),
@@ -54,7 +53,6 @@ function isKnownAlive(state, sid) {
   return readLru(state.alive, sid, performance.now()) !== undefined;
 }
 
-// One that throws must not keep the session from being remembered, nor the listeners after it from hearing of it.
 function tellListeners(state, sid) {
   state.listeners.forEach((entry) => {
     try {
@@ -108,7 +106,7 @@ function tellRedis(redis, sids, ttlSeconds) {
     .publish(redis.toChannel(REVOKE_CHANNEL), JSON.stringify(sids)), REVOKED_FAILED_MESSAGE, { redis });
 }
 
-// After the commit of the revocation: for this process at once, then for all of them.
+// After the commit of the revocation.
 export async function markSessionsRevoked(sids) {
   if (!sids.length) {
     return false;
@@ -186,7 +184,6 @@ async function lookUp(state, sid) {
   return isAlive;
 }
 
-// The memory of the process, then Redis, then the row: whoever is away costs the next one a question, not the session.
 // The memory is asked again after the answer: a session revoked meanwhile is revoked, whatever the answer was.
 export async function isSessionAlive(sid) {
   if (isInTransaction()) {
@@ -220,9 +217,7 @@ function readSids(message) {
   }
 }
 
-// The listener hears every session this process learns is revoked: by a revocation of its own, a message of another
-// process, a mark "0" or a row that is no longer live. It runs where that happens, inside a request or outside any
-// context, and must not throw.
+// The listener runs where a revocation is learned, inside a request or outside any context, and must not throw.
 export function listenToRevokedSessions(services, listener) {
   const signature = 'listenToRevokedSessions({ redis, db, log }, listener)';
   const state = findState(services, signature);
@@ -239,12 +234,11 @@ export function listenToRevokedSessions(services, listener) {
   return () => state.listeners.delete(entry);
 }
 
-// What the memory of this process knows, without a question to anybody: a session revoked after its check of a request.
 export function isSessionKnownRevoked(services, sid) {
   return isKnownRevoked(findState(services, 'isSessionKnownRevoked({ redis, db }, sid)'), sid);
 }
 
-// Every process listens to the revocations of the others. The handler runs outside any context: what it needs is here.
+// The handler runs outside any context: what it needs is here.
 export function watchRevokedSessions({ redis, config, log }) {
   const state = getState(redis);
 

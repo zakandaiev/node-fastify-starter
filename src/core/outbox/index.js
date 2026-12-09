@@ -33,7 +33,6 @@ export const WAKE_CHANNEL = 'outbox:wake';
 export const OUTBOX_DEDUP_KEY_MAX_LENGTH = 255;
 export const OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH = 128;
 
-// The field of the payload a cancel of a held row leaves for its next attempt.
 const CANCEL_REASON_FIELD = 'cancelReason';
 const LAST_ERROR_MAX_LENGTH = 500;
 
@@ -106,12 +105,12 @@ function toReadySql(queue, columns) {
 }
 
 // A report is of the message recorded unless it names another provider, or another id where both name one: the rule of
-// applyDeliveryReport(). A success without a delivery keeps what a report wrote.
+// applyDeliveryReport().
 const SAME_MESSAGE_SQL = `(:provider IS NULL OR ((provider IS NULL OR provider = :provider)
   AND (provider_message_id IS NULL OR :providerMessageId IS NULL OR provider_message_id = :providerMessageId)))`;
 
-// A report of another message, an earlier attempt's, goes. SET assigns from the left, and each assignment reads the
-// columns assigned before it: the provider, which every comparison reads, comes last.
+// SET assigns from the left, and each assignment reads the columns assigned before it: the provider, which every
+// comparison reads, comes last.
 const DELIVERY_SQL = `,
       delivered_at = IF(${SAME_MESSAGE_SQL}, delivered_at, NULL),
       undelivered_at = IF(${SAME_MESSAGE_SQL}, undelivered_at, NULL),
@@ -200,8 +199,8 @@ function readStatements(queue, signature) {
   return STATEMENTS.get(assertOutboxQueue(queue, signature));
 }
 
-// No statement on the tables of the outbox is cached, so these move no version of their table: every claim and every
-// outcome would wait for Redis after its commit, and nothing reads those versions. The cleanup moves it, once a batch.
+// No statement on the tables of the outbox is cached, so these move no version of their table; the cleanup moves it,
+// once a batch.
 function run(sql, binding) {
   return getDb().query(sql, binding);
 }
@@ -246,7 +245,6 @@ function assertClaimedRow(row, signature) {
   }
 }
 
-// A worker whose lease has run out writes nothing over the row another attempt holds now, which may do the work again.
 function isStillClaimed(queue, row, affectedRows) {
   if (affectedRows > 0) {
     return true;
@@ -257,7 +255,6 @@ function isStillClaimed(queue, row, affectedRows) {
   return false;
 }
 
-// Redis down loses the wake, not the rows: the poll of the worker finds them.
 export async function wakeWorkers(queue) {
   assertOutboxQueue(queue, 'wakeWorkers(queue)');
 
@@ -308,8 +305,6 @@ async function insertUnlessDuplicate(queue, statements, row) {
   return row.id;
 }
 
-// The row commits with the event it is for, or not at all: outside a transaction the event could stay without its
-// row, and a row could go out for an event that never happened.
 export async function insertOutboxRow(queue, {
   id = uuidv7(),
   userId = null,
@@ -379,8 +374,7 @@ async function takeReady(statements, {
   return readClaimed(statements, ids, token);
 }
 
-// The lease runs by the clock of the database, which every worker shares. The rows are read before the commit: a claim
-// committed and then not read would hold its rows for a whole lease.
+// The rows are read before the commit: a claim committed and then not read would hold its rows for a whole lease.
 export async function claimRows(queue, { filter, limit } = {}) {
   const signature = 'claimRows(queue, { filter, limit })';
   const statements = readStatements(queue, signature);
@@ -492,12 +486,10 @@ export async function recoverRows(queue, { filter, limit } = {}) {
   return expired.length;
 }
 
-// The id a provider gave a message, as its column holds it, or null for none.
 export function isProviderMessageId(value) {
   return value === null || (isNonEmptyString(value) && value.length <= OUTBOX_PROVIDER_MESSAGE_ID_MAX_LENGTH);
 }
 
-// The provider that took a message and the id it gave it: only a success of a queue that keeps them has one.
 function assertDelivery(queue, delivery, { isSuccess, signature }) {
   if (delivery === null) {
     return true;
@@ -512,7 +504,6 @@ function assertDelivery(queue, delivery, { isSuccess, signature }) {
   return true;
 }
 
-// The secret of the payload goes with the final status: no attempt will need it again.
 export async function completeRow(queue, row, { status, error = null, delivery = null } = {}) {
   const signature = 'completeRow(queue, row, { status, error, delivery })';
   const statements = readStatements(queue, signature);
@@ -540,7 +531,6 @@ export async function completeRow(queue, row, { status, error = null, delivery =
   return isStillClaimed(queue, row, affectedRows);
 }
 
-// The payload keeps its secret: the next attempt needs it.
 export async function retryRow(queue, row, { error = null, delayMs } = {}) {
   const signature = 'retryRow(queue, row, { error, delayMs })';
   const statements = readStatements(queue, signature);
@@ -563,7 +553,6 @@ export async function retryRow(queue, row, { error = null, delayMs } = {}) {
   return isStillClaimed(queue, row, affectedRows);
 }
 
-// The reason a row a worker held was cancelled for, which its next attempt, if one comes, takes instead of the work.
 export function readCancelReason(row) {
   const reason = row?.payload?.[CANCEL_REASON_FIELD];
 
@@ -572,10 +561,8 @@ export function readCancelReason(row) {
     : null;
 }
 
-// The row of an event that has lost its point, such as the message of a code a newer code has ended: a pending row is
-// cancelled at once, the attempt a worker holds goes its way and the next one, after a failure, is cancelled. Found by its
-// key without a lock and written by its primary key, as a cleanup locks rows; the status is set last, as SET assigns from
-// the left.
+// Found by its key without a lock and written by its primary key, as a cleanup locks rows; the status is set last, as SET
+// assigns from the left.
 export async function cancelOutboxRow(queue, { dedupKey, reason } = {}) {
   const signature = 'cancelOutboxRow(queue, { dedupKey, reason })';
   const statements = readStatements(queue, signature);
@@ -605,7 +592,6 @@ export async function cancelOutboxRow(queue, { dedupKey, reason } = {}) {
   return affectedRows > 0;
 }
 
-// An attempt never made is not counted: a stop must not bring a row nearer to its failure.
 export async function releaseRows(queue, { ids, token } = {}) {
   const signature = 'releaseRows(queue, { ids, token })';
   const statements = readStatements(queue, signature);
@@ -643,7 +629,7 @@ async function readOldest(queue, statements, status) {
   };
 }
 
-// By the clock of the database, of every type: a row that only an absent worker knows waits here too.
+// Of every type: a row that only an absent worker knows waits here too.
 export async function findStuckRow(queue) {
   const statements = readStatements(queue, 'findStuckRow(queue)');
   const stuckAfterMs = convertStringToMs(getContext().config.worker.stuckAfter);

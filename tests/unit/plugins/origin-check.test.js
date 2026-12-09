@@ -1,7 +1,7 @@
 import { defineSocket } from '#core/realtime/socket.js';
 import { createSchema } from '#core/schema/create-schema.js';
 import { buildTestApp, errorBody } from '#root/tests/helper/app.js';
-import { TEST_ENV } from '#root/tests/helper/config.js';
+import { SITE_TEST_ENV, TEST_ENV } from '#root/tests/helper/config.js';
 import { buildOpenApp, issueFor } from '#root/tests/helper/guard.js';
 import { sendRawRequest } from '#root/tests/helper/socket.js';
 import { upgradeRaw } from '#root/tests/helper/websocket.js';
@@ -20,6 +20,9 @@ const FRONTEND_ORIGIN = 'http://localhost:5173';
 const FOREIGN_ORIGIN = 'https://evil.test';
 const PROVIDER_ORIGIN = 'https://appleid.apple.com';
 
+const SITE_ORIGIN = `https://${SITE_TEST_ENV.APP_SITE_HOST}`;
+const SIBLING_ORIGIN = 'https://blog.app.test';
+
 const MUTATING_METHODS = Object.freeze(['POST', 'PUT', 'PATCH', 'DELETE']);
 const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json' });
 const PROBE_BODY = Object.freeze({ name: 'probe' });
@@ -34,8 +37,8 @@ const SANDBOXED_ORIGIN = 'null';
 
 const ID_SCHEMA = createSchema({ properties: { id: { type: 'integer' } } }).response(200, { data: ['id'] }).build();
 
-async function buildProbeApp(t) {
-  const fastify = await buildTestApp({ env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN } });
+async function buildProbeApp(t, env = {}) {
+  const fastify = await buildTestApp({ env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN, ...env } });
   const calls = { hooks: 0, handlers: 0 };
 
   t.after(() => fastify.close());
@@ -65,8 +68,6 @@ function answerCrossSite() {
   return { isDone: true };
 }
 
-// The probe route beside one that takes the posts of the page of a provider, declared in a scope of its own as the auth
-// routes declare the callback of a provider that answers by a form.
 async function buildCrossSiteApp(t, crossSiteOrigins = [PROVIDER_ORIGIN]) {
   const probe = await buildProbeApp(t);
 
@@ -123,14 +124,13 @@ function pong() {
   return { id: 1 };
 }
 
-// A socket route on an app where a token passes and the database is down. Peers are cut before the close of the app,
-// which would wait for them: node:test runs t.after hooks in the order they came.
-async function buildSocketProbe(t) {
+// Peers are cut before the close of the app, which would wait for them: node:test runs t.after hooks in the order they came.
+async function buildSocketProbe(t, env = {}) {
   const peers = new Set();
 
   t.after(() => peers.forEach((peer) => peer.destroy()));
 
-  const fastify = await buildOpenApp(t, { env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN } });
+  const fastify = await buildOpenApp(t, { env: { APP_CORS_ORIGINS: FRONTEND_ORIGIN, ...env } });
   const security = { auth: true, rateLimit: fastify.config.rateLimit.routes.stream };
 
   fastify.get(SOCKET_URL, { websocket: true, security }, defineSocket({ messages: { ping: { schema: ID_SCHEMA, handler: pong } } }));
@@ -196,6 +196,15 @@ describe('origin check plugin: a mutating request', () => {
 
     assert.deepEqual(readStatuses(responses), responses.map(() => 200));
     assert.deepEqual(calls, { hooks: responses.length, handlers: responses.length });
+  });
+
+  test('passes with the origin of the frontend of APP_SITE_HOST, and is refused with 403 ORIGIN_ERROR from a host beside it that no list names, though that host is of the same site', async (t) => {
+    const { fastify, calls } = await buildProbeApp(t, SITE_TEST_ENV);
+    const [site, sibling] = await Promise.all([SITE_ORIGIN, SIBLING_ORIGIN].map((origin) => sendAll(fastify, [{ origin }])));
+
+    assert.deepEqual(readStatuses(site), site.map(() => 200));
+    assertRefused(sibling);
+    assert.deepEqual(calls, { hooks: site.length, handlers: site.length });
   });
 
   test('without Origin is judged by the origin of its Referer, and an Origin outweighs the Referer', async (t) => {
@@ -306,7 +315,6 @@ describe('origin check plugin: a request that changes nothing', () => {
   });
 });
 
-// A GET any page may open with the cookies of its user, and the answer of which no CORS rule keeps from that page.
 describe('origin check plugin: a WebSocket upgrade', () => {
   test('with a foreign Origin, or the Origin "null" of a sandboxed page, is refused with 403 ORIGIN_ERROR before the 101, though its token is valid, and the server ends the connection with a FIN', async (t) => {
     const { fastify, upgrade } = await buildSocketProbe(t);
@@ -324,5 +332,14 @@ describe('origin check plugin: a WebSocket upgrade', () => {
 
     assert.deepEqual(answers.map((answer) => answer.statusCode), answers.map(() => SWITCHING_PROTOCOLS));
     assert.equal(fastify.realtime.countConnections(), answers.length);
+  });
+
+  test('with the origin of the frontend of APP_SITE_HOST opens the socket, and from a host beside it that no list names is refused with 403 ORIGIN_ERROR before the 101', async (t) => {
+    const { fastify, upgrade } = await buildSocketProbe(t, SITE_TEST_ENV);
+    const [site, sibling] = await Promise.all([SITE_ORIGIN, SIBLING_ORIGIN].map((origin) => upgrade({ origin })));
+
+    assert.equal(site.statusCode, SWITCHING_PROTOCOLS);
+    assert.deepEqual([sibling.statusCode, JSON.parse(sibling.body), sibling.isEnded], [403, errorBody(sibling, 'ORIGIN_ERROR', 'Origin is not allowed'), true]);
+    assert.equal(fastify.realtime.countConnections(), 1);
   });
 });

@@ -63,7 +63,6 @@ const FAILURE_CLASS = 'failure';
 // inject() comes from loopback: a client the limiter counts is named in X-Forwarded-For, which a trusted proxy may write.
 const CLIENT = '8.8.8.8';
 
-// The key of the limiter for a request of inject(), which names no client.
 const LOOPBACK_BUCKET = 'ip:127.0.0.1';
 
 // The throttle of the alerts runs on the clock of the process while Redis is down: 5 ms is well past NO_THROTTLE.
@@ -89,7 +88,6 @@ function declareRoutes(fastify, calls) {
   fastify.post(PLAIN_URL, { security: { auth: false } }, handle);
 }
 
-// The database is down and so is Redis: the alerts keep their state in the process, and nothing of a route reads either.
 async function buildCaptchaApp(t, {
   respond,
   alertReceiver,
@@ -130,7 +128,6 @@ function sendInTurn(fastify, requests) {
   return mapSeries(requests, (request) => fastify.inject(request));
 }
 
-// Alerts of one class closer than NO_THROTTLE would be one.
 function sendSpaced(fastify, requests) {
   return mapSeries(requests, async (request) => {
     const response = await fastify.inject(request);
@@ -149,7 +146,7 @@ function describeAlert({ body }) {
   return { title: body.title, throttleClass: body.throttleClass, error: readBlock(body, 'Error') };
 }
 
-// By route, reason and client: the channels may take alerts in another order than they were sent.
+// The channels may take alerts in another order than they were sent.
 function sortAlerts(receiver) {
   return receiver.requests
     .map((alert) => describeAlert(alert))

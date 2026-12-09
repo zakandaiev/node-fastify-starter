@@ -26,7 +26,6 @@ const CHANGED_AT = new Date('2026-11-20T09:00:00.000Z');
 
 const READ_FIELDS = Object.freeze([...ACCOUNT_FIELDS, 'updatedAt']);
 
-// A read that waited for the lock of the row would fail at the lock wait of the tests, seconds before this.
 const HANG_TIMEOUT_MS = 15000;
 
 const FULL_USER_SQL = `
@@ -44,7 +43,6 @@ const FULL_USER_SQL = `
 const BARE_USER_SQL = 'INSERT INTO users (id) VALUES (:id)';
 const MUTE_SQL = 'UPDATE users SET is_sms_muted = TRUE, phone = NULL, phone_verified_at = NULL, status = :status WHERE id = :id';
 
-// One chat belongs to one account: only the test that reads the chat links one.
 async function insertFullUser({ chatId = null } = {}) {
   const id = uuidv7();
 

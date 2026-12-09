@@ -31,12 +31,10 @@ const { up } = bindMigrator(testDb);
 const TYPE = TASK_TYPE.USER_PROVIDER_PICTURE;
 const UNKNOWN_TYPE = 'user.unknown';
 
-// The provider of the config of the tests is off: it has no credentials.
 const PAYLOAD = Object.freeze({ providerId: 'google', pictureUrl: 'https://lh3.googleusercontent.com/a/photo.png' });
 const OTHER_PAYLOAD = Object.freeze({ providerId: 'telegram', pictureUrl: 'https://t.me/i/userpic/320/photo.jpg' });
 
-// Published after the calls a test watches: Redis hands over the messages of one client in the order it took them, so a
-// wake that has not come before it was never published.
+// One client publishes the wakes and the sentinel: Redis hands over its messages in the order it took them.
 const SENTINEL = 'sentinel';
 
 const NOTHING_DRAINED = Object.freeze({
@@ -70,7 +68,6 @@ const END_SQL = `
     next_attempt_at = CURRENT_TIMESTAMP(3) + INTERVAL 10 MINUTE
   WHERE id = :id
 `;
-// What a claim beside an open transaction takes of the row: nothing while the transaction holds it.
 const SKIP_LOCKED_SQL = 'SELECT id FROM tasks WHERE id = ? FOR UPDATE SKIP LOCKED';
 
 const REASON = 'avatar-changed';
@@ -207,12 +204,10 @@ describe('enqueueTask', { skip: testDb.skip }, () => {
 describe('enqueueTask: the wake of the workers', { skip: testDb.skip || testRedis.skip }, () => {
   const wakes = { messages: [], unsubscribe: null };
 
-  // The context of the test database with the Redis of the tests in it: the wake goes out on its channel.
   function runWithRedis(fn) {
     return runInContext(createContext({ ...testDb.context, redis: testRedis.redis, cacheRedis: testRedis.redis }), fn);
   }
 
-  // The wakes published since the last read.
   async function readWakes() {
     await testRedis.run(() => publish(WAKE_CHANNEL, SENTINEL));
     await waitFor(() => wakes.messages.includes(SENTINEL), 'the sentinel');

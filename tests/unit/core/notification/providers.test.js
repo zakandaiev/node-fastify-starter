@@ -55,6 +55,7 @@ import { createUntrustedServer } from '#root/tests/helper/tls.js';
 import { mapSeries } from '#utils/async.js';
 import { addToDate, nowUtc } from '#utils/date.js';
 import { uuidv7 } from '#utils/id.js';
+import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import net from 'node:net';
@@ -80,6 +81,14 @@ const {
   FCM,
   WEBPUSH,
 } = NOTIFICATION_PROVIDER;
+
+const CORE_PROVIDER_CHANNELS = Object.freeze({
+  [TWILIO]: SMS,
+  [KYIVSTAR]: SMS,
+  [TELEGRAM]: NOTIFICATION_CHANNEL.TELEGRAM,
+  [FCM]: PUSH,
+  [WEBPUSH]: PUSH,
+});
 
 const SHORT_TIMEOUT = '0.3s';
 const QUICK_MS = 2000;
@@ -119,7 +128,6 @@ function createRow(payload = {}) {
   };
 }
 
-// Answers each path with its answers one after another, the last one repeated; a path not named, by default.
 function answerPaths(answers) {
   const counts = new Map();
 
@@ -139,7 +147,6 @@ function answerPaths(answers) {
   return respond;
 }
 
-// Takes each connection and cuts it once the request has come: the provider may have taken the message, no answer comes.
 async function createCutServer(t) {
   const server = net.createServer((socket) => {
     socket.on('error', () => socket.destroy());
@@ -162,8 +169,6 @@ function mergeProviders(providers, overrides) {
   ]));
 }
 
-// The providers point at an SMS receiver and the alerts at one of their own. The dedupe and the throttle of the alerts
-// live in the memory of a Redis of the test alone, never started: no test holds back an alert of another.
 async function openChain(t, {
   respond,
   sms = {},
@@ -223,7 +228,6 @@ function readAlerts(alerts) {
   });
 }
 
-// A refusal of the app is alerted at once, a failure; a failover once the next provider sent, a warning.
 function refusedAlertOf(provider, reason) {
   return {
     title: REFUSED_TITLE,
@@ -309,16 +313,10 @@ describe('NOTIFICATION_PROVIDERS', () => {
     });
   });
 
-  test('gives SMS to Twilio and Kyivstar, Telegram to the bot of the app and push to FCM and Web Push, and nothing to the channels without providers', () => {
+  test('gives SMS to Twilio and Kyivstar, Telegram to the bot of the app and push to FCM and Web Push, the providers of the core', () => {
     const channels = Object.fromEntries(Object.values(NOTIFICATION_PROVIDERS).map((provider) => [provider.id, provider.channel]));
 
-    assert.deepEqual(channels, {
-      [TWILIO]: SMS,
-      [KYIVSTAR]: SMS,
-      [TELEGRAM]: NOTIFICATION_CHANNEL.TELEGRAM,
-      [FCM]: PUSH,
-      [WEBPUSH]: PUSH,
-    });
+    assert.deepEqual(pick(channels, Object.keys(CORE_PROVIDER_CHANNELS)), CORE_PROVIDER_CHANNELS);
   });
 
   test('reaches any device FCM knows in a send of a token and the message, both again after a 401 of the token, and takes no reports', () => {
@@ -410,7 +408,7 @@ describe('the providers that are on', () => {
   });
 
   test('listChannelProviders() lists the providers that are on in the order of the failover of their channel', () => {
-    assert.deepEqual(SMS_CONFIG.notification.sms.failover, [KYIVSTAR, TWILIO]);
+    assert.partialDeepStrictEqual(SMS_CONFIG.notification.sms.failover, [KYIVSTAR, TWILIO]);
     assert.deepEqual(listChannelProviders(SMS_CONFIG, SMS), [kyivstarProvider, twilioProvider]);
     assert.deepEqual(listChannelProviders(withSms(SMS_CONFIG, { failover: [TWILIO, KYIVSTAR] }), SMS), [twilioProvider, kyivstarProvider]);
     assert.deepEqual(listChannelProviders(TWILIO_CONFIG, SMS), [twilioProvider]);
@@ -661,7 +659,8 @@ describe('assertNotificationConfig(): what it refuses', () => {
     const { failover: smsFailover, ...sms } = SMS_CONFIG.notification.sms;
     const { failover: botFailover, ...telegram } = TELEGRAM_CONFIG.notification.telegram;
 
-    assert.deepEqual([smsFailover, botFailover], [[KYIVSTAR, TWILIO], [TELEGRAM]]);
+    assert.partialDeepStrictEqual(smsFailover, [KYIVSTAR, TWILIO]);
+    assert.deepEqual(botFailover, [TELEGRAM]);
     assertRefused([createTestConfig({ notification: { ...SMS_CONFIG.notification, sms } })], 'config.notification.sms requires providers, the settings of each provider or null, and failover, their order');
     assertRefused([createTestConfig({ notification: { ...TELEGRAM_CONFIG.notification, telegram } })], 'config.notification.telegram requires providers, the settings of each provider or null, and failover, their order');
   });

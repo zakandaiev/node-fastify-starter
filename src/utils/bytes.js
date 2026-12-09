@@ -10,8 +10,8 @@ function grow(state, size, maxBytes) {
   state.buffer = buffer;
 }
 
-// Bytes that come in chunks, up to a ceiling, copied into one buffer: a chunk kept as it came costs objects of its
-// own, and a body sent byte by byte would take hundreds of times its size. add() is false when a chunk does not fit.
+// Copied into one buffer: a chunk kept as it came costs objects of its own, and a body sent byte by byte would take
+// hundreds of times its size.
 export function createByteCollector(maxBytes) {
   if (!isPositiveInteger(maxBytes)) {
     throw new TypeError('createByteCollector(maxBytes) requires a positive integer');

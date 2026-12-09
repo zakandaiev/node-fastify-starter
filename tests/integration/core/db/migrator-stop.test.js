@@ -22,12 +22,10 @@ const DEV = Object.freeze({ APP_MODE: 'dev' });
 
 const LOCK_WAIT_STATE = 'User lock';
 
-// Far longer than a test may run: a file caught in it is stopped by the signal of its run, or the test fails on its limit.
 const SLEEP_MARK = 'awaits_the_signal';
 const SLEEP_SQL = `SELECT SLEEP(60) AS ${SLEEP_MARK}`;
 const HANG_TIMEOUT_MS = 10000;
 
-// An answer that is due comes well within this, far below the lock timeout of the tests.
 const PROMPT_MS = 2000;
 
 const STOPPED_STATEMENT = 'statement 2 failed: Query execution was interrupted';
@@ -41,7 +39,6 @@ const LATER = Object.freeze({
   '0003_later.down.sql': 'DROP TABLE later;\n',
 });
 
-// Plain writes on each side of the sleep: one transaction the driver can take back whole.
 const FILLED = Object.freeze({
   '0002_filled.up.sql': `INSERT INTO users (id) VALUES (1);\n${SLEEP_SQL};\nINSERT INTO users (id) VALUES (2);\n`,
   '0002_filled.down.sql': `DELETE FROM users WHERE id = 1;\n${SLEEP_SQL};\nDELETE FROM users WHERE id = 2;\n`,
@@ -51,7 +48,6 @@ const FILLED_AT_ONCE = Object.freeze({
   '0002_filled.down.sql': FILLED['0002_filled.down.sql'],
 });
 
-// Its table is committed before the sleep: nothing takes it back then.
 const HELD_SQL = `CREATE TABLE held (id INT PRIMARY KEY);\n${SLEEP_SQL};\nINSERT INTO held (id) VALUES (1);\n`;
 const HELD = Object.freeze({ '0002_held.up.sql': HELD_SQL });
 
@@ -64,8 +60,6 @@ const {
   up, down, verify, readStates,
 } = bindMigrator(testDb);
 
-// Resolves with the session of the file once the server sleeps in it. A run that has ended before that fails the test
-// with what it ended with; the end of the test waits for the run, so that nothing of it writes into the next test.
 async function catchAsleep(t, running, database = testDb.name) {
   t.after(() => Promise.allSettled([running]));
 
@@ -76,7 +70,6 @@ async function catchAsleep(t, running, database = testDb.name) {
   return sessionId;
 }
 
-// The error a run stopped with and how long it took after the abort.
 function abortAndWait(controller, running) {
   return timeIt(() => {
     controller.abort();
@@ -101,8 +94,6 @@ async function readUserIds() {
   return rows.map((row) => row.id);
 }
 
-// The sessions of the database that wait for a lock of GET_LOCK. The one of the run goes back to the pool of the test
-// when the run ends, and may be the one that asks.
 async function readLockWaiterIds() {
   const rows = await testDb.readRows(
     'SELECT id FROM information_schema.processlist WHERE db = :database AND state = :state AND id <> CONNECTION_ID()',

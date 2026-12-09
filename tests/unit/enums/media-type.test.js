@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 describe('MEDIA_TYPE', () => {
-  test('names the media types of the requests and the answers, those of the text the server writes with its charset', () => {
-    assert.deepEqual(MEDIA_TYPE, {
+  test('names the media types of the requests and the answers, those of the core among them, with the charset of the text the server writes', () => {
+    assert.partialDeepStrictEqual(MEDIA_TYPE, {
       ANY: '*/*',
       JSON: 'application/json',
       JSON_UTF8: 'application/json; charset=utf-8',

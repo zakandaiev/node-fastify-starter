@@ -29,10 +29,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const CLOSE_REDIS = 'tests/fixture/close-redis.js';
 const LABEL = 'Redis';
 
-// A command that fails at once is far below this; one that waits for its timeout is not.
 const FAST_FAILURE_MS = 200;
 
-// No command gives up by itself.
 const PATIENT = Object.freeze({ commandTimeout: '10s', socketTimeout: '10s' });
 
 const UNANSWERED = Object.freeze(['multi', 'set', 'exec', 'quit']);
@@ -46,7 +44,6 @@ function toEnv(port) {
   return { APP_REDIS_HOST: '127.0.0.1', APP_REDIS_PORT: String(port) };
 }
 
-// The client logs with its own logger, the context with a child of it that carries the id of a request.
 function openRedis(t, { env = REDIS_DOWN_ENV, redis: sections = {} } = {}) {
   const sink = createLogSink();
   const config = createTestConfig({
@@ -95,7 +92,6 @@ function waitForCommand(fake, name) {
   return waitFor(() => fake.commands.some((args) => args[0] === name), `${name} at Redis`);
 }
 
-// A transaction on its way: Redis has all of it, and answers neither that nor a QUIT.
 async function openTransaction(t) {
   const opened = await openFake(t, ([name]) => (UNANSWERED.includes(name) ? '' : null), { ...FAST_RECONNECT, ...PATIENT });
   const running = runRedisSafely((client) => client.multi().set('key', 'value'), TRANSACTION_FAILED_MESSAGE, { redis: opened.redis });

@@ -24,7 +24,6 @@ function toFailureLocation(code) {
   return `${FAILURE_PATH}?authError=${code}`;
 }
 
-// The app with a hook of its own beside the one of the alerts: what an onError hook sees, by the id of the request.
 async function startApp(t) {
   const sink = createLogSink();
   const reported = [];

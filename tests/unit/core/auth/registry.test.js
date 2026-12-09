@@ -68,7 +68,6 @@ const LIFETIMES = [
 const SHORT_COMMAND_TIMEOUT = Object.freeze({ commandTimeout: '0.3s', socketTimeout: '30s' });
 const SHORT_READ_TIMEOUT = Object.freeze({ readTimeout: '0.1s' });
 
-// A held answer that a regression never lets go of fails its test at this, instead of holding the run for ever.
 const HANG_TIMEOUT_MS = 5000;
 
 const REQUEST_IDS = ['request-1', 'request-2', 'request-3'];
@@ -106,7 +105,6 @@ const REVOKED_FAILED_MESSAGE = 'Redis did not take a mark of a revoked session, 
 const UNREADABLE_MESSAGE = 'A message of revoked sessions cannot be read';
 const IN_TRANSACTION_MESSAGE = 'isSessionAlive(sid) judges by what is committed: it runs outside withTransaction()';
 
-// Not JSON, so it is warned about: once its line is there, the messages before it have been handled.
 const LAST_MESSAGE = 'the last message';
 
 function toKey(sid) {
@@ -232,7 +230,6 @@ function openProcess(t, {
   };
 }
 
-// Behind a proxy: the fake answers at once, and a test has to hold an answer on its way.
 async function openOnFake(t, { respond, answer = answerNever, ...options }) {
   const fake = await createFakeRedis(t, respond);
   const proxy = await createTcpProxy(t, { host: LOOPBACK, port: fake.port });
@@ -264,7 +261,7 @@ function openWithoutRedis(answer) {
   };
 }
 
-// The clock the memory of the registry goes by. Timers and Redis go by their own.
+// Timers and Redis do not go by this clock.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 

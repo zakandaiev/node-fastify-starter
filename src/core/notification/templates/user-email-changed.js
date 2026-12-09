@@ -41,7 +41,6 @@ const TEXTS = Object.freeze({
   }),
 });
 
-// A lock screen shows a push, and FCM and APNs read it in clear: it names neither the new email nor the IP.
 const PUSH_HIDDEN_FIELDS = Object.freeze(['email', 'ip']);
 
 function readTexts(locale) {
@@ -63,8 +62,8 @@ function web(payload, locale) {
   };
 }
 
-// The email goes to the address the change left, as to.email: its holder may be the one who lost the account. The new
-// address is masked there, as that holder may be somebody else by now, and named whole in the inbox and the chat.
+// The email goes to the address the change left, whose holder may be somebody else by now: the new address is masked
+// there.
 export default Object.freeze({
   isAddressable: true,
 

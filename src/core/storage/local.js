@@ -28,11 +28,11 @@ const UNKNOWN_CODE = 'UNKNOWN';
 
 const FACTORY_SIGNATURE = 'createLocalStorage({ root, publicPath, baseUrl })';
 
-// A listing sorts the names it holds and keeps the smallest once they pass this many times its limit: memory stays
-// bounded, and a sort comes once for each limit of names, not for each name.
+// Above 1, or each name past the limit costs a sort: the names held are sorted and cut back to the limit once they pass
+// this many times it.
 const LIST_BUFFER_FACTOR = 2;
 
-// Segments of letters, digits, "_" and "-": an address that needs no encoding, and no dot segment to lead out of it.
+// An address that needs no encoding, and no dot segment to lead out of it.
 const PUBLIC_PATH_REGEXP = /^(?:\/[\w-]+)+\/$/;
 
 function assertOptions({ root, publicPath, baseUrl }) {
@@ -72,7 +72,6 @@ async function createRoot(state) {
   }
 }
 
-// One creation for all the puts that wait for it; one that failed is tried again by the next put.
 function prepareRoot(state) {
   state.rootCreation ??= createRoot(state);
 

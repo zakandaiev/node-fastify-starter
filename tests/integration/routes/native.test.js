@@ -40,7 +40,6 @@ const TOKEN_REFRESH_URL = '/api/v1/auth/token/refresh';
 const PROVIDER_ID = 'mock';
 const START_URL = `/api/v1/auth/${PROVIDER_ID}`;
 
-// APP_HOST of the tests is "app.test" over https.
 const APP_URL = 'https://app.test';
 
 const SCHEME_LINK = 'com.example.app:/oauth';
@@ -49,7 +48,6 @@ const NATIVE = Object.freeze({ redirectUris: [SCHEME_LINK, APP_LINK], codeTtl: '
 const NATIVE_OFF = Object.freeze({ redirectUris: [], codeTtl: '1m' });
 const CODE_TTL_MICROSECONDS = convertStringToMicroseconds(NATIVE.codeTtl);
 
-// The browser of the sign-in and the app of the exchange: the session is of the app.
 const BROWSER_AGENT = 'native-test-system-browser';
 const APP_AGENT = 'native-test-app';
 const LOOPBACK = '127.0.0.1';
@@ -70,7 +68,6 @@ const INSERT_CODE_SQL = `
   VALUES (:userId, SHA2(:code, 256), :codeChallenge, CURRENT_TIMESTAMP(3) + INTERVAL :seconds SECOND)
 `;
 
-// A cleanup that waited for a held row would fail on this instead of passing over it.
 const HURRIED_DB = Object.freeze({ lockWaitTimeout: '1s' });
 const OLD_CODES = Object.freeze(['old-1', 'old-2', 'old-3']);
 
@@ -78,7 +75,6 @@ const DAY_SECONDS = convertStringToSeconds('1d');
 const HOUR_SECONDS = convertStringToSeconds('1h');
 const MINUTE_SECONDS = convertStringToSeconds('1m');
 
-// The providers of the repository, without credentials here: the mock is a third record beside them.
 const { providers: REPOSITORY_PROVIDERS } = createTestConfig().oauth;
 
 // The tables belong to the file, not to its first suite: a test that is run alone by its name needs them too.
@@ -98,14 +94,12 @@ async function openApp(t, { native = NATIVE } = {}) {
   return { fastify, mock };
 }
 
-// The half of PKCE the app keeps: the verifier stays on the device, the challenge goes to the start.
 function createPkce() {
   const verifier = randomToken();
 
   return { verifier, challenge: sha256(verifier, 'base64url') };
 }
 
-// The sign-in in the system browser: the start with the parameters of the app, the consent and the callback.
 function signInNatively(fastify, mock, {
   pkce = createPkce(),
   redirectUri = SCHEME_LINK,
@@ -122,7 +116,6 @@ function signInNatively(fastify, mock, {
   });
 }
 
-// The code the callback hands to the deep link, which carries it as its whole query.
 function readCode(walk, redirectUri = SCHEME_LINK) {
   const location = walk.callback.headers[HEADER.LOCATION];
   const code = new URL(location).searchParams.get('code');
@@ -186,7 +179,6 @@ function failureOf(code) {
   return `${APP_URL}/auth/login?authError=${code}`;
 }
 
-// Each cookie an answer sets or clears, by name: a value, or null for one it clears.
 function readCookieValues(response) {
   return Object.fromEntries(response.cookies
     .map((cookie) => [cookie.name, cookie.maxAge === 0 ? null : cookie.value])
@@ -217,8 +209,7 @@ function unauthenticatedOf(response) {
   return refusalOf(response, 401, 'AUTHENTICATION_ERROR', 'Authentication error');
 }
 
-// Both exchanges pass the read of the code and wait for the row of its user, which the keeper holds; "change" runs while
-// they wait. The keeper is opened before the app: an app does not close while a statement of it waits.
+// The keeper is opened before the app: an app does not close while a statement of it waits.
 async function exchangeTwiceAtTheLock(t, change = null) {
   const keeper = await testDb.openKeeper(t);
   const { fastify, mock } = await openApp(t);

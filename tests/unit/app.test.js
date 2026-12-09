@@ -190,8 +190,6 @@ describe('buildApp', () => {
     );
   });
 
-  // The routes fail to load after the db plugin has registered its onClose hook. A pool that never opened
-  // a connection cannot fail to end by itself, so the failure is put into the driver's own end().
   test('rejects with the error that stopped the start, also when closing the instance fails', async (t) => {
     const sink = createLogSink();
     const end = t.mock.method(PromisePool.prototype, 'end', async () => {
@@ -210,10 +208,6 @@ describe('buildApp', () => {
     assert.equal(closeFailures[0].err.message, 'The pool refused to close');
   });
 
-  // A route keeps the error handler its scope had when its plugin was loaded: a plugin that declares a route
-  // and is loaded before the handler would answer with the body of Fastify.
-  // Autoload registers the files of the directory in the order of their names and every folder after all of them:
-  // the numeric prefix is the load order only while a plugin is a file.
   test('loads the error handler before every other plugin: a plugin is a file, a folder there starts with "_"', async () => {
     const entries = (await readdir(absPath.plugin, { withFileTypes: true })).filter((entry) => !entry.name.startsWith('_'));
     const [first, ...rest] = entries.map((entry) => entry.name).sort();
@@ -274,7 +268,6 @@ describe('buildApp', () => {
     assert.equal(response.headers['retry-after'], '0');
   });
 
-  // The ceilings go no lower than the avatar of PATCH /users/me: below it the routes of the app would not start.
   test('gives the route hook the upload section of the config: a route with files is held to the limits of config.upload', async (t) => {
     const fastify = await buildTestApp({ upload: { maxFileSize: '5MB', maxTotalSize: '5MB' } });
     t.after(() => fastify.close());
@@ -288,7 +281,6 @@ describe('buildApp', () => {
     assert.doesNotThrow(() => fastify.post('/documents', { files: { fields: { document: { ...files.fields.document, maxSize: '5MB' } } } }, () => ({ isDone: true })));
   });
 
-  // The hook is created before the instance and its logger: a config both refuse is refused by the hook.
   test('refuses a bad prefix before it creates the instance', async () => {
     await assert.rejects(buildTestApp({ app: { apiPrefix: '/api/' }, logger: { level: '' } }), /createRouteHook/);
   });

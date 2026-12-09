@@ -80,7 +80,6 @@ async function openApp(t, { isRedisUp = true, ...sections } = {}) {
   return fastify;
 }
 
-// One user on as many devices as a test names, the first sign-in first: an id made later is the greater one.
 async function signInOn(fastify, count, userId) {
   const ownerId = userId ?? await createUser(fastify);
   const devices = await mapSeries(Array.from({ length: count }), () => signIn(fastify, { userId: ownerId }));
@@ -311,7 +310,6 @@ describe('DELETE /api/v1/sessions/:id', { skip: testRedis.skip || testDb.skip },
   });
 
   test('refuses an ended session at once in the process that has ended it, and in another one of the same Redis as soon as it hears of it', async (t) => {
-    // A prefix of their own: no other app of the file listens to their channel.
     const redis = { keyPrefix: `${testRedis.keyPrefix}${uuidv7()}:` };
     const first = await openApp(t, { redis, auth: LONG_MEMORY });
     const second = await openApp(t, { redis, auth: LONG_MEMORY });

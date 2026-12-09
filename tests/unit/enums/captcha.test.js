@@ -3,7 +3,6 @@ import { CAPTCHA_REFUSAL } from '#enums/captcha-refusal.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-// What Google takes for an action, in the case the catalog writes it in.
 const ACTION_REGEXP = /^[a-z0-9_/]+$/;
 
 describe('CAPTCHA_ACTION', () => {

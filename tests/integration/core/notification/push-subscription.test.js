@@ -36,13 +36,11 @@ const { up } = bindMigrator(testDb);
 
 const { FCM, WEBPUSH } = NOTIFICATION_PROVIDER;
 
-// A provider no config of these tests turns on: its devices are read only when a caller names it.
 const OTHER_PROVIDER = 'webpush';
 
 const HOUR_MS = convertStringToMs('1h');
 const FAR_AWAY = parseStrictUtc('2099-01-01T00:00:00.000Z');
 
-// Registration tokens of the shape FCM gives, each a device of its own.
 const TOKEN = 'fcm-device-a:APA91bH_registration-token-of-device-a';
 const OTHER_TOKEN = 'fcm-device-b:APA91bH_registration-token-of-device-b';
 
@@ -61,7 +59,7 @@ const INSERT_DEVICE_SQL = `
 const DEVICES_SQL = 'SELECT id, user_id, session_id, provider, token, token_hash FROM push_subscriptions ORDER BY id';
 const KEYED_DEVICES_SQL = 'SELECT id, session_id, provider, token, p256dh, auth, vapid_key_hash FROM push_subscriptions ORDER BY id';
 
-// A subscription of Web Push: the endpoint of a browser for its token, and the keys of RFC 8291, Appendix A.
+// The keys of RFC 8291, Appendix A.
 const WEB_PUSH_ENDPOINT = 'https://updates.push.services.mozilla.com/wpush/v2/gAAAAABmExampleEndpointOfABrowser';
 const WEB_PUSH_KEYS = Object.freeze({
   p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
@@ -74,7 +72,6 @@ const INSERT_WEB_PUSH_DEVICE_SQL = `
   VALUES (:id, :userId, :sessionId, :provider, :token, SHA2(:token, 256), :p256dh, :auth, :vapidKeyHash)
 `;
 
-// The statement a registration waits in while another transaction holds the session it refers to.
 const INSERT_MARK = 'INSERT INTO push_subscriptions';
 const RACE_MESSAGE = 'A push subscription is saved again: another registration has written the same token first';
 
@@ -121,7 +118,6 @@ async function insertSession(userId, { expiresAt = FAR_AWAY, revokedAt = null } 
   return id;
 }
 
-// A device written as it is, with the moment of its registration: a test of the order needs both.
 async function insertDevice(userId, sessionId, {
   id = uuidv7(),
   provider = FCM,
@@ -205,7 +201,6 @@ function cleanUp(limit = LIMIT) {
   return testDb.run(() => deleteEndedPushSubscriptions({ limit }));
 }
 
-// A live session, one revoked and still before its end, one that has expired, and one both revoked and expired.
 async function insertSessionsOfEveryState(userId) {
   const nowMs = await readDbNowMs();
   const ago = new Date(nowMs - HOUR_MS);

@@ -42,10 +42,8 @@ const UPSTREAM_KEYS = Object.freeze(['type', 'message', 'reason', 'service']);
 // fetch() refuses port 1 before the network: a call there fails on the way.
 const UNREACHABLE_URL = 'http://127.0.0.1:1';
 
-// Long enough for a sent alert to reach the receiver: what is not there by then was never sent.
 const SETTLE_MS = 300;
 
-// Far below the send timeout of a channel (10s): a reply that waited for the channel would take that long.
 const PROMPT_REPLY_MS = 2000;
 
 // Requests sent one after another, this far apart: each alert has taken its dedupe mark before the next request.

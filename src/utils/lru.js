@@ -6,8 +6,6 @@ function assertEntries(entries, signature) {
   }
 }
 
-// A read moves the entry to the end of the map, so the first one is the entry read longest ago. The caller owns
-// the map, its keys and its clock.
 export function readLru(entries, key, now) {
   const signature = 'readLru(entries, key, now)';
 
@@ -30,7 +28,6 @@ export function readLru(entries, key, now) {
   return entry.value;
 }
 
-// A map that is full gives up the entry read longest ago, expired or not.
 export function writeLru(entries, key, value, { until, maxEntries } = {}) {
   const signature = 'writeLru(entries, key, value, { until, maxEntries })';
 

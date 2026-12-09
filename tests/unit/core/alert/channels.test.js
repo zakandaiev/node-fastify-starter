@@ -6,6 +6,7 @@ import { webhookChannel } from '#core/alert/channels/webhook.js';
 import { buildAlertMessage } from '#core/alert/message.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
+import { ALERT_CHANNEL } from '#enums/alert-channel.js';
 import { ALERT_SPACE } from '#enums/alert-space.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 import { createAlertReceiver, TELEGRAM_TEST_ENV } from '#root/tests/helper/alert.js';
@@ -45,7 +46,7 @@ const ZERO_WIDTH_SPACE = String.fromCharCode(0x200B);
 const FAILURE_ICON = String.fromCodePoint(0x1F6A8);
 const SUPPRESSED_ICON = String.fromCodePoint(0x23F3);
 
-// What MarkdownV2 reserves outside code: one of them unescaped, and the Bot API refuses the whole message.
+// What MarkdownV2 reserves outside code.
 const TELEGRAM_RESERVED = Object.freeze(['_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!']);
 const DISCORD_MARKDOWN = Object.freeze(['\\', '*', '_', '~', '`', '|', '>', '#', '-', '[', ']', '(', ')']);
 
@@ -114,7 +115,6 @@ const ESCAPABLE_MAX_CODE = 126;
 
 const APP = createTestConfig().app;
 
-// Every channel on, pointed at the receiver, or at "address" when one is given, such as a port nothing listens on.
 function createChannelConfig(receiver, address = receiver.url) {
   return createTestConfig({
     env: {
@@ -137,7 +137,6 @@ function buildMessage(input = {}) {
   }, APP);
 }
 
-// Every block, each with what one markup or another must escape or keep apart; short enough that nothing is cut.
 function buildFullMessage() {
   const cause = new Error('Inner _*[]()~>#+-=|{}.!');
   const error = new TypeError(`Unexpected token ${BACKTICK}}${BACKTICK} in C:${BACKSLASH}app${BACKSLASH}order.js: <b>&amp;</b> ${FENCE}`, { cause });
@@ -161,7 +160,6 @@ function buildFullMessage() {
   });
 }
 
-// Far over the ceiling of every channel, and full of what an escape doubles or a cut could split.
 function buildHugeMessage() {
   const chunk = `${BACKTICK}${BACKSLASH}${EMOJI}${ACCENTED_LETTER}<&>${FENCE}_*`;
 
@@ -276,8 +274,7 @@ function stepMarkdownV2(text, state) {
     : stepInText(text, state);
 }
 
-// MarkdownV2 as the Bot API reads it: a backslash escapes one ASCII character anywhere, "```" opens and closes
-// a pre block, "`" inline code and "*" bold, and any other reserved character outside code must be escaped.
+// MarkdownV2 as the Bot API reads it: core.telegram.org/bots/api#markdownv2-style.
 function findMarkdownV2Problem(text) {
   const state = {
     index: 0,
@@ -325,7 +322,6 @@ function readDiscordBlocks(text) {
   return Array.from(text.matchAll(DISCORD_BLOCK_REGEXP), ([, name, code]) => ({ name, text: unbreakBacktickRuns(code) }));
 }
 
-// A string is written as it is, any other value as JSON: either way it reads back as the value of the webhook.
 function assertSameBlocks(blocks, expected) {
   assert.deepEqual(blocks.map((block) => block.name), expected.map((block) => block.name));
   blocks.forEach((block, index) => {
@@ -791,7 +787,6 @@ WEBHOOK_CHANNELS.forEach((channel) => {
 });
 
 describe('webhook channels: a redirect', () => {
-  // fetch() follows a 301, 302 or 303 of a POST with a GET that carries no body: the alert never arrives.
   [301, 302, 303, 307, 308].forEach((status) => {
     test(`counts no delivery and follows nothing when the receiver answers the POST with a ${status}`, async (t) => {
       const { receiver, send } = await createSetup(t, {
@@ -825,12 +820,13 @@ describe('findEnabledChannels', () => {
     });
   });
 
-  test('finds all four together, in the order of ALERT_CHANNELS', async (t) => {
+  test('finds every channel together, in the order of ALERT_CHANNELS, which holds those of the core in this order: Telegram, a webhook, Slack, Discord', async (t) => {
     const receiver = await createAlertReceiver(t);
-    const found = findEnabledChannels(createChannelConfig(receiver).alert);
+    const env = ALERT_CHANNELS.reduce((all, channel) => ({ ...all, ...receiver.env[channel.name] }), {});
+    const found = findEnabledChannels(createTestConfig({ env }).alert);
 
-    assert.deepEqual(found.map((channel) => channel.name), ['telegram', 'webhook', 'slack', 'discord']);
     assert.deepEqual(found.map((channel) => channel.name), ALERT_CHANNELS.map((channel) => channel.name));
+    assert.partialDeepStrictEqual(found.map((channel) => channel.name), [ALERT_CHANNEL.TELEGRAM, ALERT_CHANNEL.WEBHOOK, ALERT_CHANNEL.SLACK, ALERT_CHANNEL.DISCORD]);
     found.forEach((channel, index) => assert.equal(channel, ALERT_CHANNELS[index]));
   });
 });

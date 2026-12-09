@@ -41,7 +41,7 @@ handleFatalErrors({
 });
 
 try {
-  // Redis only speeds the app up: the server starts without it, and its clients go on connecting by themselves.
+  // Not awaited: the server starts without Redis, and its clients go on connecting by themselves.
   fastify.redis.connect();
   fastify.cacheRedis.connect();
 

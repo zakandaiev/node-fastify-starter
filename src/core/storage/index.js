@@ -5,9 +5,8 @@ import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import { isObject, isString } from '#utils/type.js';
 import { inspect } from 'node:util';
 
-// A driver makes the adapter { put, get, delete, exists, list, url } of the storage section and the base URL of the app:
-// another backend is one more entry here. The storage cleanup walks list({ after, limit, signal }): the keys past "after"
-// in ascending order, at most "limit", as S3 lists with StartAfter and MaxKeys; once the signal aborts, it throws its reason.
+// The storage cleanup walks list({ after, limit, signal }) of every driver: the keys past "after" in ascending order, at
+// most "limit", as S3 lists with StartAfter and MaxKeys; once the signal aborts, it throws its reason.
 const STORAGE_DRIVERS = Object.freeze({
   [STORAGE_DRIVER.LOCAL]: createLocalStorage,
   [STORAGE_DRIVER.S3]: createS3Storage,

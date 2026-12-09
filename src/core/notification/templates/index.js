@@ -11,9 +11,6 @@ import userWelcome from '#core/notification/templates/user-welcome.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { isString } from '#utils/type.js';
 
-// A type without the function of a channel never takes that channel, and one that gives null for a payload cancels its
-// row; isAddressable lets notify() send it to an address of its own, and isMutable lets a user silence it on a channel.
-// Another type is one more record here.
 export const NOTIFICATION_TEMPLATES = Object.freeze({
   [NOTIFICATION_TYPE.USER_WELCOME]: userWelcome,
   [NOTIFICATION_TYPE.USER_IDENTITY_LINKED]: userIdentityLinked,

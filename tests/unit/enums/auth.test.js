@@ -1,6 +1,6 @@
 import { createOauthConfig } from '#config/oauth.js';
 import { writeAudit } from '#core/audit/index.js';
-import { assertOauthConfig } from '#core/auth/oauth/provider.js';
+import { assertOauthConfig, findProvider } from '#core/auth/oauth/provider.js';
 import { createContext, runInContext } from '#core/context/index.js';
 import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { AUTH_ROUTE } from '#enums/auth-route.js';
@@ -20,6 +20,7 @@ import {
 } from '#enums/scope.js';
 import { TOKEN_TYPE } from '#enums/token-type.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
+import { withProvider } from '#root/tests/helper/oauth.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -36,20 +37,19 @@ const RESPONSE_MODE_MESSAGE = 'config.oauth provider "google" requires responseM
 const context = createContext({ config: {}, log: {} });
 const OAUTH_CONFIG = createOauthConfig({});
 
-// Outside a transaction no record is written, and an action that is not one is refused for that first.
 function refuseRecord(action) {
   return rejectionOf(runInContext(context, () => writeAudit({ action })));
 }
 
 function checkResponseMode(responseMode) {
-  const [google, ...others] = OAUTH_CONFIG.providers;
+  const google = findProvider(OAUTH_CONFIG, 'google');
 
-  return assertOauthConfig({ ...OAUTH_CONFIG, providers: [{ ...google, responseMode }, ...others] });
+  return assertOauthConfig({ ...OAUTH_CONFIG, providers: withProvider(OAUTH_CONFIG.providers, { ...google, responseMode }) });
 }
 
 describe('COOKIE', () => {
-  test('names the cookies of the two tokens, of their two markers and of a sign-in on its way through a provider, the name a provider posts beside its code included', () => {
-    assert.deepEqual(COOKIE, {
+  test('names the cookies, those of the core among them: of the two tokens, of their two markers and of a sign-in on its way through a provider, the name a provider posts beside its code included', () => {
+    assert.partialDeepStrictEqual(COOKIE, {
       ACCESS_TOKEN: 'accessToken',
       REFRESH_TOKEN: 'refreshToken',
       HAS_SESSION: 'hasSession',
@@ -71,8 +71,8 @@ describe('TOKEN_TYPE', () => {
 });
 
 describe('AUDIT_ACTION', () => {
-  test('names the actions of audit_logs, each name being its action in upper case with an underscore for the dot', () => {
-    assert.deepEqual(AUDIT_ACTION, {
+  test('names the actions of audit_logs, those of the core among them, each name being its action in upper case with an underscore for the dot', () => {
+    assert.partialDeepStrictEqual(AUDIT_ACTION, {
       GROUP_CREATE: 'group.create',
       GROUP_UPDATE: 'group.update',
       GROUP_DELETE: 'group.delete',
@@ -124,8 +124,8 @@ describe('SCOPE_WILDCARD', () => {
 });
 
 describe('SCOPE', () => {
-  test('names the scopes, each name being its code in upper case with an underscore for the separator and ALL for "*"', () => {
-    assert.deepEqual(SCOPE, {
+  test('names the scopes, those of the core among them, each name being its code in upper case with an underscore for the separator and ALL for "*"', () => {
+    assert.partialDeepStrictEqual(SCOPE, {
       GROUPS_ALL: 'groups:*',
       GROUPS_READ: 'groups:read',
       GROUPS_MANAGE: 'groups:manage',
@@ -148,6 +148,17 @@ describe('SCOPE', () => {
 describe('SCOPE_CATALOG', () => {
   test('is frozen together with its entries', () => {
     assert.ok(isDeepFrozen(SCOPE_CATALOG));
+  });
+
+  test('lists the scopes of the core in their order: by resource, the wildcard of each first', () => {
+    assert.partialDeepStrictEqual(CATALOG_CODES, [
+      SCOPE.GROUPS_ALL,
+      SCOPE.GROUPS_READ,
+      SCOPE.GROUPS_MANAGE,
+      SCOPE.USERS_ALL,
+      SCOPE.USERS_READ,
+      SCOPE.USERS_MANAGE,
+    ]);
   });
 
   test('gives every scope a code in lower case: a resource and an action, or a resource and "*"', () => {
@@ -192,7 +203,6 @@ describe('SCOPE_CODES', () => {
 describe('SCOPE_ACTION_CODES', () => {
   test('is frozen and lists the actions of the catalog in its order, no wildcard of a resource and not "*": what a route requires and an API key holds', () => {
     assert.ok(Object.isFrozen(SCOPE_ACTION_CODES));
-    assert.deepEqual(SCOPE_ACTION_CODES, [SCOPE.GROUPS_READ, SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ, SCOPE.USERS_MANAGE]);
     assert.deepEqual(SCOPE_ACTION_CODES, CATALOG_CODES.filter((code) => !code.endsWith(SCOPE_WILDCARD)));
   });
 });

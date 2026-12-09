@@ -8,8 +8,6 @@ import {
 } from '#schemas/common/field.js';
 import { freezeDeep } from '#utils/object.js';
 
-// What the API says of a notification of the web channel: the title, the text and the link are rendered from the
-// payload in the language of the user at each read, and the payload itself is no field of it.
 export const properties = freezeDeep({
   id: uuid('Notification id'),
   type: enumOf(Object.values(NOTIFICATION_TYPE), 'What the notification tells of'),

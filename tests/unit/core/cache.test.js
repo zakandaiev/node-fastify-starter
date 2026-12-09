@@ -3,6 +3,7 @@ import {
   assertCacheTtl,
   deleteCache,
   invalidateCacheTables,
+  listReachedTables,
   readCache,
   retryPendingCacheBumps,
   watchCacheOutage,
@@ -12,6 +13,7 @@ import {
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
 import { createRedis } from '#core/redis/index.js';
+import { TABLE } from '#enums/table.js';
 import { waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig, PROCESS_KEY_PREFIX } from '#root/tests/helper/config.js';
 import { createLogSink } from '#root/tests/helper/log.js';
@@ -30,7 +32,6 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-// Several reconnects of FAST_RECONNECT fit in it: a timer started again on every reconnect would never fire.
 const OUTAGE = '0.5s';
 const OUTAGE_MS = 500;
 const PAST_OUTAGE_MS = 900;
@@ -38,7 +39,6 @@ const PAST_OUTAGE_MS = 900;
 // The millisecond clock of libuv floors the moment a timer starts at: a timer may fire a millisecond early.
 const TIMER_SLACK_MS = 5;
 
-// The handshake with a server that is silent ends at this, and the client tries again.
 const SHORT_DEADLINES = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.2s', socketTimeout: '0.2s' });
 
 const UNSTARTED_MESSAGE = 'Cache Redis was never told to connect: nothing reaches it, call connect() in the entrypoint';
@@ -46,6 +46,35 @@ const SIGNATURE = 'test(cache)';
 const RUN_A = 'a'.repeat(40);
 const RUN_B = 'b'.repeat(40);
 const QUEUED = `+QUEUED${String.fromCharCode(13, 10)}`;
+
+const UNKNOWN_TABLE = 'members';
+const PROTOTYPE_NAMES = Object.freeze(['constructor', '__proto__', 'toString']);
+const SAMPLE_DEPENDENTS = Object.freeze({
+  owners: Object.freeze(['pets', 'homes']),
+  pets: Object.freeze(['collars']),
+  homes: Object.freeze(['rooms']),
+  rooms: Object.freeze(['homes', 'rooms']),
+});
+const CORE_REACHES = Object.freeze({
+  [TABLE.USERS]: Object.freeze([
+    TABLE.USERS,
+    TABLE.USER_IDENTITIES,
+    TABLE.PROVIDER_TOKENS,
+    TABLE.USER_GROUPS,
+    TABLE.SESSIONS,
+    TABLE.PUSH_SUBSCRIPTIONS,
+    TABLE.NOTIFICATIONS,
+    TABLE.TASKS,
+    TABLE.VERIFICATION_CODES,
+    TABLE.SIGN_IN_CODES,
+    TABLE.API_KEYS,
+    TABLE.API_KEY_SCOPES,
+  ]),
+  [TABLE.GROUPS]: Object.freeze([TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS]),
+  [TABLE.USER_IDENTITIES]: Object.freeze([TABLE.USER_IDENTITIES, TABLE.PROVIDER_TOKENS]),
+  [TABLE.SESSIONS]: Object.freeze([TABLE.SESSIONS, TABLE.PUSH_SUBSCRIPTIONS]),
+  [TABLE.API_KEYS]: Object.freeze([TABLE.API_KEYS, TABLE.API_KEY_SCOPES]),
+});
 
 class Sample {}
 
@@ -118,7 +147,6 @@ function watch(t, redis, log, { onOutage = () => true } = {}) {
   return { outages, recoveries, watchdog };
 }
 
-// A Redis that can stop answering and start again: silent, it lets every handshake time out.
 async function createSwitchableRedis(t) {
   const switchable = { isSilent: true };
   const fake = await createFakeRedis(t, () => (switchable.isSilent ? '' : null));
@@ -138,7 +166,6 @@ async function createSwitchableRedis(t) {
   return { port: fake.port, goDown, goUp };
 }
 
-// Keys and their values in memory, and the run id INFO gives: what the cache sends to read and write an entry.
 function createStore(run) {
   const keys = new Map();
 
@@ -245,6 +272,62 @@ describe('assertCacheTables and assertCacheTtl', () => {
     [undefined, '5 min', 5].forEach((ttl) => {
       assert.throws(() => assertCacheTtl(ttl, SIGNATURE), /convertStringToMs\(value\) requires a number with a unit/, String(ttl));
     });
+  });
+});
+
+describe('listReachedTables', () => {
+  test('gives the tables and every table their foreign keys reach, through two keys too, sorted and each once, and never a table whose key references them', () => {
+    const fromOwners = ['collars', 'homes', 'owners', 'pets', 'rooms'];
+
+    assert.deepEqual(listReachedTables(['owners'], SAMPLE_DEPENDENTS), fromOwners);
+    assert.deepEqual(listReachedTables(['pets', 'owners', 'owners'], SAMPLE_DEPENDENTS), fromOwners);
+    assert.deepEqual(listReachedTables(['pets'], SAMPLE_DEPENDENTS), ['collars', 'pets']);
+  });
+
+  test('ends on a cycle of foreign keys and on a table whose key references itself', () => {
+    assert.deepEqual(listReachedTables(['rooms'], SAMPLE_DEPENDENTS), ['homes', 'rooms']);
+    assert.deepEqual(listReachedTables(['homes'], SAMPLE_DEPENDENTS), ['homes', 'rooms']);
+  });
+
+  test('gives alone a table no key reaches out of, a name the map does not know, and a name Object.prototype has, also on TABLE_DEPENDENTS', () => {
+    ['collars', UNKNOWN_TABLE, ...PROTOTYPE_NAMES].forEach((table) => {
+      assert.deepEqual(listReachedTables([table], SAMPLE_DEPENDENTS), [table], table);
+    });
+    PROTOTYPE_NAMES.forEach((table) => {
+      assert.deepEqual(listReachedTables([table]), [table], table);
+    });
+  });
+
+  test('refuses what is not a list of table names, and dependents that are not an object of such lists, under its own name', () => {
+    [undefined, 'owners', [], ['owners', 1], ['owners', '']].forEach((tables) => {
+      assert.throws(() => listReachedTables(tables, SAMPLE_DEPENDENTS), {
+        name: 'TypeError',
+        message: 'listReachedTables(tables, dependents) requires tables to be a non-empty array of table names',
+      }, String(tables));
+    });
+    [
+      null,
+      'owners',
+      new Map(Object.entries(SAMPLE_DEPENDENTS)),
+      Object.entries(SAMPLE_DEPENDENTS),
+      { owners: 'pets' },
+      { ...SAMPLE_DEPENDENTS, pets: ['collars', 1] },
+      { ...SAMPLE_DEPENDENTS, pets: [''] },
+    ].forEach((dependents) => {
+      assert.throws(() => listReachedTables(['owners'], dependents), {
+        name: 'TypeError',
+        message: 'listReachedTables(tables, dependents) requires dependents: an object of table names, each with the list of tables its foreign keys reach',
+      }, JSON.stringify(dependents));
+    });
+  });
+
+  test('reaches on TABLE_DEPENDENTS from a table of the core each table of the core its foreign keys reach, also through a second key, from users never audit_logs, and from a table users reaches never users', () => {
+    Object.entries(CORE_REACHES).forEach(([table, reached]) => {
+      assert.partialDeepStrictEqual(new Set(listReachedTables([table])), new Set(reached), table);
+    });
+
+    assert.equal(listReachedTables([TABLE.USERS]).includes(TABLE.AUDIT_LOGS), false);
+    assert.deepEqual(CORE_REACHES[TABLE.USERS].filter((table) => table !== TABLE.USERS && listReachedTables([table]).includes(TABLE.USERS)), []);
   });
 });
 
@@ -521,7 +604,6 @@ describe('watchCacheOutage: recovery', () => {
 });
 
 describe('cache: bumps that failed', () => {
-  // The reads start in one tick, each before any reply comes back: the retry of the first is in flight for the others.
   test('are tried again by one retry at a time, however many reads start one side by side', async (t) => {
     const store = createStore({ id: RUN_A });
 

@@ -70,8 +70,6 @@ const UNAUTHENTICATED = appErrorOf(REFUSAL.UNAUTHENTICATED);
 const FORBIDDEN = appErrorOf(REFUSAL.FORBIDDEN);
 const NOT_FOUND = appErrorOf(REFUSAL.NOT_FOUND);
 
-// A user with these fields, and the row a lock of theirs gives. insertUser() writes neither the phone, the chat nor the
-// muted channels: the row holds them as a new row does.
 async function insertLockedUser(fields = {}) {
   const row = {
     email: null,
@@ -118,8 +116,6 @@ function lockPairInTransaction(pair) {
   return runInTransaction(testDb, () => lockActorAndUser(pair));
 }
 
-// Each wrong in one id of a call that is valid otherwise, with the message of its refusal. A call with no argument
-// misses the id of the actor first.
 function listWrongPairs() {
   const id = uuidv7();
   const wrongIds = [undefined, null, '', 'user-1', 42, id.toUpperCase(), { id }, [id]];

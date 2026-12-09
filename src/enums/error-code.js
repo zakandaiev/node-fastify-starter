@@ -50,7 +50,6 @@ function defineServerError(statusCode, message) {
 
 export const ERROR_CATALOG = Object.freeze({
   [ERROR_CODE.BAD_REQUEST_ERROR]: defineClientError(HTTP_STATUS.BAD_REQUEST, 'Bad request'),
-  // One code for every refusal: the reason is the log's, and a frontend only asks Google for a new token.
   [ERROR_CODE.CAPTCHA_ERROR]: defineClientError(HTTP_STATUS.BAD_REQUEST, 'Captcha check failed'),
   [ERROR_CODE.AUTHENTICATION_ERROR]: defineClientError(HTTP_STATUS.UNAUTHORIZED, 'Authentication error'),
   [ERROR_CODE.SESSION_REVOKED]: defineClientError(HTTP_STATUS.UNAUTHORIZED, 'Session revoked'),
@@ -69,7 +68,6 @@ export const ERROR_CATALOG = Object.freeze({
   // Not 422, whose validation[] a page binds to the fields of a form: a key of another request is a fault of the page.
   [ERROR_CODE.IDEMPOTENCY_KEY_REUSED]: defineClientError(HTTP_STATUS.CONFLICT, 'Idempotency key belongs to another request'),
   [ERROR_CODE.API_KEY_LIMIT]: defineClientError(HTTP_STATUS.CONFLICT, 'API key limit reached'),
-  // Not 422: the subscription is well formed, but made for a key the app does not sign with: the page subscribes anew.
   [ERROR_CODE.PUSH_KEY_MISMATCH]: defineClientError(HTTP_STATUS.CONFLICT, 'Push subscription was made for another server key'),
   [ERROR_CODE.PAYLOAD_TOO_LARGE_ERROR]: defineClientError(HTTP_STATUS.PAYLOAD_TOO_LARGE, 'Payload too large'),
   [ERROR_CODE.UNSUPPORTED_MEDIA_TYPE_ERROR]: defineClientError(HTTP_STATUS.UNSUPPORTED_MEDIA_TYPE, 'Unsupported media type'),

@@ -12,7 +12,6 @@ import { isString } from '#utils/type.js';
 // An incoming webhook refuses "content" longer than 2000 characters.
 const MAX_LENGTH = 2000;
 
-// The markup of a text outside a code block; a backslash makes each of them a plain character.
 const MARKDOWN_REGEXP = /[\\*_~`|>#\-[\]()]/g;
 const ESCAPE = '\\$&';
 

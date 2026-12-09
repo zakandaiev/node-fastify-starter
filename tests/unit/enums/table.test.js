@@ -5,26 +5,47 @@ import { describe, test } from 'node:test';
 
 const SNAKE_CASE_REGEXP = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
+const CORE_TABLES = Object.freeze({
+  USERS: 'users',
+  USER_IDENTITIES: 'user_identities',
+  GROUPS: 'groups',
+  GROUP_SCOPES: 'group_scopes',
+  USER_GROUPS: 'user_groups',
+  AUDIT_LOGS: 'audit_logs',
+  SESSIONS: 'sessions',
+  NOTIFICATIONS: 'notifications',
+  TASKS: 'tasks',
+  JOB_RUNS: 'job_runs',
+  VERIFICATION_CODES: 'verification_codes',
+  SIGN_IN_CODES: 'sign_in_codes',
+  API_KEYS: 'api_keys',
+  API_KEY_SCOPES: 'api_key_scopes',
+  PUSH_SUBSCRIPTIONS: 'push_subscriptions',
+  PROVIDER_TOKENS: 'provider_tokens',
+});
+
+// Sorted: partialDeepStrictEqual takes a list in its order, and the test sorts each list of TABLE_DEPENDENTS.
+const CORE_DEPENDENTS = Object.freeze({
+  [TABLE.USERS]: [
+    TABLE.API_KEYS,
+    TABLE.NOTIFICATIONS,
+    TABLE.PUSH_SUBSCRIPTIONS,
+    TABLE.SESSIONS,
+    TABLE.SIGN_IN_CODES,
+    TABLE.TASKS,
+    TABLE.USER_GROUPS,
+    TABLE.USER_IDENTITIES,
+    TABLE.VERIFICATION_CODES,
+  ],
+  [TABLE.GROUPS]: [TABLE.GROUP_SCOPES, TABLE.USER_GROUPS],
+  [TABLE.API_KEYS]: [TABLE.API_KEY_SCOPES],
+  [TABLE.SESSIONS]: [TABLE.PUSH_SUBSCRIPTIONS],
+  [TABLE.USER_IDENTITIES]: [TABLE.PROVIDER_TOKENS],
+});
+
 describe('TABLE', () => {
-  test('names the tables of the database, as the migrations create them', () => {
-    assert.deepEqual(TABLE, {
-      USERS: 'users',
-      USER_IDENTITIES: 'user_identities',
-      GROUPS: 'groups',
-      GROUP_SCOPES: 'group_scopes',
-      USER_GROUPS: 'user_groups',
-      AUDIT_LOGS: 'audit_logs',
-      SESSIONS: 'sessions',
-      NOTIFICATIONS: 'notifications',
-      TASKS: 'tasks',
-      JOB_RUNS: 'job_runs',
-      VERIFICATION_CODES: 'verification_codes',
-      SIGN_IN_CODES: 'sign_in_codes',
-      API_KEYS: 'api_keys',
-      API_KEY_SCOPES: 'api_key_scopes',
-      PUSH_SUBSCRIPTIONS: 'push_subscriptions',
-      PROVIDER_TOKENS: 'provider_tokens',
-    });
+  test('names the tables of the core, as the migrations of the core create them', () => {
+    assert.partialDeepStrictEqual(TABLE, CORE_TABLES);
     assert.ok(Object.isFrozen(TABLE));
   });
 
@@ -37,26 +58,14 @@ describe('TABLE', () => {
 });
 
 describe('TABLE_DEPENDENTS', () => {
-  test('names for users, for groups, for API keys, for sessions and for identities, and for no other table, the tables whose rows a delete of theirs changes through a foreign key: audit_logs is not one, its record keeps the actor of a deleted user and the key it acted by', () => {
-    const sorted = Object.fromEntries(Object.entries(TABLE_DEPENDENTS).map(([table, dependents]) => [table, dependents.toSorted()]));
-
-    assert.deepEqual(sorted, {
-      [TABLE.USERS]: [
-        TABLE.API_KEYS,
-        TABLE.NOTIFICATIONS,
-        TABLE.PUSH_SUBSCRIPTIONS,
-        TABLE.SESSIONS,
-        TABLE.SIGN_IN_CODES,
-        TABLE.TASKS,
-        TABLE.USER_GROUPS,
-        TABLE.USER_IDENTITIES,
-        TABLE.VERIFICATION_CODES,
-      ],
-      [TABLE.GROUPS]: [TABLE.GROUP_SCOPES, TABLE.USER_GROUPS],
-      [TABLE.API_KEYS]: [TABLE.API_KEY_SCOPES],
-      [TABLE.SESSIONS]: [TABLE.PUSH_SUBSCRIPTIONS],
-      [TABLE.USER_IDENTITIES]: [TABLE.PROVIDER_TOKENS],
+  test('names for users, for groups, for API keys, for sessions and for identities the tables of the core whose rows a delete of theirs changes through a foreign key', () => {
+    Object.entries(CORE_DEPENDENTS).forEach(([table, dependents]) => {
+      assert.partialDeepStrictEqual(TABLE_DEPENDENTS[table]?.toSorted(), dependents, table);
     });
+  });
+
+  test('never names audit_logs for users or for API keys: a record keeps the actor of a deleted user and the key it acted by', () => {
+    [TABLE.USERS, TABLE.API_KEYS].forEach((table) => assert.ok(!TABLE_DEPENDENTS[table].includes(TABLE.AUDIT_LOGS), table));
   });
 
   test('is frozen, and so is each list of it: a write elsewhere must not change what every later write bumps', () => {
@@ -76,8 +85,8 @@ describe('TABLE_DEPENDENTS', () => {
 });
 
 describe('STORAGE_KEY_COLUMNS', () => {
-  test('names the avatar of a user, and no other column, as a key of the upload storage', () => {
-    assert.deepEqual(STORAGE_KEY_COLUMNS, { [TABLE.USERS]: ['avatar_key'] });
+  test('names the avatar of a user, the column of the core, as a key of the upload storage', () => {
+    assert.partialDeepStrictEqual(STORAGE_KEY_COLUMNS, { [TABLE.USERS]: ['avatar_key'] });
   });
 
   test('is frozen, and so is each list of it: a column taken out of it at run time would have the cleanup delete the files it names', () => {

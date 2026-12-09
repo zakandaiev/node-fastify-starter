@@ -65,13 +65,10 @@ const TASK_FILTER = Object.freeze({ types: [TASK_TYPE] });
 const PAYLOAD = Object.freeze({ secret: '493201', name: 'Ada' });
 const PUBLIC_PAYLOAD = Object.freeze({ name: 'Ada' });
 
-// The provider that took a message and the id it gave it, written with the success of a queue that keeps them.
 const DELIVERY_COLUMNS = Object.freeze(['provider', 'provider_message_id']);
 const DELIVERY = Object.freeze({ provider: 'twilio', providerMessageId: `SM${'0123456789abcdef'.repeat(2)}` });
 const DELIVERY_REFUSAL = /takes delivery, \{ provider, providerMessageId \}, only with the success of a queue that keeps them/;
 
-// A report of the provider written before the drain records the send, at a moment of its own, of the message DELIVERY
-// names; and the messages of other attempts, of the same provider and of the next one of the failover.
 const REPORTED_AT = new Date('2026-11-30T10:00:00.000Z');
 const OTHER_MESSAGE = Object.freeze({ provider: DELIVERY.provider, providerMessageId: `SM${'fedcba9876543210'.repeat(2)}` });
 const OTHER_PROVIDER = Object.freeze({ provider: 'kyivstar', providerMessageId: '20200000-0000-0000-0000-000000000001' });
@@ -79,7 +76,6 @@ const OTHER_PROVIDER = Object.freeze({ provider: 'kyivstar', providerMessageId: 
 const CANCEL_REASON = 'replaced';
 const OUTSIDE_MESSAGE = /runs inside withTransaction\(\)/;
 
-// The columns the mark of a row a worker holds writes, the moment of the write among them.
 const MARK_COLUMNS = Object.freeze(['payload', 'updated_at']);
 const TASK_SECRET_PAYLOAD = Object.freeze({ secret: 'x', pictureUrl: 'https://example.com/a.png' });
 
@@ -105,10 +101,8 @@ const CLOCK_STEP_SECONDS = 2;
 // slack, still below clockSkew, so a row due now is told from one due clockSkew ago.
 const CLOCK_TOLERANCE_MS = convertStringToMs(`${CLOCK_STEP_SECONDS + 1}s`);
 
-// One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each.
 const SHORT_DEDUPE = '0.001s';
 
-// Between the statement that dates a row and the one that reads its age.
 const AGE_SLACK_MS = 5000;
 
 const MINUTE_SECONDS = 60;
@@ -180,7 +174,6 @@ function claim(limit, filter = FILTER, target = pool) {
   return target.run(() => claimRows(NOTIFICATIONS, { filter, limit }));
 }
 
-// Due the given seconds ago by the clock of the database, one statement for each row.
 function dateDue(queue, ids, seconds) {
   return Promise.all(ids.map((id, index) => testDb.readRows(
     `UPDATE ${queue.table} SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :seconds SECOND WHERE id = :id`,
@@ -188,12 +181,10 @@ function dateDue(queue, ids, seconds) {
   )));
 }
 
-// The oldest row first: due the more seconds ago the earlier it comes.
 function staggerDue(queue, ids) {
   return dateDue(queue, ids, ids.map((id, index) => ENDED_SECONDS + ids.length - index));
 }
 
-// The rows as a claim reads them after the clock of the database has stepped back: due that much later.
 function stepClockBack(queue, ids) {
   return testDb.readRows(
     `UPDATE ${queue.table} SET next_attempt_at = next_attempt_at + INTERVAL :seconds SECOND WHERE id IN (:ids)`,
@@ -745,7 +736,6 @@ describe('completeRow, retryRow and releaseRows', { skip: testDb.skip }, () => {
 });
 
 describe('cancelOutboxRow and readCancelReason', { skip: testDb.skip }, () => {
-  // One transaction, one [queue, dedupKey] after another, as the event that ends the rows runs them.
   function cancelRows(keys) {
     return pool.run(() => withTransaction(() => mapSeries(keys, ([queue, dedupKey]) => cancelOutboxRow(queue, { dedupKey, reason: CANCEL_REASON }))));
   }

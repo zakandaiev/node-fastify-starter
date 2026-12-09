@@ -19,8 +19,8 @@ const DEDUPE_RELEASE_FAILED_MESSAGE = 'Alert could not release its dedupe mark: 
 const THROTTLE_FAILED_MESSAGE = 'Alert could not take a slot of its throttle window: memory decides';
 const SUPPRESSED_FAILED_MESSAGE = 'Alert could not count a suppressed one: memory holds the count';
 
-// What a process keeps while Redis is down, for each client: two apps of one process keep theirs apart.
-// A space has a dedupe map of its own, so reports of the public cannot evict the marks of the internal one.
+// A memory for each client: two apps of one process keep theirs apart. A space has a dedupe map of its own, so reports
+// of the public cannot evict the marks of the internal one.
 const memories = new WeakMap();
 const detachedMemory = { spaces: new Map() };
 
@@ -67,7 +67,7 @@ export async function isDeduped({ redis, space, dedupeKey }) {
   return isInMemory || (found !== REDIS_FAILURE && found > 0);
 }
 
-// Taken right before the send: of two equal alerts at the same moment, one sends. Without Redis the memory decides.
+// Taken right before the send: of two equal alerts at the same moment, one sends.
 export async function claimDedupe({
   redis,
   space,
@@ -91,7 +91,6 @@ export async function claimDedupe({
   return writeLru(memory.marks, key, true, { until: now + ttlMs, maxEntries });
 }
 
-// Released where the mark was set: a mark held by memory while Redis was away is gone with the memory one.
 export async function releaseDedupe({ redis, space, dedupeKey }) {
   const key = toDedupeKey(space, dedupeKey);
   const isInMemory = getSpaceMemory(redis, space).marks.delete(key);
@@ -100,7 +99,6 @@ export async function releaseDedupe({ redis, space, dedupeKey }) {
   return isInMemory || reply !== REDIS_FAILURE;
 }
 
-// Into the count of the window, in Redis or else in memory, for the next message of that window to carry.
 export async function addSuppressed({
   redis,
   space,
@@ -122,7 +120,6 @@ export async function addSuppressed({
   return true;
 }
 
-// One message for each window: the first alert takes the slot and the count of those suppressed since the last one.
 // The count is read apart from the slot: one suppressed in between is counted into this message, never lost.
 export async function takeThrottleSlot(state) {
   const {

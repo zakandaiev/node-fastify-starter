@@ -64,7 +64,6 @@ const NAME_COLUMN_LENGTH = 100;
 const PERSON_NAMES = Object.freeze(["Мар'яна", 'Анна-Марія', 'Müller', "O'Connor", 'Ανδρέας', '山田', 'สมชาย', '지민']);
 const EMOJI = String.fromCodePoint(0x1F600);
 
-// The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
 const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
 
 const E164_PHONE = '+380671234567';
@@ -270,7 +269,6 @@ function withoutRequestId(body) {
   return { ...body, meta: { ...body.meta, requestId: null } };
 }
 
-// Each payload as the JSON body of a route that echoes it, through the validator of the app.
 async function postFields(t, properties, payloads) {
   const fastify = await buildTestApp();
 

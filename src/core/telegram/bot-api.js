@@ -9,7 +9,7 @@ import {
   parseJsonObject,
 } from '#utils/type.js';
 
-// What a refusal of the Bot API is about: Telegram tells it by the status and the words of its description alone.
+// Telegram tells what a refusal is about by the status and the words of its description alone.
 export const BOT_API_REFUSAL = Object.freeze({
   TOKEN: 'token',
   RATE_LIMITED: 'rate-limited',
@@ -60,8 +60,7 @@ function isMethodName(value) {
   return isString(value) && METHOD_REGEXP.test(value);
 }
 
-// Every status resolves with the answer as JSON, or null for a body that is no JSON object; a failure of the way there
-// rejects as fetchUpstream() does. The token rides in the path, and the log names it "***".
+// The token rides in the path, and the log names it "***".
 export async function callBotApi(method, {
   apiUrl,
   botToken,
@@ -134,7 +133,6 @@ export function readBotApiRefusal(status, answer) {
     : BOT_API_REFUSAL.FAILED;
 }
 
-// The same for the route that checks the secret and the script that registers it: no setting of its own to keep apart.
 export function deriveWebhookSecret(botToken) {
   if (!isNonEmptyString(botToken)) {
     throw new TypeError('deriveWebhookSecret(botToken) requires the token of the bot');

@@ -18,10 +18,12 @@ import { AppError } from '#core/error/index.js';
 import { useFormParser } from '#core/schema/form.js';
 import { CLIENT_AUTHENTICATION } from '#enums/client-authentication.js';
 import { ERROR_CODE } from '#enums/error-code.js';
+import { HTTP_METHOD } from '#enums/http-method.js';
 import { HTTP_STATUS } from '#enums/http-status.js';
 import { RESPONSE_MODE } from '#enums/response-mode.js';
 import { readFormCallbackSchema } from '#root/src/routes/v1/auth/controller.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
+import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createDownEnv } from '#root/tests/helper/db.js';
 import {
@@ -57,29 +59,24 @@ const CHALLENGE = sha256(VERIFIER, 'base64url');
 const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 const SHORT_TIMEOUT_MS = 200;
 
-// A provider starts at /<id> under this path and comes back to /<id>/callback.
 const AUTH_PATH = '/api/v1/auth';
 const CALLBACK_SEGMENT = '/callback';
 const CALLBACK_PATH = `${AUTH_PATH}/mock${CALLBACK_SEGMENT}`;
 const APPLE_CALLBACK_PATH = `${AUTH_PATH}/apple${CALLBACK_SEGMENT}`;
 const APPLE_CALLBACK_URL = `https://app.test${APPLE_CALLBACK_PATH}`;
 const FAILURE_LOCATION = 'https://app.test/auth/login?authError=AUTHENTICATION_ERROR';
-// The contract of a route under the API prefix: a redirect is the one answer of a start and of a callback.
 const REDIRECT_SCHEMA = Object.freeze({ response: { [HTTP_STATUS.FOUND]: { type: 'null', description: 'Found' } } });
 
-// Never anywhere but at the mock: a pair of the kind form encoding exists for.
 const BASIC_CLIENT = Object.freeze({ clientId: 'corp:client id+1', clientSecret: 'secret/=%&~' });
 
 const REPOSITORY_PROVIDERS = createTestConfig().oauth.providers;
 
-// The apps of the sheet of Sign in with Apple: more clients of the key of the record.
 const BUNDLE_ID = 'com.example.app';
 const OTHER_BUNDLE_ID = 'com.example.other';
 
 const SIGNING_KEY = decodeSigningKey(APPLE_SIGNING.privateKey, JWT_ALGORITHM.ES256);
 const OTHER_KEY_ID = 'KEY0000002';
 
-// Longer ago than a client secret of the record lives.
 const EXPIRED_SIGNING = '-2h';
 
 const REVOKED_ANSWER = Object.freeze({ status: 200, body: '' });
@@ -93,7 +90,7 @@ function issue(mock, grant = {}) {
   return mock.issueCode({ challenge: CHALLENGE, redirectUri: REDIRECT_URI, ...grant });
 }
 
-// Apple takes no PKCE: the code of its site is bound to no challenge.
+// Apple takes no PKCE.
 function issueSiteCode(mock, grant = {}) {
   return issue(mock, { challenge: null, ...grant });
 }
@@ -102,7 +99,6 @@ function issueAppCode(mock, claims = {}) {
   return mock.issueAppCode({ clientId: BUNDLE_ID, claims });
 }
 
-// The form of a token request as a client of the record sends it; an override of undefined leaves a field out.
 function toForm(mock, code, overrides = {}) {
   return compact({
     grant_type: 'authorization_code',
@@ -119,7 +115,6 @@ function toBasic({ clientId, clientSecret }) {
   return `Basic ${Buffer.from(`${encodeFormValue(clientId)}:${encodeFormValue(clientSecret)}`).toString('base64')}`;
 }
 
-// The client secret of the record of Apple as the app signs it, for the client it authenticates.
 function signSecret(mock, {
   clientId = mock.record.clientId,
   issuedAt = nowUtc(),
@@ -147,7 +142,6 @@ function toAppleForm(mock, code, { clientId = mock.record.clientId, ...overrides
   });
 }
 
-// The code of an app was issued for no redirect_uri.
 function toAppForm(mock, code, clientId = BUNDLE_ID) {
   return toAppleForm(mock, code, { clientId, redirect_uri: undefined });
 }
@@ -250,8 +244,6 @@ async function takeFormAnswer(request, reply, { mock, seen, callbackPath }) {
   return reply.redirect(toCallbackLocation(request.server.config, callbackPath, { code, state, error }), HTTP_STATUS.SEE_OTHER);
 }
 
-// As the auth routes take the POST of a page of the provider: in a scope of its own with the form parser, from the origin
-// of that page, and a failure goes on to the GET as its error.
 async function useFormCallback(fastify, walk) {
   const { record } = walk.mock;
 
@@ -263,8 +255,6 @@ async function useFormCallback(fastify, walk) {
   }, (request, reply) => takeFormAnswer(request, reply, walk));
 }
 
-// A start and a callback made of the functions of the core, as small as a walk needs, on the paths of the record; a start
-// asked for a link refuses. A record that posts its answer gets the POST of its callback too.
 async function buildSignInApp(t, mock) {
   const fastify = await buildTestApp({ env: { ...REDIS_DOWN_ENV, ...(await createDownEnv()) } });
   const startPath = `${AUTH_PATH}/${mock.record.id}`;
@@ -798,6 +788,34 @@ describe('signInThroughProvider: a record that posts its answer', () => {
     assert.deepEqual(result.callback.cookies.map(({ name, maxAge }) => [name, maxAge]), [['oauthState', 0], ['oauthRedirect', 0], ['oauthUser', 0]]);
     assert.deepEqual(pick(seen.profiles[0], ['subject', 'firstName', 'lastName']), { subject: 'subject-6', firstName: 'Anna', lastName: 'Kovalenko' });
     assert.deepEqual(seen.grants.map((grant) => grant.clientId), [APPLE_SERVICES_ID]);
+  });
+
+  test('refuses a 303 of the POST that keeps the path of the callback but leaves its origin, naming both, and sends no GET', async (t) => {
+    const mock = await createAppleMockProvider(t);
+    const { fastify } = await buildSignInApp(t, mock);
+    const callbackOrigin = new URL(APPLE_CALLBACK_URL).origin;
+    const methods = [];
+    let bounce = null;
+    const moved = {
+      config: fastify.config,
+      async inject(request) {
+        const response = await fastify.inject(request);
+
+        methods.push(request.method);
+
+        if (request.method === HTTP_METHOD.POST) {
+          bounce = response.headers.location.replace(callbackOrigin, FOREIGN_ORIGIN);
+          response.headers.location = bounce;
+        }
+
+        return response;
+      },
+    };
+    const error = await rejectionOf(signInThroughProvider(moved, mock));
+
+    assert.equal(error.message, `The POST of the callback sends the browser to ${bounce}, off the origin of its redirect_uri ${APPLE_CALLBACK_URL}`);
+    assert.equal(new URL(bounce).origin, FOREIGN_ORIGIN);
+    assert.deepEqual(methods, [HTTP_METHOD.GET, HTTP_METHOD.POST]);
   });
 
   test('changes the POST as it is told: callbackForm replaces a field of the form or takes it away with null, and an Origin of postHeaders the callback refuses goes on to the GET as its error; none of them reaches the token endpoint', async (t) => {

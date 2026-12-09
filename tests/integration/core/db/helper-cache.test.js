@@ -12,6 +12,7 @@ import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
 import { SCOPE } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
+import { toBumps } from '#root/tests/helper/cache.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createTestRedis, REDIS_DOWN_ENV } from '#root/tests/helper/redis.js';
@@ -33,24 +34,8 @@ const MEMBERS = 'members';
 const NOTES = 'notes';
 const TABLES = Object.freeze([MEMBERS, NOTES]);
 
-// Names an object finds on Object.prototype: a write to a table of such a name must find no dependents there.
 const PROTOTYPE_NAMES = Object.freeze(['constructor', '__proto__', 'toString']);
 const WATCHED_TABLES = Object.freeze([...Object.values(TABLE), ...TABLES, ...PROTOTYPE_NAMES]);
-const USERS_REACH = Object.freeze({
-  [TABLE.USERS]: 1,
-  [TABLE.USER_IDENTITIES]: 1,
-  [TABLE.USER_GROUPS]: 1,
-  [TABLE.SESSIONS]: 1,
-  [TABLE.NOTIFICATIONS]: 1,
-  [TABLE.TASKS]: 1,
-  [TABLE.VERIFICATION_CODES]: 1,
-  [TABLE.SIGN_IN_CODES]: 1,
-  [TABLE.API_KEYS]: 1,
-  [TABLE.API_KEY_SCOPES]: 1,
-  [TABLE.PUSH_SUBSCRIPTIONS]: 1,
-  [TABLE.PROVIDER_TOKENS]: 1,
-});
-const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
 const ANNA = Object.freeze({ email: 'anna@example.com', firstName: 'Anna' });
 const BORYS = Object.freeze({ email: 'borys@example.com', firstName: 'Borys' });
 const BAD_FIELD_CODE = 'ER_BAD_FIELD_ERROR';
@@ -58,7 +43,7 @@ const COUNT_KEY = 'members-count';
 const CALLED_EMAIL = 'called@example.com';
 const UNAWAITED = /fn settled while a statement it had started was still running/;
 
-// The JSON check of the server keeps it and JSON.parse refuses it: the driver fails a statement that has run.
+// The JSON check of the server keeps it and JSON.parse refuses it.
 const UNREADABLE_PROFILE = '[1e]';
 
 function isUnreadable(error) {
@@ -73,7 +58,6 @@ function isRefusedColumn(error) {
   return error.code === BAD_FIELD_CODE && !Object.hasOwn(error, 'isExecuted');
 }
 
-// The context of a request: the database of the file and a cache Redis, the one of the file unless another is given.
 function openWithDatabase(opened = testRedis) {
   const context = createContext({ ...opened.context, db: testDb.db });
 
@@ -90,7 +74,6 @@ async function readVersions(tables = TABLES) {
   return Object.fromEntries(tables.map((table, index) => [table, Number(values[index])]));
 }
 
-// How far fn has moved the version of each table, read from the cache Redis before and after it.
 async function countBumps(fn, tables = TABLES) {
   const start = await readVersions(tables);
 
@@ -101,7 +84,6 @@ async function countBumps(fn, tables = TABLES) {
   return Object.fromEntries(tables.map((table) => [table, end[table] - start[table]]));
 }
 
-// Only the tables of WATCHED_TABLES whose version fn has moved, each with how far: the others stayed as they were.
 async function listBumped(fn) {
   const bumps = await countBumps(fn, WATCHED_TABLES);
 
@@ -130,7 +112,6 @@ describe('db helpers and the versions of the cache', { skip: testRedis.skip || t
     await testDb.readRows(`CREATE PROCEDURE add_member_and_select_twice() BEGIN INSERT INTO members (email) VALUES ('${CALLED_EMAIL}'); SELECT 1 AS one; SELECT 2 AS two; END`);
   });
 
-  // The versions are there before each test: the first bump of a table also starts its version.
   beforeEach(async () => {
     await testDb.readRows('DELETE FROM members');
     await run(() => invalidateCacheTables(TABLES));
@@ -314,32 +295,33 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
     return listBumped(() => run(() => invalidateAfterWrite(tables, async () => 'written')));
   }
 
+  // The table of the describe above goes first: a module of the project may make a table of its name.
   before(async () => {
+    await testDb.reset();
     await up();
     run = openWithDatabase();
   });
 
-  // The versions are there before each test: the first bump of a table also starts its version.
   beforeEach(async () => {
     await run(() => invalidateCacheTables(WATCHED_TABLES));
   });
 
-  test('invalidateAfterWrite bumps with users the versions of user_identities and through it provider_tokens, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, and push_subscriptions, also through sessions, not that of audit_logs, with groups those of group_scopes and user_groups, and a table both reach once', async () => {
+  test('invalidateAfterWrite bumps with users, with groups, or with both by one each table listReachedTables gives for them, and no other', async () => {
     const users = await bumpAfter([TABLE.USERS]);
     const groups = await bumpAfter([TABLE.GROUPS]);
     const both = await bumpAfter([TABLE.GROUPS, TABLE.USERS]);
 
-    assert.deepEqual([users, groups, both], [USERS_REACH, GROUPS_REACH, { ...USERS_REACH, ...GROUPS_REACH }]);
+    assert.deepEqual([users, groups, both], [toBumps([TABLE.USERS]), toBumps([TABLE.GROUPS]), toBumps([TABLE.GROUPS, TABLE.USERS])]);
   });
 
-  test('invalidateAfterWrite bumps its own version alone for a table no foreign key reaches out of, a name TABLE does not know and a name Object.prototype has', async () => {
+  test('invalidateAfterWrite bumps by one each table listReachedTables gives, and no other, for a table no foreign key of the core reaches out of, a name TABLE does not know and a name Object.prototype has', async () => {
     const tables = [TABLE.PROVIDER_TOKENS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.PUSH_SUBSCRIPTIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, MEMBERS, ...PROTOTYPE_NAMES];
     const bumps = await mapSeries(tables, (table) => bumpAfter([table]));
 
-    assert.deepEqual(bumps, tables.map((table) => ({ [table]: 1 })));
+    assert.deepEqual(bumps, tables.map((table) => toBumps([table])));
   });
 
-  test('insertReturning, upsert and updateReturning on users and on groups bump the tables their foreign keys reach too, and on a table no key reaches out of that table alone', async () => {
+  test('insertReturning, upsert and updateReturning bump with their table each table listReachedTables gives for it: on users and on groups the tables their foreign keys reach too', async () => {
     const userId = uuidv7();
     const groupId = uuidv7();
     const group = { id: groupId, slug: `reach-${groupId}`, name: 'Readers' };
@@ -355,7 +337,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
 
     assert.deepEqual(
       [userInserted, userUpserted, userUpdated, groupInserted, groupUpserted, groupUpdated, scopeInserted, memberInserted],
-      [USERS_REACH, USERS_REACH, USERS_REACH, GROUPS_REACH, GROUPS_REACH, GROUPS_REACH, { [TABLE.GROUP_SCOPES]: 1 }, { [TABLE.USER_GROUPS]: 1 }],
+      [TABLE.USERS, TABLE.USERS, TABLE.USERS, TABLE.GROUPS, TABLE.GROUPS, TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS].map((table) => toBumps([table])),
     );
     assert.deepEqual(await testDb.readRows('SELECT first_name, last_name FROM users WHERE id = :userId', { userId }), [{ first_name: 'Hanna', last_name: 'Koval' }]);
     assert.deepEqual(await testDb.readRows('SELECT name, description FROM groups WHERE id = :groupId', { groupId }), [{ name: 'Writers', description: 'Read only' }]);
@@ -377,7 +359,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
     })), /rollback/));
 
     assert.deepEqual(inside, start);
-    assert.deepEqual([committed, rolledBack], [USERS_REACH, {}]);
+    assert.deepEqual([committed, rolledBack], [toBumps([TABLE.USERS]), {}]);
   });
 
   test('a write to users or to groups that the server ran and the driver then failed on bumps the tables their foreign keys reach too, and one the server refused bumps none of them', async () => {
@@ -409,7 +391,7 @@ describe('db writes and the tables the foreign keys of their table reach', { ski
       (error) => error.kind === DB_ERROR_KIND.UNIQUE,
     ));
 
-    assert.deepEqual([deleted, inserted, refused, duplicated], [USERS_REACH, GROUPS_REACH, {}, {}]);
+    assert.deepEqual([deleted, inserted, refused, duplicated], [toBumps([TABLE.USERS]), toBumps([TABLE.GROUPS]), {}, {}]);
     assert.deepEqual(await testDb.readRows('SELECT user_id FROM user_identities WHERE user_id = :userId', { userId }), []);
     assert.deepEqual(await testDb.readRows('SELECT slug FROM groups WHERE id = :groupId', { groupId }), [{ slug: group.slug }]);
   });

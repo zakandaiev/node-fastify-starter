@@ -32,7 +32,6 @@ const NOT_COPIED_MESSAGE = 'The picture of a provider is not copied to the avata
 const REMOVE_FAILED_MESSAGE = 'Failed to remove a copy of the picture of a provider';
 const BUSY_MESSAGE = 'The image queue has work: the picture of a provider is copied at a later attempt';
 
-// Why a copy is cancelled: the task keeps it as its last error.
 const REASON = Object.freeze({
   PROVIDER_OFF: 'provider-off',
   FETCH: 'fetch',
@@ -40,8 +39,6 @@ const REASON = Object.freeze({
   TAKEN: 'taken',
 });
 
-// What may pass by a later attempt: the way there, the deadline, a failure of the upstream itself and the statuses that
-// ask to come back later. A refusal of the picture, of its address, its type or its size stays as it is.
 const TEMPORARY_FAILURES = Object.freeze([UPSTREAM_FAILURE.NETWORK, UPSTREAM_FAILURE.TIMEOUT]);
 const TEMPORARY_STATUSES = Object.freeze([HTTP_STATUS.REQUEST_TIMEOUT, HTTP_STATUS.TOO_MANY_REQUESTS]);
 
@@ -88,9 +85,8 @@ async function removeCopy(key) {
   return true;
 }
 
-// Written only while the avatar is empty and the task holds its claim: one the user has set while the picture came
-// stays, a user blocked or deleted meanwhile gets none, and so does a user whose change of the avatar has cancelled the
-// task, though they have removed it again since.
+// Written only while the task holds its claim too: a user whose change of the avatar has cancelled the task gets none,
+// though they have removed it again since.
 function takeCopy(copy, key) {
   return withTransaction(async () => {
     const [user = null] = await lockUsers([copy.userId]);
@@ -118,7 +114,6 @@ async function landCopy(copy, key) {
   }
 }
 
-// A copy no row names is removed, whatever kept it off the row.
 async function storeAvatar(copy, image) {
   const key = toStorageKey(image.extension);
 
@@ -133,8 +128,6 @@ async function storeAvatar(copy, image) {
   return cancelCopy(copy, REASON.TAKEN);
 }
 
-// pictureTimeout is the most a copy waits for its picture, whatever the addresses it tries: the next one gets what is
-// left of it, and only after the upstream has failed the one before.
 async function fetchFirst(copy, [url, ...rest], deadline) {
   try {
     return await fetchExternal(url, {
@@ -165,8 +158,6 @@ function fetchPicture(copy) {
   return fetchFirst(copy, urls, { timeout: pictureTimeout, endsAt: performance.now() + convertStringToMs(pictureTimeout) });
 }
 
-// An upload has someone waiting for it and the copy nobody: a queue that has work, before the fetch or once the picture
-// has come, puts the copy off to a later attempt.
 function assertQueueIdle() {
   if (!isImageQueueIdle()) {
     throw new Error(BUSY_MESSAGE);
@@ -197,9 +188,6 @@ function isTemporaryFailure({ reason, status }) {
   return status >= HTTP_STATUS.INTERNAL_SERVER_ERROR || TEMPORARY_STATUSES.includes(status);
 }
 
-// Resolves with the outcome of its task: copied, or cancelled with a warning that says why. A failure that may pass
-// throws, and the task is tried again: the way there or the upstream itself, a busy image queue, the storage or the
-// database. The failure of a fetch is the UpstreamError itself, which names what failed.
 export async function copyProviderPicture({
   userId,
   provider,

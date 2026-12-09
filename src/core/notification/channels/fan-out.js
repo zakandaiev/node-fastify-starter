@@ -26,7 +26,6 @@ import {
 
 const SIGNATURE = 'sendToSubscriptions(channelName, message, subscriptions, { row, expiresAt, deleteSubscription, providers })';
 
-// The failures a later attempt may get past: beside a device that took the message they are lost, not retried.
 const MISSED_KINDS = Object.freeze([CHANNEL_FAILURE.TEMPORARY, CHANNEL_FAILURE.UNKNOWN]);
 
 const DELETED_MESSAGE = 'A push subscription is deleted: its provider refused it for good';
@@ -46,9 +45,8 @@ function readKind(failures) {
     : CHANNEL_FAILURE.TEMPORARY;
 }
 
-// No device took the message: the row is cancelled once each refused it for good, each deleted with a line of the log or
-// a warning as it went, and retried otherwise. The reason holds each pair of a provider and its reason once, in order:
-// an outage gives the same reason on one device and on three, and the alerts of the row are deduped by it.
+// The alerts of the row are deduped by its reason, which holds each pair of a provider and its reason once, in order: an
+// outage gives the same reason on one device and on three.
 export class FanOutError extends Error {
   constructor(channelName, failures) {
     const providers = new Set(failures.map((failure) => failure.provider));
@@ -138,7 +136,6 @@ async function sendToSubscription(fanOut, subscription) {
   }
 }
 
-// Each way a device failed beside one that took the message, once: an outage on three devices of a user is one alert.
 function alertMissedDevices(row, failures) {
   const missed = failures.filter((failure) => MISSED_KINDS.includes(failure.kind));
 

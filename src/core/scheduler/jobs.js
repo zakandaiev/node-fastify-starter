@@ -14,7 +14,6 @@ import { runBatches } from '#utils/async.js';
 const ROW_CLEANUP_SETTINGS = Object.freeze(['batchSize', 'maxBatches', 'keepFor']);
 const FILE_CLEANUP_SETTINGS = Object.freeze(['batchSize', 'maxBatches', 'minAge']);
 
-// A cleanup of rows that end with a row of another table, as a device ends with its session: none is kept past its end.
 const ENDED_ROW_CLEANUP_SETTINGS = Object.freeze(['batchSize', 'maxBatches']);
 
 const CANARY_OFF_REASON = 'no alert channel has its settings (APP_ALERT_*)';

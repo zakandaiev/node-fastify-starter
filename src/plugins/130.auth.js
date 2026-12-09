@@ -5,9 +5,8 @@ import { AUTH_DECORATOR } from '#core/schema/route.js';
 import fp from 'fastify-plugin';
 
 // Behind the onRequest hooks of the route, of its folder and of the plugins before this one, such as the limiter: a
-// request without a token is counted too, and none of those hooks reads request.user. The guard of scopes and the
-// captcha guard come after it. The list is a new one: its author may share theirs between routes. Every route but one
-// that takes a key answers a key as a token nobody can use.
+// request without a token is counted too, and none of those hooks reads request.user. The list is a new one: its
+// author may share theirs between routes.
 function guardRoute(routeOptions) {
   const { security } = routeOptions;
 

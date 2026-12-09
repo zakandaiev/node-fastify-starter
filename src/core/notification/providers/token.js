@@ -25,7 +25,6 @@ import {
 
 const SECONDS_UNIT = 's';
 
-// The grant itself refused: the credentials need a person.
 const CREDENTIALS_REFUSED_STATUSES = Object.freeze([HTTP_STATUS.BAD_REQUEST, HTTP_STATUS.UNAUTHORIZED]);
 
 // expires_in is only RECOMMENDED by RFC 6749 §5.1.
@@ -89,8 +88,6 @@ export async function fetchProviderToken(request, config) {
   return { token: parsed.access_token, expiresInMs: readTokenLifeMs(parsed.expires_in, config) };
 }
 
-// One token for each set of settings, which fetchToken(settings, config) gets: a process that sends for one account of
-// a provider keeps one token of it.
 export function createTokenCaches(fetchToken) {
   if (!isFunction(fetchToken)) {
     throw new TypeError('createTokenCaches(fetchToken) requires a function of the settings and the config that fetches a token');
@@ -117,8 +114,7 @@ export function isTokenFailure(error, service) {
     : findUpstreamError(error)?.service === service;
 }
 
-// A token call carries no message: past a refused grant, whatever became of it, even a deadline, the next provider may
-// send the message at once.
+// A token call carries no message: even past its deadline the next provider may send the message at once.
 export function classifyTokenFailure(error) {
   if (error instanceof ProviderRefusal) {
     return CREDENTIALS_REFUSED_STATUSES.includes(error.status)

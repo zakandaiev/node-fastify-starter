@@ -4,7 +4,8 @@
 
 Protections hold when:
 
-- a browser [frontend](FRONTEND.md) of the same site, `https://<APP_HOST>`, calls `/api` with its cookies;
+- a browser [frontend](FRONTEND.md) of the same site, on `https://<APP_HOST>` or on another host (`APP_SITE_HOST`),
+  calls `/api` with its cookies; two hosts of a platform's domain, such as `*.vercel.app`, are two sites;
 - an [edge proxy](#the-edge-proxy) ends TLS, names the client and limits what the app does not;
 - MariaDB and Redis sit on a private network that only the app reaches;
 - `APP_MODE=prod`, the default.
@@ -17,12 +18,14 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
 
 - **[Tokens](GUIDE.md#91-tokens-and-their-transport):** httpOnly, host-only, `SameSite=Lax` cookies, `Secure` with
   `APP_PROTOCOL=https`: access for 10 minutes on `/api`, refresh for 30 days on its route; HS256; only a hash of the
-  refresh token is stored. A [native app](GUIDE.md#99-native-apps) gets the pair in a JSON body, never in a URL: its
-  deep link carries a code of a minute, bound to its PKCE challenge, which only a listed deep link receives.
+  refresh token is stored. The [markers](GUIDE.md#92-marker-cookies) hold no secret: with a frontend on another host
+  (`APP_SITE_HOST`) they take the domain both hosts share, and every host under it reads, writes and deletes them. A
+  [native app](GUIDE.md#99-native-apps) gets the pair in a JSON body, never in a URL: its deep link carries a code of a
+  minute, bound to its PKCE challenge, which only a listed deep link receives.
 - **[CSRF and CORS](GUIDE.md#11-guards-in-one-line):** a `POST`, `PUT`, `PATCH`, `DELETE` or WebSocket upgrade from an
-  `Origin` outside the app's, `APP_CORS_ORIGINS` and the route's `security.crossSiteOrigins` is `403`; CORS serves the
-  first two alone: only origins you serve, never a dev server in production. Keep every `GET` but a sign-in free of
-  writes; a socket's messages may write, as its upgrade is checked.
+  `Origin` outside those of `APP_HOST`, `APP_SITE_HOST`, `APP_CORS_ORIGINS` and the route's `security.crossSiteOrigins`
+  is `403`; CORS serves the first three alone: only origins you serve, never a dev server in production. Keep every
+  `GET` but a sign-in free of writes; a socket's messages may write, as its upgrade is checked.
 - **[Refresh](GUIDE.md#94-refresh-theft-and-races):** rotates the token; a replaced one used again revokes the session
   as a theft, with an alert. A session lasts 30 days idle, 90 at most, up to 5 per user.
 - **[Revocation](GUIDE.md#93-revocation-at-once):** a sign-out, block or deletion acts on the next request and closes
@@ -40,7 +43,8 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
 - **[API keys](GUIDE.md#910-api-keys):** only a SHA-256 is stored, the key is shown once; it works only on routes with
   `security.apiKey`, never on the account, the sessions or its own routes; it holds the action codes it was made with
   that its owner still holds, also as the ceiling of a change of users or groups. Deleting it refuses it at once in its
-  process, within 2 s in the others; blocking the owner deletes their keys.
+  process, within 2 s in the others; blocking the owner deletes their keys, so an unblock brings back none made while
+  the account was in other hands.
 - **[Rights](GUIDE.md#10-authorization-groups-and-scopes):** scopes are checked before the body; a change of users or
   groups judges its actor by the database, and nobody grants what they do not hold; another user's object is `404`.
   Reads trust the token up to 10 minutes: block a user to cut access at once. A
@@ -100,8 +104,10 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
 ### Login CSRF through a planted flow cookie
 
 A sibling subdomain or a forged HTTP answer can plant the attacker's `oauthState`, or `accessToken` on a longer path
-such as `/api/v1`, and sign the victim into the attacker's account. **Do:** keep content you do not control off the
-parent domain and its subdomains; send HSTS with `includeSubDomains` from the parent domain; show who is signed in.
+such as `/api/v1`, and sign the victim into the attacker's account. A frontend on another host (`APP_SITE_HOST`) can do
+so too, as can a script injected into it; the HSTS of the API covers its own host and subdomains alone. **Do:** keep
+content you do not control off the parent domain and its subdomains; send HSTS with `includeSubDomains` from the parent
+domain; show who is signed in.
 
 ### Login CSRF through the Mini App of another bot
 
@@ -348,11 +354,13 @@ those subscriptions at its next push, and each page subscribes again at its next
 Logs and alerts never carry:
 
 - the query and fragment of a URL, where OAuth codes ride;
-- headers, `Cookie` and `Authorization` included, and bodies of requests and upstream calls, a frontend report aside;
+- headers, `Cookie` and `Authorization` included, and bodies of requests and upstream calls; a frontend report goes by
+  its named fields alone;
 - the value of a key that `src/utils/sensitive.js` takes for a secret (`token`, `secret`, `key`, `pass`…), in errors
   and audit `meta` too;
 - SQL values at `info`;
-- the credentials, query values and named `secrets` of an upstream address;
+- the credentials, query values and named `secrets` of an upstream address, and the path and subdomains of one that
+  came from outside, such as the picture of a provider: its site alone;
 - a phone number, a chat id of Telegram, a push token or endpoint, or the text of a message: a provider's error names
   its HTTP status and code alone, a report its row, a push its device by id, the limiter a Telegram user by an HMAC of
   their id.

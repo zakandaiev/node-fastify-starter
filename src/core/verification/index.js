@@ -48,7 +48,6 @@ function toPhone(value) {
   return normalizePhone(value, { isInternational: true });
 }
 
-// What each type of contact is checked, counted and sent by. Another type is one more record here.
 const CONTACT_TYPES = Object.freeze({
   [CONTACT_TYPE.EMAIL]: Object.freeze({
     normalize: toValidEmail,
@@ -75,7 +74,6 @@ const HASH_SEPARATOR = ':';
 const CODE_KEY_PREFIX = 'verification-code:';
 const CODE_REGEXP = new RegExp(`^[0-9]{${VERIFICATION_CODE_LENGTH}}$`);
 
-// A countdown that may be over: 0 seconds, where a Retry-After takes at least one.
 const COUNTDOWN = Object.freeze({ min: 0 });
 
 const OUTCOME = Object.freeze({
@@ -109,7 +107,6 @@ const USER_COUNT_SQL = `
   WHERE user_id = :userId AND created_at > CURRENT_TIMESTAMP(3) - INTERVAL :windowMicroseconds MICROSECOND
 `;
 
-// Through the index of the moment, as the cleanup reads: the codes of every user within the window, of one type.
 const TYPE_COUNT_SQL = `
   SELECT COUNT(*) AS count,
     TIMESTAMPDIFF(MICROSECOND, CURRENT_TIMESTAMP(3), MIN(created_at) + INTERVAL :windowMicroseconds MICROSECOND) AS wait_microseconds
@@ -155,7 +152,6 @@ const TAKE_OLD_SQL = `
 
 const DELIVERY_SQL = 'SELECT status, delivered_at, undelivered_at FROM notifications WHERE dedup_key = :dedupKey AND user_id = :userId';
 
-// At the start: a setting nobody can read would only show itself on the first code.
 export function assertVerificationConfig(config) {
   const { verification } = config ?? {};
 
@@ -221,7 +217,6 @@ function toCountdown(microseconds) {
   return convertMsToWholeSeconds(convertMicrosecondsToMs(microseconds), COUNTDOWN);
 }
 
-// The cap of a contact type, carried by the refusal it caused to the caller, who tells it once its transaction is over.
 export class VerificationCapError extends Error {
   constructor({ contactType, limit }) {
     super(TYPE_CAP_MESSAGE);
@@ -294,7 +289,7 @@ async function readTypeWait(contactType, verification) {
 }
 
 // For the caller of sendVerificationCode(), after its transaction: an alert never runs inside one, and a refusal commits
-// nothing whose afterCommit() would tell it. Told without waiting for the channels: the user waits for the answer.
+// nothing whose afterCommit() would tell it.
 export async function alertVerificationCap(error) {
   const cap = error?.cause;
 
@@ -345,7 +340,6 @@ async function assertMayIssue({
   return true;
 }
 
-// The soonest moment a next code may go: the cooldown of the live one, as the answers count it, and the daily cap.
 async function readResendIn(userId, live, { verification }) {
   const cooldown = live
     ? Math.max(0, convertStringToMicroseconds(verification.cooldown) - live.ageMicroseconds)
@@ -359,7 +353,6 @@ function toMessageDedupKey(codeId, kind) {
   return toChannelDedupKey(`${CODE_KEY_PREFIX}${codeId}`, kind.channel);
 }
 
-// A report of the provider outranks the status: a message it took may still fail to reach the phone.
 function readDeliveryState(row) {
   if (row.undeliveredAt !== null) {
     return DELIVERY_STATE.UNDELIVERABLE;
@@ -417,7 +410,6 @@ async function insertCode({
   return { id, expiresAt: toUtcIso(expiresAt) };
 }
 
-// A message of a code nobody can type any more goes no more, but for the attempt a worker already holds: an SMS is paid for.
 async function retireCodes(live, kind) {
   await writeRows(RETIRE_SQL, { ids: live.map((row) => row.id) });
 
@@ -427,7 +419,6 @@ async function retireCodes(live, kind) {
   }));
 }
 
-// The message commits with its code or neither does: a code nobody was sent would hold the cooldown.
 async function sendCode(inserted, {
   userId,
   kind,
@@ -453,7 +444,7 @@ async function sendCode(inserted, {
   return written;
 }
 
-// A new code of a contact type ends the one before it; the code itself never leaves this function but in its message.
+// The code never leaves this function but in its message.
 export async function sendVerificationCode({ userId, contactType, address } = {}) {
   const signature = 'sendVerificationCode({ userId, contactType, address })';
 
@@ -505,7 +496,6 @@ export async function sendVerificationCode({ userId, contactType, address } = {}
   return { expiresIn, resendIn };
 }
 
-// The code that may be typed now, or null: no code, or it has expired, been used up or confirmed its address.
 export async function readVerificationCode({ userId, contactType } = {}) {
   const signature = 'readVerificationCode({ userId, contactType })';
 
@@ -549,8 +539,7 @@ async function checkCode({
 }
 
 // A transaction of its own, never the caller's: a wrong code is counted by its commit, and a caller that threw inside its
-// own transaction would roll the count back. onConfirmed(user) writes what the code confirms in the same transaction;
-// a throw of it rolls the confirmation back too, and the code stays live.
+// own transaction would roll the count back.
 export async function confirmVerificationCode({
   userId,
   contactType,

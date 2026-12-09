@@ -44,14 +44,10 @@ const RECORD_TTL_MS = 60_000;
 // The clock of the Redis container steps back by seconds: a TTL is read with room on either side.
 const TTL_TOLERANCE_MS = 5000;
 
-// A resend has no line of its own: a line it would write comes well within this.
 const RESEND_MS = 300;
 
-// A command that hangs gives up soon, and so does the connection it hangs on.
 const IMPATIENT = Object.freeze({ commandTimeout: '0.2s', socketTimeout: '0.2s', ...FAST_RECONNECT });
 
-// A lease that runs out within a test: above twice the shortest transaction deadline the database config takes, which no
-// route here waits for.
 const SHORT_LEASE = Object.freeze({ idempotency: { lease: '2.5s' }, db: { transactionTimeout: '1.1s', lockWaitTimeout: '1s' } });
 
 // The lease, and a step back of the clock of Redis on top of it.
@@ -94,7 +90,6 @@ async function failSlowly(state, request) {
   throw new Error('The run fails');
 }
 
-// The first run waits and fails, any later one answers at once.
 async function failFirst(state, request, reply) {
   state.calls.push(request.id);
 
@@ -119,12 +114,10 @@ function declareRoutes(fastify, state) {
   ].forEach(([url, handler]) => fastify.post(url, { security }, handler.bind(null, state)));
 }
 
-// Under the prefix of the file, so the keys go with it, and apart for each test.
 function createAppPrefix() {
   return `${testRedis.keyPrefix}${uuidv7()}:`;
 }
 
-// The database is down: Redis alone tells a session is alive, and the memory of the process once it has.
 async function openApp(t, {
   keyPrefix = createAppPrefix(),
   env = {},
@@ -207,7 +200,6 @@ function readCode(response) {
   return [response.statusCode, response.json().code];
 }
 
-// Redis through a proxy the test cuts, beside a process that reaches it directly, both on one prefix.
 async function openCutAndDirect(t, redis = IMPATIENT) {
   const proxy = await createTcpProxy(t, getServiceAddress('redis'));
   const cut = await openApp(t, { env: proxy.env, redis });
@@ -228,7 +220,6 @@ function isStore(bytes) {
   return bytes.includes(STORE_MARK);
 }
 
-// New connections wait and the old ones go: the client is down until the test thaws the proxy.
 function takeRedisAway(proxy) {
   proxy.freeze();
   proxy.kill();

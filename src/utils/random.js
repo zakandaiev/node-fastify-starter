@@ -31,7 +31,6 @@ export function randomInt(min, max) {
   return min + cryptoRandomInt(max - min + 1);
 }
 
-// The share of a value spread() may move it by, either way: at least 0 and below 1, so the result keeps its sign.
 export function isSpreadRatio(ratio) {
   return isNumber(ratio) && ratio >= 0 && ratio < 1;
 }

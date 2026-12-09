@@ -17,7 +17,6 @@ function measureLength(text) {
   return text.length;
 }
 
-// As a code entity of Telegram counts once escaped: a backtick and a backslash take two characters each.
 function measureEscaped(text) {
   return text.length + (text.match(ESCAPED_REGEXP)?.length ?? 0);
 }

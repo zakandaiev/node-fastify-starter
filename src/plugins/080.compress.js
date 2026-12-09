@@ -24,8 +24,6 @@ function sendHeadLast(routeOptions) {
   return true;
 }
 
-// Answers only: a browser never compresses what it sends, and a decoder of request bodies would be one more parser
-// that anyone can reach.
 async function useCompress(fastify) {
   await fastify.register(fastifyCompress, {
     encodings: ENCODINGS,

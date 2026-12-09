@@ -16,7 +16,6 @@ import net from 'node:net';
 import { describe, test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
-// A lost connectTimeout would leave the test waiting for the default of the driver: the limit fails it instead.
 const SILENT_SERVER_TEST_TIMEOUT_MS = 5000;
 
 const LOOPBACK = '127.0.0.1';
@@ -32,7 +31,6 @@ const SERVER = Object.freeze({
   sqlMode: 'IGNORE_SPACE,STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION',
 });
 
-// The pool opens no connection until it is asked for one: what is tested here never asks.
 function createDriver(t, overrides = {}, env = {}) {
   const driver = createMariadbDriver({ ...createTestConfig({ env }).db, ...overrides });
 
@@ -395,7 +393,7 @@ describe('createMariadbDriver', () => {
       verifyTimeout,
     });
 
-    // The connection still being opened fails the close as well: the close is not what this test is about.
+    // The connection still being opened fails the close as well.
     t.after(() => Promise.allSettled([driver.close()]));
 
     const { result: error, durationMs } = await timeIt(() => rejectionOf(driver.verify()));

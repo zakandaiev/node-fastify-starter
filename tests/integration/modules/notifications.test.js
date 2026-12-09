@@ -76,7 +76,7 @@ const INBOX_INDEX = 'idx_notifications_inbox';
 const PRIMARY_INDEX = 'PRIMARY';
 const QUERY_VALUES_MESSAGE = 'Database query with its values';
 
-// Rows enough for the server to read the range of one user, as it would in a table of many, and the page of the plan.
+// Rows enough for the server to read the range of one user, as it would in a table of many.
 const ANALYZED_ROWS = 40;
 const ANALYZED_LIMIT = 5;
 const PAGE_HEAD = 'SELECT * FROM (';
@@ -101,7 +101,6 @@ const CHANNELS_SQL = `
   WHERE id = :id
 `;
 
-// Nothing is sent: the settings of SMTP, of the SMS providers and of the bot only turn their channels on.
 const CHANNELS_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
@@ -113,11 +112,9 @@ const CHANNELS_ENV = Object.freeze({
 const VERIFIED_AT = new Date('2026-11-19T10:00:00.000Z');
 const BLOCKED_AT = new Date('2026-11-20T08:00:00.000Z');
 
-// A number of the country of config.notification.sms.callingCodes, and one of a country the list leaves out.
 const PHONE = '+380671234567';
 const FOREIGN_PHONE = '+12025550123';
 
-// The ids of private chats, which are the ids of their Telegram users: one chat belongs to one account.
 const CHAT_IDS = Object.freeze([7123456789, 7123456790, 7123456791]);
 
 const INBOX = freezeDeep({
@@ -142,8 +139,8 @@ function insertAll(userId, rows) {
   return mapSeries(rows, (row) => insertNotification(userId, row));
 }
 
-// Each row gets a later moment than the one before: DEFAULT CURRENT_TIMESTAMP(3) reads the clock of the database,
-// which steps back, so a row inserted later could come out older.
+// DEFAULT CURRENT_TIMESTAMP(3) reads the clock of the database, which steps back: a row inserted later could come
+// out older.
 async function insertInOrder(userId, rows) {
   const ids = await insertAll(userId, rows);
 
@@ -178,8 +175,6 @@ function listChannels(app, userId) {
   return runInApp(app, () => listNotificationChannels(userId));
 }
 
-// A user with the contacts a code has confirmed, the chat a deep link has linked, a bot they may have blocked there, and the
-// flags of the channels they have set.
 async function insertChannelUser(app, {
   isEmailConfirmed = false,
   phone = null,
@@ -224,7 +219,6 @@ function settingOf(channel, { isMuted = false, isReachable = true } = {}) {
   };
 }
 
-// What the service gives for a row: its moments as the driver reads them, its web message rendered for the user.
 function describeNotification(row, { locale = null, timezone = null } = {}) {
   const message = runInApp(fastify, () => renderNotification({
     type: row.type,
@@ -246,7 +240,6 @@ function describeNotification(row, { locale = null, timezone = null } = {}) {
   };
 }
 
-// The tables of a plan of ANALYZE FORMAT=JSON, at any depth: a derived table the server did not merge is one of them.
 function findTables(node) {
   if (isArray(node)) {
     return node.flatMap((item) => findTables(item));
@@ -267,7 +260,6 @@ function idRefusal(signature, what) {
   return `${signature} requires the UUID of ${what}`;
 }
 
-// Each call with an id that is wrong, and the message of its refusal.
 function listWrongCalls(userId) {
   const id = uuidv7();
   const wrongIds = [undefined, null, '', 'user-1', 42, id.toUpperCase(), { id }, [id]];
@@ -551,8 +543,6 @@ describe('the service of notifications', { skip: testRedis.skip || testDb.skip }
     assertAppError(await rejectionOf(listChannels(fastify, userId)), REFUSAL.UNAUTHENTICATED);
   });
 
-  // A table of one row is enough for the server to pick another index by itself: that of the ready rows, which spans the
-  // rows of every user.
   test('reads the unread rows of the user through the index of the inbox and marks them by the primary key, as the statements name', async (t) => {
     const sink = createLogSink();
     const logged = testDb.open({ logger: { level: 'debug', stream: sink.stream } }, t);

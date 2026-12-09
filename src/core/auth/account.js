@@ -92,9 +92,6 @@ function assertClient(client, signature) {
   }
 }
 
-// Normalized once more where it is written, whoever mapped it: a user holds a valid name or none, an email in the form
-// it is searched by, and an avatar copied from an address over TLS alone. The claims become JSON here, before any
-// statement: a value JSON cannot take fails first.
 function readProfile(profile, signature) {
   const isProfile = isObject(profile)
     && isNonEmptyString(profile.subject)
@@ -118,8 +115,6 @@ function readProfile(profile, signature) {
   };
 }
 
-// The grant a provider issued at this sign-in, which is revoked once the user is deleted: { clientId, refreshToken },
-// or null for none.
 function readGrant(grant, signature) {
   const isGrant = grant === null
     || (isObject(grant) && isNonEmptyString(grant.clientId) && isNonEmptyString(grant.refreshToken));
@@ -208,8 +203,6 @@ function toIdentityFields(profile, now) {
   };
 }
 
-// The last token of each client stays: the site and an app each hold a grant of their own, revoked by its own client.
-// A sign-in without a grant leaves the tokens as they are.
 async function keepGrant(identity, { grant }) {
   if (grant !== null) {
     await upsert(TABLE.PROVIDER_TOKENS, {
@@ -249,8 +242,6 @@ async function touchIdentity(identity, userId, flow) {
   return keepGrant(touched, flow);
 }
 
-// A new identity brings the picture of its profile to an empty avatar alone, as a provider fills an empty name, and a
-// worker copies it after the commit: a sign-in of an identity the user has brings none, and a removed avatar stays so.
 async function enqueuePicture(user, identity, { provider, profile }) {
   if (user.avatarKey !== null || profile.pictureUrl === null || provider.pictureHosts === undefined) {
     return null;
@@ -274,7 +265,6 @@ function notifyWelcome(user) {
   });
 }
 
-// The address of the request, as the audit of the link records it.
 function notifyLink(user, identity, { provider, request, now }) {
   return notify({
     to: { userId: user.id },
@@ -299,7 +289,6 @@ async function recordLink(user, identity, flow, reason) {
   return enqueuePicture(user, identity, flow);
 }
 
-// A provider fills what is empty and changes nothing the user has, and marks verified the email the user holds.
 function readEmptyFields(user, profile, now) {
   const isOwnEmailVerified = profile.isEmailVerified && user.email === profile.email && user.emailVerifiedAt === null;
 
@@ -316,7 +305,6 @@ function readEmptyFields(user, profile, now) {
   });
 }
 
-// In a savepoint of its own: another user may hold the address, and then the email stays empty and the rest goes on.
 async function fillEmail(user, { profile, now }) {
   try {
     return await withTransaction(() => updateUser(user, { email: profile.email, emailVerifiedAt: now }));
@@ -345,8 +333,6 @@ async function hasConfirmingIdentity(userId, emails) {
   return (await readRow(LISTED_IDENTITY_SQL, { userId, emails })) !== null;
 }
 
-// An address of the admin list stays off a row until a provider identity of that row confirms it: the grant of the admin
-// group waits for that identity, and a row that held the address without it would keep the admin out of a merge.
 export async function isListedEmailUnconfirmed({ userId, email } = {}) {
   if (!isUuid(userId) || !(email === null || isNonEmptyString(email))) {
     throw new TypeError('isListedEmailUnconfirmed({ userId, email }) requires the id of a user and an email or null');
@@ -356,7 +342,7 @@ export async function isListedEmailUnconfirmed({ userId, email } = {}) {
 }
 
 // A provider vouches for the address, not a manager: one may set an address before it is listed, and the list would then
-// hand full access to their own account. Dev mode trusts its caller with the address.
+// hand full access to their own account.
 async function isListedAdmin(user, { isTrusted }) {
   if (user.emailVerifiedAt === null || !isListedEmail(user.email)) {
     return false;
@@ -365,9 +351,6 @@ async function isListedAdmin(user, { isTrusted }) {
   return isTrusted || hasConfirmingIdentity(user.id, [user.email]);
 }
 
-// Whom a sign-in makes an admin through APP_ADMIN_EMAILS holds full access already: an address of the list on the row,
-// confirmed or not, as the provider of its owner confirms it; or, while the row has none, a confirmed one of their
-// identities, whose address the sign-in copies onto the row.
 export async function isAdminCandidate(user) {
   if (!isObject(user) || !isUuid(user.id) || !(user.email === null || isNonEmptyString(user.email))) {
     throw new TypeError('isAdminCandidate(user) requires the row of a user { id, email }');
@@ -386,8 +369,6 @@ export async function isAdminCandidate(user) {
   return hasConfirmingIdentity(user.id, adminEmails);
 }
 
-// Granted by nobody: writeAudit() takes the actor from request.user, which the routes of signing in never set. The
-// row of the user is locked by then.
 async function grantListedAdmin(user, request, { isTrusted = false } = {}) {
   if (!(await isListedAdmin(user, { isTrusted }))) {
     return false;
@@ -417,7 +398,7 @@ async function signInByIdentity(identity, flow) {
 }
 
 // Merged only when both sides have verified the email: an account that holds it unverified may be of someone who typed
-// that address, and the merge would let its owner in there. The refusal comes before any write.
+// that address, and the merge would let its owner in there.
 async function mergeByEmail(owner, flow) {
   if (owner.emailVerifiedAt === null) {
     throw new AppError(ERROR_CODE.CONTACT_TAKEN);
@@ -463,9 +444,8 @@ async function findAccount(flow) {
     : mergeByEmail(owner, flow);
 }
 
-// An email the provider has not verified stays on the identity: it neither finds an account nor reaches one. The last
-// step hands the sign-in over inside the transaction, which may run more than once: what the committed run gave is what
-// comes back.
+// The last step hands the sign-in over inside the transaction, which may run more than once: what the committed run gave
+// is what comes back.
 function signInByProfile({
   providerId,
   profile,
@@ -511,8 +491,6 @@ export async function signInWithProvider({
   }, signature, (user) => createSession({ userId: user.id, client }));
 }
 
-// The sign-in of a native app ends in a code its deep link carries, which the app exchanges for its session: the session
-// is made there, for the client of the exchange.
 export async function signInForNativeApp({
   providerId,
   profile,
@@ -534,7 +512,6 @@ export async function signInForNativeApp({
   }, signature, (user) => issueSignInCode({ userId: user.id, codeChallenge }));
 }
 
-// Several identities of one provider may belong to one user: each is an account of its own there.
 async function linkIdentity(user, flow) {
   const identity = await findIdentity(flow.providerId, flow.profile.subject);
 
@@ -604,8 +581,7 @@ async function registerByEmail(email) {
   return user;
 }
 
-// The sign-in of dev mode: it trusts its caller with the email, which nothing proves here. A user that is not there
-// yet is made with the email verified.
+// The sign-in of dev mode: it trusts its caller with the email, which nothing proves here.
 export async function signInWithEmail({ email, client, request } = {}) {
   const signature = 'signInWithEmail({ email, client, request })';
 

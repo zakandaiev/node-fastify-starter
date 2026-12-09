@@ -53,7 +53,6 @@ const UNDELIVERABLE = NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE;
 const LINKED_PAYLOAD = Object.freeze({ providerName: 'Google', ip: '203.0.113.7', linkedAt: '2026-11-28T10:15:00.000Z' });
 const UNLINKED_PAYLOAD = Object.freeze({ unlinkedAt: '2026-12-01T10:15:00.000Z' });
 
-// The last write to the row of every user of these tests, long before the test: a write of the test moves it on.
 const CHANGED_AT = new Date('2026-11-01T09:00:00.000Z');
 
 const PRIVATE_CHAT = 'private';
@@ -61,7 +60,6 @@ const MEMBER_STATUS = Object.freeze({ KICKED: 'kicked', MEMBER: 'member' });
 
 const UTC = 'UTC';
 
-// Far below the 20s of the app: a send that hangs fails its test in seconds.
 const SEND_TIMEOUT = '5s';
 
 const WORKER = Object.freeze({
@@ -73,7 +71,6 @@ const WORKER = Object.freeze({
   stuckAfter: '15m',
 });
 
-// One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each.
 const SHORT_DEDUPE = '0.001s';
 
 const NOTHING_DONE = Object.freeze({
@@ -90,8 +87,6 @@ const NO_RECIPIENT_REASON = 'no-recipient';
 const RECIPIENT_MESSAGE = 'The recipient refused the notification: it is cancelled, the same message would be refused again';
 const ALERT_FIELDS = Object.freeze(['message', 'table', 'id', 'type', 'channel', 'provider', 'reason', 'attempts']);
 
-// Private chats of users of Telegram: the id of each is the id of its user, one chat for each account. Updates are
-// counted as Telegram counts them.
 const counters = { chatId: 5550001000, updateId: 916000000 };
 
 if (!testDb.skip) {
@@ -105,7 +100,6 @@ function nextChatId() {
   return counters.chatId;
 }
 
-// The update the webhook gets when the user blocks the bot in the chat ("kicked") or unblocks it ("member").
 function memberUpdateOf(user, status) {
   counters.updateId += 1;
 
@@ -119,13 +113,10 @@ function memberUpdateOf(user, status) {
   };
 }
 
-// As the server takes an update: in a context of its own, not in the one of the worker.
 function takeUpdate(update) {
   return testDb.run(() => takeTelegramUpdate(update));
 }
 
-// The context of a worker: the pool of the test database, the bot of the receiver of the test, the alerts to a receiver
-// of their own or nowhere.
 function openWorker(t, { receiver, alerts = null }) {
   return testDb.open({
     env: { ...alerts?.env.webhook },
@@ -135,7 +126,6 @@ function openWorker(t, { receiver, alerts = null }) {
   }, t);
 }
 
-// A user whose chat a deep link linked; "isBlocked", one who has blocked the bot since.
 async function insertLinkedUser({ isBlocked = false } = {}) {
   const user = { id: uuidv7(), email: `${uuidv7()}@mail.test`, chatId: nextChatId() };
 
@@ -157,7 +147,6 @@ function notifyIn(worker, user) {
   })));
 }
 
-// The notice of a chat a change has left, told at the address of that chat.
 function notifyUnlinkedIn(worker, user, { type = UNLINKED, telegramChatId }) {
   return worker.run(() => withTransaction(() => notify({
     to: { userId: user.id, telegramChatId },
@@ -167,7 +156,6 @@ function notifyUnlinkedIn(worker, user, { type = UNLINKED, telegramChatId }) {
   })));
 }
 
-// The id of the telegram row the notification has got.
 async function notifyChat(worker, user) {
   const row = (await notifyIn(worker, user)).find((item) => item.channel === TELEGRAM);
 
@@ -176,7 +164,6 @@ async function notifyChat(worker, user) {
   return row.id;
 }
 
-// The users of these tests choose no language: the worker writes in the default one.
 function renderTelegram(worker, type = LINKED, payload = LINKED_PAYLOAD) {
   return worker.run(() => renderNotification({
     type,
@@ -207,7 +194,6 @@ function markBlocked(user) {
   return testDb.readRows('UPDATE users SET telegram_undeliverable_at = CURRENT_TIMESTAMP(3) WHERE id = :id', { id: user.id });
 }
 
-// The notices of the inbox a new mark writes.
 async function readNotices(user) {
   const rows = await testDb.readRows('SELECT channel, status, payload FROM notifications WHERE user_id = :userId AND type = :type ORDER BY id', {
     userId: user.id,
@@ -228,7 +214,6 @@ function readUserIn(worker, userId) {
   return worker.run(() => findNotifiedUser(userId));
 }
 
-// As the drain marks a refusal: with the user as it read them for the send, given or read just before.
 async function markRefusedIn(worker, userId, recipient, user = null) {
   const read = user ?? await readUserIn(worker, userId);
 

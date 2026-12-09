@@ -33,7 +33,6 @@ function toFormField() {
   return { const: null };
 }
 
-// What Swagger UI shows a file picker for.
 function toDocumentedField(field) {
   const file = { type: 'string', format: 'binary' };
 
@@ -82,8 +81,6 @@ function addFields(body, fields, toField) {
   };
 }
 
-// The body of the route, the default one included, in both forms a client may send it in: the files ride in the form
-// alone. The documented form names each file as binary; the validated one takes only null in its place.
 export function withFileFields(routeSchema, fileOptions, { isDocumented = false } = {}) {
   if (!isObject(routeSchema) || !isObject(fileOptions?.fields)) {
     throw new TypeError(`${SIGNATURE} requires the schema object of a route and the result of readFileOptions()`);

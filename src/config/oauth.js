@@ -7,8 +7,6 @@ import { freezeDeep } from '#utils/object.js';
 const CREDENTIAL_PREFIX = 'APP_OAUTH_';
 const APPLE_ISSUER = 'https://appleid.apple.com';
 
-// What sets one provider apart from another lives in its record: another provider is one more record. A record is on
-// when env gives its client id with its secret, or with the key that signs one.
 const PROVIDERS = freezeDeep([
   {
     id: 'google',
@@ -30,8 +28,7 @@ const PROVIDERS = freezeDeep([
     // What the address of the picture and each of its redirects may name, a host with its subdomains.
     pictureHosts: ['googleusercontent.com'],
 
-    // The claim names a picture of 96 pixels, "=s96-c" at the end of its address: the copy asks for the size of the
-    // avatar first, and for the address of the claim when that fails.
+    // The claim names a picture of 96 pixels, "=s96-c" at the end of its address.
     pictureSize: { pattern: /=s\d+(?=(?:-[a-z0-9]+)*$)/.source, replacement: '=s{size}' },
   },
   {
@@ -73,7 +70,6 @@ const PROVIDERS = freezeDeep([
     isPkceSupported: false,
     clientAuthentication: CLIENT_AUTHENTICATION.POST,
 
-    // The client secret is a JWT the app signs with the key of its team, for the client of each call.
     clientSecretJwt: { audience: APPLE_ISSUER, ttl: '1h' },
     claims: {
       subject: 'sub',
@@ -84,13 +80,10 @@ const PROVIDERS = freezeDeep([
     // The name is no claim: Apple posts it once, at the first consent, as JSON in the form of the callback.
     formName: { field: 'user', firstName: 'name.firstName', lastName: 'name.lastName' },
 
-    // A deleted user's grant goes back to Apple, as the App Store asks of an app that offers Sign in with Apple.
     revocationUrl: `${APPLE_ISSUER}/auth/revoke`,
   },
 ]);
 
-// APP_OAUTH_<ID>_CLIENT_ID and APP_OAUTH_<ID>_CLIENT_SECRET, with the id in upper case and "_" in place of "-"; a record
-// that signs its client secret reads the team, the key and its id in place of the secret.
 export function toCredentialEnvNames(id) {
   const prefix = `${CREDENTIAL_PREFIX}${id.toUpperCase().replaceAll('-', '_')}`;
 
@@ -127,47 +120,36 @@ export function createOauthConfig(env) {
   return freezeDeep({
     providers: PROVIDERS.map((provider) => withCredentials(provider, env)),
 
-    // How long the cookies of one sign-in live: the time a user has at the provider.
     stateTtl: '10m',
 
-    // A call of the token endpoint, which the browser waits for on the callback.
     timeout: '10s',
 
-    // The most a worker waits for the picture of a provider it copies to an empty avatar, whatever addresses it tries.
     pictureTimeout: '5s',
 
-    // Paths of the site: where a sign-in ends without a target of its own, and where a failed one is told of.
+    // Paths of the site.
     successPath: '/',
     failurePath: '/auth/login',
 
     // The pages of signing in and out: a target inside them is refused, since after the sign-in it would end it or loop.
     signInSection: '/auth',
 
-    // The sign-in of a Telegram Mini App by its initData, on while the bot of the Telegram channel is set; null turns it
-    // off and keeps the bot for notifications alone. The token of that bot signs every initData.
+    // On while the bot of config.notification.telegram is set, whose token signs every initData.
     miniApp: {
-      // The record whose identities it signs in to: its subject is the Telegram id, which is all initData proves.
+      // The subject of its record is the Telegram id, which is all initData proves.
       providerId: 'telegram',
 
-      // The oldest auth_date taken, which is when the Mini App was opened: a longer window only lengthens the replay of
-      // an initData that has leaked.
+      // auth_date is when the Mini App was opened: a longer window only lengthens the replay of a leaked initData.
       maxAge: '1h',
 
-      // How far ahead of this clock an auth_date may be: it is set by the clock of Telegram.
       clockSkew: '1m',
     },
 
-    // The sign-in of a native app through the system browser, on while the list holds a deep link: the callback hands the
-    // finished sign-in to the deep link the app named, by a one-time code the app exchanges for its tokens.
     native: {
       redirectUris: unique(readEnvList(env.APP_NATIVE_REDIRECT_URIS)),
 
-      // How long the app has to exchange the code it got.
       codeTtl: '1m',
     },
 
-    // The sign-in of an app through the sheet of Sign in with Apple, on while env lists the bundle ids of the apps and the
-    // record has its key: the app hands over the authorization code of the sheet, which is exchanged as that app.
     appleNative: {
       providerId: 'apple',
       bundleIds: unique(readEnvList(env.APP_OAUTH_APPLE_BUNDLE_IDS)),

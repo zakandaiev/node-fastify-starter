@@ -9,7 +9,6 @@ const MINUTE_MS = convertStringToMs('1m');
 const EVERY_KEYS = Object.freeze(['every', 'offset']);
 const DAILY_KEYS = Object.freeze(['dailyAt']);
 
-// From 00:00 to 23:59: "24:00" would be the midnight of the next day.
 const DAILY_AT_REGEXP = /^(?<hours>[01]\d|2[0-3]):(?<minutes>[0-5]\d)$/;
 
 function hasOnlyKeys(schedule, required, keys) {
@@ -81,7 +80,6 @@ export function readSchedulePeriodMs(schedule) {
   return readParts(schedule, 'readSchedulePeriodMs(schedule)').periodMs;
 }
 
-// The slots of "every" count from 1970-01-01T00:00:00Z moved by the offset, those of "dailyAt" from each midnight.
 export function readSlotStart(schedule, nowMs) {
   const signature = 'readSlotStart(schedule, nowMs)';
   const { periodMs, offsetMs } = readParts(schedule, signature);

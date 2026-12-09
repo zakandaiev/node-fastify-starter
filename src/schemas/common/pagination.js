@@ -1,7 +1,7 @@
 import { PAGINATION } from '#config/pagination.js';
 import { freezeDeep } from '#utils/object.js';
 
-// The query fields of a list: the module is a source of createSchema() as an entity schema is.
+// A source of createSchema(), as an entity schema is.
 export const properties = freezeDeep({
   limit: {
     type: 'integer',

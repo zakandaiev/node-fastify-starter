@@ -5,7 +5,7 @@ import { isNonEmptyString, isString } from '#utils/type.js';
 const BEARER_SCHEME_REGEXP = /^Bearer(?:[ \t]|$)/i;
 const BEARER_REGEXP = /^Bearer[ \t]+(\S+)[ \t]*$/i;
 
-// Printable ASCII without a space: Node gives a header sent twice as its values joined with ", ".
+// No space: Node gives a header sent twice as its values joined with ", ".
 export const HEADER_TOKEN_REGEXP = /^[\x21-\x7e]+$/;
 
 const BASIC_SCHEME = 'Basic';
@@ -20,7 +20,6 @@ const UPGRADE_HEADER = 'upgrade';
 const GET_METHOD = 'GET';
 const WEBSOCKET_PROTOCOL = 'websocket';
 
-// What URL gives as the origin of an address it cannot place: file:, data:, a scheme it does not know.
 const OPAQUE_ORIGIN = 'null';
 
 export function isHeaderToken(value) {
@@ -32,8 +31,7 @@ export function hasBearerScheme(authorization) {
   return isString(authorization) && BEARER_SCHEME_REGEXP.test(authorization);
 }
 
-// RFC 6749 §2.3.1: each part is form-encoded first, so a ":" of the id cannot end it. A part of letters, digits and
-// "*-._" is the same either way, as the ids and secrets of most APIs are.
+// RFC 6749 §2.3.1: each part is form-encoded first, so a ":" of the id cannot end it.
 export function toBasicCredentials(id, secret) {
   if (!isNonEmptyString(id) || !isNonEmptyString(secret)) {
     throw new TypeError('toBasicCredentials(id, secret) requires an id and a secret, non-empty strings');
@@ -54,8 +52,8 @@ export function readBearerToken(authorization) {
   return token;
 }
 
-// One cookie, as setCookie() wrote it: of several pairs of one name the first counts. The others are not looked into:
-// a header of thousands of broken escapes, decoded whole, takes milliseconds.
+// Of several pairs of one name the first counts, and the others are not looked into: a header of thousands of broken
+// escapes, decoded whole, takes milliseconds.
 export function readCookie(header, name) {
   if (!isString(header)) {
     return null;
@@ -70,8 +68,7 @@ export function readCookie(header, name) {
 }
 
 // A browser that hides where a request comes from sends "Origin: null", and a sandboxed frame of any site can:
-// such a value names no origin, and an empty one is on no allow-list. As a browser writes it: the scheme and the host
-// in lower case, a default port left out.
+// such a value names no origin, and an empty one is on no allow-list.
 function readOrigin(value) {
   if (!URL.canParse(value)) {
     return '';
@@ -84,8 +81,6 @@ function readOrigin(value) {
     : origin;
 }
 
-// The origin of the Origin header, or of the Referer without one. Neither comes from a client that is not a browser:
-// null, not an origin.
 export function readRequestOrigin(headers) {
   const origin = headers?.[ORIGIN_HEADER];
 
@@ -100,8 +95,7 @@ export function readRequestOrigin(headers) {
     : null;
 }
 
-// The handshake ws takes: a GET with Upgrade "websocket" in any case. ws answers any other request that asks for an
-// upgrade with a raw 400 or 405.
+// The handshake ws takes: ws answers any other request that asks for an upgrade with a raw 400 or 405.
 export function isWebSocketUpgrade(request) {
   const upgrade = request?.headers?.[UPGRADE_HEADER];
 

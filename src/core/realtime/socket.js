@@ -36,8 +36,7 @@ function isOpen(state) {
   return state.socket.readyState === state.socket.OPEN;
 }
 
-// An end the server made: its close, a cut, or an end of the hub, which may come once the close of the peer is under
-// way. The close of the peer ends nothing: what the page sent before it still runs.
+// The close of the peer ends nothing: what the page sent before it still runs.
 function isEnding(state) {
   return state.sentClose !== null || state.isCut || state.isEnded;
 }
@@ -125,8 +124,7 @@ function sendFailure(state, id, failure) {
   return write(state, JSON.stringify({ type: SOCKET_FRAME_TYPE.ERROR, id, ...createFailureEnvelope(failure, state.request.id) }));
 }
 
-// As the error handler and the alert plugin take the failure of a request. The body is the data of the message: the
-// entries of a 422 and the column of a duplicate read their values there.
+// The body is the data of the message: the entries of a 422 and the column of a duplicate read their values there.
 function reportSocketFailure(state, error, body) {
   const failure = describeFailure(error, { server: state.request.server, body }, state.appConfig);
 
@@ -250,7 +248,6 @@ async function runClose(state) {
   return true;
 }
 
-// A failure of the kit itself: the message it ran would wait for its answer for ever.
 async function runJob(state, job) {
   try {
     await job();
@@ -262,7 +259,7 @@ async function runJob(state, job) {
   return true;
 }
 
-// One job at a time, in the order the messages came; the queue only takes jobs that never reject.
+// The queue only takes jobs that never reject.
 function enqueue(state, job) {
   state.queue(() => runJob(state, job));
 
@@ -320,8 +317,6 @@ function receive(state, data, isBinary) {
   return enqueue(state, () => runCountedMessage(state, frame));
 }
 
-// A push goes out unchecked, where a stream checks its session before each event: the beat after one asks, in a slot of
-// the limiter of the hub, as a stream reads. A 503 leaves the mark to the next beat.
 async function checkPushedSession(state) {
   try {
     const isAlive = await state.hub.limit(() => (isOpen(state) ? checkSession(state) : null));
@@ -351,7 +346,6 @@ function startPushCheck(state) {
   return true;
 }
 
-// The hub calls it synchronously: a pong missed since the last beat is a peer that is gone.
 function beat(state) {
   if (!isOpen(state)) {
     return false;
@@ -543,8 +537,6 @@ function openSocket(definition, socket, request) {
   return true;
 }
 
-// The handler of a route of websocket: true. What a handler returns is the reply to a message with an id; a message
-// without one is answered only when it fails.
 export function defineSocket(definition) {
   const prepared = prepareSocketDefinition(definition);
 

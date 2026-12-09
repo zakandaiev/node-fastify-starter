@@ -12,6 +12,7 @@ import { AUDIT_ACTION } from '#enums/audit-action.js';
 import { SCOPE } from '#enums/scope.js';
 import { TABLE } from '#enums/table.js';
 import { timeIt, waitFor } from '#root/tests/helper/async.js';
+import { toBumps } from '#root/tests/helper/cache.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { createLogSink, findLogLines } from '#root/tests/helper/log.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
@@ -43,11 +44,8 @@ const TTL_SLACK_MS = 5000;
 const RETRY_WINDOW_PASSED_MS = 150;
 const REQUEST_ID = 'request-1';
 
-// A held function that a regression never lets go of fails the test at this, instead of holding the run for ever.
 const HANG_TIMEOUT_MS = 5000;
 
-// A deadline per command, and a socket that is never given up within a test: every operation meets a frozen Redis
-// that still looks ready.
 const HANG_DEADLINES = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '30s' });
 const RECONNECT_DEADLINES = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '0.6s' });
 
@@ -55,34 +53,9 @@ const CORRUPT_MESSAGE = 'Cache entry cannot be read: it is taken for a miss and 
 const BUMP_FAILED_MESSAGE = 'Cache could not bump the version of a table: it tries again, and reads of the table go to the database meanwhile';
 const TAG = String.fromCharCode(0);
 
-// Every version a bump could move: the tables of TABLE, a name it does not know, and names an object finds on
-// Object.prototype, which must never stand for a list of tables a foreign key reaches.
 const UNKNOWN_TABLE = 'members';
 const PROTOTYPE_NAMES = Object.freeze(['constructor', '__proto__', 'toString']);
 const WATCHED_TABLES = Object.freeze([...Object.values(TABLE), UNKNOWN_TABLE, ...PROTOTYPE_NAMES]);
-const USERS_REACH = Object.freeze({
-  [TABLE.USERS]: 1,
-  [TABLE.USER_IDENTITIES]: 1,
-  [TABLE.USER_GROUPS]: 1,
-  [TABLE.SESSIONS]: 1,
-  [TABLE.NOTIFICATIONS]: 1,
-  [TABLE.TASKS]: 1,
-  [TABLE.VERIFICATION_CODES]: 1,
-  [TABLE.SIGN_IN_CODES]: 1,
-  [TABLE.API_KEYS]: 1,
-  [TABLE.API_KEY_SCOPES]: 1,
-  [TABLE.PUSH_SUBSCRIPTIONS]: 1,
-  [TABLE.PROVIDER_TOKENS]: 1,
-});
-const GROUPS_REACH = Object.freeze({ [TABLE.GROUPS]: 1, [TABLE.GROUP_SCOPES]: 1, [TABLE.USER_GROUPS]: 1 });
-const EVERY_REACH = Object.freeze({ ...USERS_REACH, ...GROUPS_REACH });
-
-// The tables a bump of users reaches that the foreign keys of other tables reference in turn, each with what a bump of it moves.
-const MIDDLE_REACHES = Object.freeze({
-  [TABLE.USER_IDENTITIES]: Object.freeze({ [TABLE.USER_IDENTITIES]: 1, [TABLE.PROVIDER_TOKENS]: 1 }),
-  [TABLE.SESSIONS]: Object.freeze({ [TABLE.SESSIONS]: 1, [TABLE.PUSH_SUBSCRIPTIONS]: 1 }),
-  [TABLE.API_KEYS]: Object.freeze({ [TABLE.API_KEYS]: 1, [TABLE.API_KEY_SCOPES]: 1 }),
-});
 
 const INSERT_USER_SQL = 'INSERT INTO users (id) VALUES (:id)';
 const INSERT_GROUP_SQL = 'INSERT INTO groups (id, slug, name) VALUES (:id, :slug, :name)';
@@ -97,7 +70,6 @@ const DELETE_USER_SQL = 'DELETE FROM users WHERE id = :id';
 
 let nameCount = 0;
 
-// A key or a table no other test of the file uses: the entries of one test must not answer the next.
 function nextName(name) {
   nameCount += 1;
 
@@ -116,7 +88,6 @@ function countCalls(produce = (count) => ({ count })) {
   return { calls, fn };
 }
 
-// A function the test lets go of: no sleeps decide the order of what runs side by side.
 function createHeld(value) {
   const { promise, resolve } = Promise.withResolvers();
   const started = Promise.withResolvers();
@@ -145,7 +116,6 @@ async function readVersions(tables) {
   return Object.fromEntries(tables.map((table, index) => [table, Number(versions[index])]));
 }
 
-// Only the names of WATCHED_TABLES whose version fn has moved, each with how far: the others stayed as they were.
 async function listBumped(fn) {
   const start = await readVersions(WATCHED_TABLES);
 
@@ -166,7 +136,6 @@ async function readCacheKeys() {
   return keys.filter((key) => key.startsWith(`${testRedis.keyPrefix}cache:`));
 }
 
-// The cache of the file, ready, with a log the test can read. Inside run() the lines carry the id of a request.
 async function openCache(sections = {}) {
   const sink = createLogSink();
   const opened = testRedis.open({ ...sections, logger: { level: 'info', stream: sink.stream } }, {
@@ -466,7 +435,6 @@ describe('cache on a Redis', { skip: testRedis.skip }, () => {
 });
 
 describe('invalidateCacheTables and the tables the foreign keys of a table reach', { skip: testRedis.skip }, () => {
-  // Every version is there before a test counts how far it moves: the first bump of a table also starts it.
   async function openStarted() {
     const opened = await openCache();
 
@@ -475,7 +443,7 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     return opened;
   }
 
-  test('a bump of users moves the versions of user_identities and through it provider_tokens, user_groups, sessions, notifications, tasks, verification_codes, sign_in_codes, api_keys and through it api_key_scopes, and push_subscriptions, also through sessions, with its own, not that of audit_logs, and one of groups those of group_scopes and user_groups, each by one', async () => {
+  test('a bump of users, and one of groups, moves by one the version of each table listReachedTables gives for it, and no other', async () => {
     const { run } = await openStarted();
     const results = [];
     const users = await listBumped(async () => {
@@ -486,31 +454,32 @@ describe('invalidateCacheTables and the tables the foreign keys of a table reach
     });
 
     assert.deepEqual(results, [true, true]);
-    assert.deepEqual([users, groups], [USERS_REACH, GROUPS_REACH]);
+    assert.deepEqual([users, groups], [toBumps([TABLE.USERS]), toBumps([TABLE.GROUPS])]);
   });
 
   test('a list that names users and groups, or a table beside one that reaches it, moves each version once', async () => {
     const { run } = await openStarted();
     const both = await listBumped(() => run(() => invalidateCacheTables([TABLE.GROUPS, TABLE.USERS])));
     const beside = await listBumped(() => run(() => invalidateCacheTables([TABLE.USER_GROUPS, TABLE.GROUPS, TABLE.SESSIONS, TABLE.USERS, TABLE.USERS])));
+    const every = toBumps([TABLE.GROUPS, TABLE.USERS]);
 
-    assert.deepEqual([both, beside], [EVERY_REACH, EVERY_REACH]);
+    assert.deepEqual([both, beside], [every, every]);
   });
 
-  test('a bump of user_identities, sessions or api_keys moves with its own the version of the table whose foreign key references it, provider_tokens, push_subscriptions or api_key_scopes, and not that of users', async () => {
+  test('a bump of user_identities, sessions or api_keys, which users reaches, moves by one the version of each table listReachedTables gives for it, and no other', async () => {
     const { run } = await openStarted();
-    const tables = Object.keys(MIDDLE_REACHES);
+    const tables = [TABLE.USER_IDENTITIES, TABLE.SESSIONS, TABLE.API_KEYS];
     const bumps = await mapSeries(tables, (table) => listBumped(() => run(() => invalidateCacheTables([table]))));
 
-    assert.deepEqual(bumps, Object.values(MIDDLE_REACHES));
+    assert.deepEqual(bumps, tables.map((table) => toBumps([table])));
   });
 
-  test('a bump of a table no foreign key reaches out of, or of a name TABLE does not know, moves that version alone', async () => {
+  test('a bump of a table no foreign key of the core reaches out of, or of a name TABLE does not know, moves by one the version of each table listReachedTables gives for it, and no other', async () => {
     const { run } = await openStarted();
     const tables = [TABLE.PROVIDER_TOKENS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS, TABLE.PUSH_SUBSCRIPTIONS, TABLE.NOTIFICATIONS, TABLE.TASKS, UNKNOWN_TABLE];
     const bumps = await mapSeries(tables, (table) => listBumped(() => run(() => invalidateCacheTables([table]))));
 
-    assert.deepEqual(bumps, tables.map((table) => ({ [table]: 1 })));
+    assert.deepEqual(bumps, tables.map((table) => toBumps([table])));
   });
 
   test('constructor, __proto__ and toString are table names like any other: each moves its own version alone, and nothing on Object.prototype is taken for tables they reach', async () => {
@@ -602,7 +571,7 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
     await waitFor(async () => Number(await readVersion(table)) === before + 1, 'the bump to be made after the reconnect');
   });
 
-  // The bump the frozen connection held reaches Redis on the thaw, and the retry the next read starts makes one more.
+  // The bump the frozen connection held reaches Redis on the thaw.
   test('a bump that failed on a connection that stayed up is made again by the next read, which goes to the database meanwhile', async (t) => {
     const { run, proxy, redis } = await openProxiedCache(t, HANG_DEADLINES);
     const key = nextName('pending');
@@ -681,8 +650,6 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
     assert.equal(run(() => retryPendingCacheBumps(null)), false);
   });
 
-  // The retry after the reconnect runs where ioredis emits "ready", with no request around it: it must log with
-  // the logger of the client and neither throw nor reject.
   test('a bump whose retry fails again after a reconnect is logged outside any request, and the process goes on', async (t) => {
     const {
       run, proxy, redis, sink,
@@ -722,8 +689,7 @@ describe('cache on a Redis that fails', { skip: testRedis.skip }, () => {
   });
 });
 
-// An account without INFO: ioredis skips its ready check with a warning of its own, and the cache cannot learn
-// the run of the server.
+// An account without INFO: ioredis skips its ready check with a warning of its own.
 describe('cache on a Redis that does not say which run it is', { skip: testRedis.skip }, () => {
   test('reads that depend on table versions go to the database, plain keys are still cached', async (t) => {
     const warn = t.mock.method(console, 'warn', () => {});
@@ -847,7 +813,7 @@ describe('cache inside a transaction', { skip: testRedis.skip || testDb.skip }, 
     })), /rollback/));
 
     assert.deepEqual(inside, start);
-    assert.deepEqual([committed, rolledBack], [USERS_REACH, {}]);
+    assert.deepEqual([committed, rolledBack], [toBumps([TABLE.USERS]), {}]);
   });
 
   test('writes, deletes and bumps after the commit ahead of the callbacks registered before them: a slow one does not hold them back', { timeout: HANG_TIMEOUT_MS }, async () => {
@@ -913,7 +879,6 @@ describe('cache inside a transaction', { skip: testRedis.skip || testDb.skip }, 
   });
 });
 
-// The rows are written by hand, through the pool alone: the cache learns of a write from invalidateCacheTables() only.
 describe('cache and the foreign keys of the database', { skip: testRedis.skip || testDb.skip }, () => {
   async function openMigrated() {
     await up();

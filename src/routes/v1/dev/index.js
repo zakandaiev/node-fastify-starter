@@ -7,7 +7,6 @@ import {
 
 const PUBLIC = Object.freeze({ auth: false });
 
-// Dev mode only: in prod the folder registers nothing, and its paths are the 404 of any unknown path.
 export default async function useDevRoutes(fastify) {
   if (!fastify.config.app.isDev) {
     return false;

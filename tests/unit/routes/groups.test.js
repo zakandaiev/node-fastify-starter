@@ -1,5 +1,6 @@
 import { assertRouteContract } from '#core/schema/route.js';
 import { GROUP_SLUG } from '#enums/group.js';
+import { HTTP_STATUS } from '#enums/http-status.js';
 import { MEDIA_TYPE } from '#enums/media-type.js';
 import { SCOPE_CATALOG } from '#enums/scope.js';
 import {
@@ -9,6 +10,7 @@ import {
 } from '#root/src/routes/v1/groups/controller.js';
 import useGroupRoutes from '#root/src/routes/v1/groups/index.js';
 import { describeAnswer, successBody } from '#root/tests/helper/app.js';
+import { describeStatusCodes } from '#root/tests/helper/error.js';
 import {
   assertHeadsRefused,
   assertRefused,
@@ -73,7 +75,6 @@ function readFirstExample(media) {
   return media.example ?? Object.values(media.examples)[0].value;
 }
 
-// A request each route takes from a caller with the scopes beside it: past the guard, it goes to the database.
 const REQUESTS = freezeDeep([
   ['GET /', { method: 'GET', url: GROUPS_URL }, ['groups:read']],
   ['GET /scopes', { method: 'GET', url: SCOPES_URL }, ['groups:read']],
@@ -86,7 +87,6 @@ const REQUESTS = freezeDeep([
   ['DELETE /:groupId/members/:userId', { method: 'DELETE', url: MEMBER_URL }, ['groups:manage']],
 ]);
 
-// The root of the prefix is served with the slash too: a guard that missed that spelling would leave it open.
 const SLASH_REQUESTS = freezeDeep([
   ['GET / with a slash', { method: 'GET', url: `${GROUPS_URL}/` }],
   ['POST / with a slash', { method: 'POST', url: `${GROUPS_URL}/`, payload: { slug: 'editors', name: 'Editors' } }],
@@ -94,8 +94,6 @@ const SLASH_REQUESTS = freezeDeep([
 
 const HEAD_REQUESTS = freezeDeep(listHeadTwins([...REQUESTS, ...SLASH_REQUESTS]));
 
-// What the validation of a route refuses, and its answer: a request the guard lets through ends there, short of the
-// database. The catalog has nothing to refuse, and is answered.
 const GUARD_PROBES = freezeDeep({
   'GET /': [{ url: `${GROUPS_URL}?sort=oldest` }, 422],
   'GET /scopes': [{ url: SCOPES_URL }, 200],
@@ -118,7 +116,6 @@ const ALL_SCOPES_OF_GROUPS = Object.freeze(['groups:*']);
 const FULL_ACCESS = Object.freeze(['*']);
 const MANAGER = Object.freeze(['groups:*', 'users:read']);
 
-// Each slug of GROUP_SLUG is reserved: the seed makes a group of the system out of whatever row holds it.
 const RESERVED_POSTS = freezeDeep(Object.values(GROUP_SLUG).flatMap((slug) => [
   [`POST of "${slug}"`, { slug, name: 'Reserved' }],
   [`POST of "${slug}" with full access`, { slug, name: 'Reserved', isSuperadmin: true }],
@@ -328,7 +325,7 @@ describe('routes of groups: what they say', () => {
     ]);
     assert.deepEqual(
       operations.map(([name, { tags, responses }]) => [name, tags, responses['401']?.description, responses['403']?.description]),
-      operations.map(([name]) => [name, ['Groups'], 'Unauthorized: AUTHENTICATION_ERROR, SESSION_REVOKED', 'Forbidden: AUTHORIZATION_ERROR, ORIGIN_ERROR']),
+      operations.map(([name]) => [name, ['Groups'], describeStatusCodes(HTTP_STATUS.UNAUTHORIZED), describeStatusCodes(HTTP_STATUS.FORBIDDEN)]),
     );
     assert.deepEqual(
       operations

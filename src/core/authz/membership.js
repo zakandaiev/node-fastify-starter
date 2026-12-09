@@ -37,7 +37,6 @@ function recordMembership(action, { userId, group, actorId }, request) {
   });
 }
 
-// A membership and its record are written together: the grant of the admin group at a sign-in, and those of the API.
 // The caller holds the lock of the row of the user and knows the user is no member yet.
 export async function grantMembership({
   userId,

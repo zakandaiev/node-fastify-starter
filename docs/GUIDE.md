@@ -65,7 +65,8 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | Variable | Default | Meaning |
 |---|---|---|
 | `APP_MODE` | `prod` | `dev`: pretty logs, Swagger, error details, dev routes and sign-in ([§9.7]), `public/` at `/`, no CSP, `migrate:fresh` |
-| `APP_PROTOCOL`, `APP_HOST` | `https`, required | the public address: built URLs, `Secure` cookies, the first allowed origin |
+| `APP_PROTOCOL`, `APP_HOST` | `https`, required | the API's address: built URLs, `Secure` cookies, an allowed origin |
+| `APP_SITE_HOST` | `APP_HOST` | the frontend on another host of the API's site (below) |
 | `APP_CORS_ORIGINS` | | more origins, comma-separated |
 | `APP_ADMIN_EMAILS` | | get the group `admin` at sign-in ([§9.6]) |
 | `APP_HEALTH_PORT` | | the worker's health server |
@@ -83,7 +84,7 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
 | `APP_RECAPTCHA_SECRET` | | the legacy secret of a reCAPTCHA v3 key: turns on `security.captcha` ([§11]) |
 | `APP_SMTP_HOST`, `_PORT`, `_FROM`, `_USER`, `_PASSWORD` | | the email channel ([§15]) |
 | `APP_SMS_TWILIO_ACCOUNT_SID`, `_AUTH_TOKEN`, `_FROM` | | the SMS provider Twilio ([§15]) |
-| `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock |
+| `APP_SMS_KYIVSTAR_CLIENT_ID`, `_CLIENT_SECRET`, `_FROM`, `_API_URL` | | the SMS provider Kyivstar, Ukraine only; `_API_URL` (unset: production) names its sandbox or mock, `/sandbox/rest/v1` or `/mock/rest/v1` of its host |
 | `APP_TELEGRAM_BOT_TOKEN`, `APP_TELEGRAM_BOT_USERNAME` | | the bot of the Telegram channel ([§15](#telegram)) and of the Mini App sign-in ([§9.8]) |
 | `APP_PUSH_FCM_SERVICE_ACCOUNT` | | push to apps through FCM ([§15](#push)): the JSON key of a service account in base64url (`npm run keygen -- --fcm=<file>`) |
 | `APP_PUSH_WEBPUSH_PRIVATE_KEY` | | push to browsers through Web Push ([§15](#push)): the VAPID private key (`npm run keygen -- --vapid`) |
@@ -98,6 +99,10 @@ feature is on when its settings exist, or by `APP_MODE`. `.env.example` lists al
   channel bot's token and username; a provider's id and secret; Apple's team, key id and key, which its client id and
   bundle ids need; an SMS provider's credentials and sender; all five `APP_S3_*`. With `APP_DATABASE_CA`,
   `APP_DATABASE_HOST` must be a name, not an IP.
+- `APP_SITE_HOST` (`app.example.com` beside `api.example.com`) takes the sign-in landings, the notification links and
+  the host of the `@<host> #<code>` line of a phone code, joins the allowed origins and gives the markers a `Domain`
+  ([§9.2]). A browser keeps the cookies of two sites apart: a host that shares no domain with `APP_HOST` (an IP
+  address shares none) stops the start, and two hosts of a platform's domain, such as `*.vercel.app`, sign nobody in.
 
 ### 4.2 Config and tests
 
@@ -444,6 +449,12 @@ session with two tokens. The client side is in [FRONTEND](FRONTEND.md).
 never the truth ([FRONTEND](FRONTEND.md#the-session)). `GET /api/v1/auth/me` gives the user's `id` and the token's
 `scopes`.
 
+With `APP_SITE_HOST` on another hostname, the markers take as `Domain` the closest domain both hosts are under
+(`example.com` for `api.example.com` and `app.example.com`); the tokens stay host-only. Safari caps at 7 days a cookie
+set by a fetch answer from a host whose IP address or CNAME differs from the page's
+([WebKit](https://webkit.org/tracking-prevention/)). A refresh is such an answer: unless one proxy serves both hosts, a
+Safari user idle for 7 days signs in again.
+
 ### 9.3 Revocation at once
 
 A request is checked by its JWT, then process memory (2 s), then Redis, then the `sessions` row, the truth: revoked is
@@ -637,8 +648,8 @@ The record `apple` signs in on the web like any provider, and an iOS app signs i
 - Nobody changes their own memberships, or themselves through the routes that manage users: they have `/me`.
 - A user is changed, blocked or deleted only by an active holder of `users:manage` and of every scope the target
   holds; a future admin counts as holding `*`.
-- The system group `admin` keeps its slug and full access, is never deleted, and keeps an active member
-  (`409 GROUP_PROTECTED`).
+- The system group `admin` keeps its slug and full access, is never deleted, and keeps an active member, the way back
+  in once the other groups with full access are gone (`409 GROUP_PROTECTED`).
 - Users are blocked and deleted through the API, which revokes their sessions, never by SQL by hand.
 
 Reading needs `<resource>:read` or `<resource>:manage`, writing `<resource>:manage`. An email a manager sets counts as
@@ -814,7 +825,7 @@ await notify({
   obeys: it is not written to a muted channel, and a row muted before its send is cancelled (`muted`). Security notices
   and codes always go; the security notices go by push too.
 - **Tasks**: one-off worker jobs in `tasks`, the same mechanics: `enqueueTask()` in the event's transaction, run by a
-  handler of `TASK_HANDLERS` or of a module's map, which you merge with it in `src/worker.js`
+  handler of `TASK_HANDLERS` or of a module's map, which joins it in `APP_TASK_HANDLERS` of `src/modules/handlers.js`
   ([RECIPES](RECIPES.md#add-a-background-task)); the worker does not start while a type has no handler.
 
 ### The worker
@@ -866,7 +877,7 @@ token signs people in: give alerts a bot of their own, share the token with no o
   `telegram_linked_at`.
 - One chat, one account: a chat another account holds stays there; another chat of the user replaces theirs. A new
   chat writes `user.telegram_linked` to the inbox, a confirmed email and the chat, and `user.telegram_unlinked` to the
-  chat it replaces. `DELETE /api/v1/users/me/telegram`, or `/stop` sent in the chat, unlinks it, with
+  chat it replaces. `DELETE /api/v1/users/me/telegram` (the bot off too), or `/stop` sent in the chat, unlinks it, with
   `user.telegram_unlinked` to the inbox, a confirmed email and the chat that leaves. A chat the bot is blocked in is
   told nothing; one that sends `/stop` always hears it.
 - The bot replies in a private chat to a bare `/start` and to a `/start <token>` that links no new chat: a linked chat
@@ -885,7 +896,7 @@ The `push` channel sends to the devices of a user, with no SDK: apps through FCM
 browsers through Web Push (`APP_PUSH_WEBPUSH_PRIVATE_KEY`); the channel is on with either. A device registers with the
 provider that gave it its token ([FRONTEND](FRONTEND.md#push)): `PUT /api/v1/notifications/push/fcm` or `/push/webpush`
 (its `GET` gives the public key), `404` while that provider is off; `DELETE /api/v1/notifications/push` turns off the
-device of the session.
+device of the session, with its provider off too.
 
 - **One device per session**: `push_subscriptions` keeps each device once, under the session that registered it last,
   as the app or the page does on every start. A push goes to the devices of live sessions alone;
@@ -917,8 +928,8 @@ device of the session.
 While the email channel is on, `src/core/verification` confirms a user's address by a code
 ([FRONTEND](FRONTEND.md#confirming-a-contact)): `POST` and `GET /api/v1/users/me/email/code`, `PUT /api/v1/users/me/email`;
 while an SMS provider is on, a phone the same way under `/api/v1/users/me/phone`, and `DELETE /api/v1/users/me/phone`
-removes it at any time. A phone is stored in E.164, confirmed or not at all; two accounts may hold one number, and it
-signs nobody in.
+removes it at any time, the provider off too. A phone is stored in E.164, confirmed or not at all; two accounts may
+hold one number, and it signs nobody in.
 
 - A code is 6 digits for 10 minutes; `verification_codes` keeps `sha256("<user id>:<address>:<code>")`, never the
   code, so it confirms that address for that user only. A new code ends the one before it and cancels its message:
@@ -1060,8 +1071,9 @@ The scheduler lives in the worker only; `npm run job -- --name=<job>` runs a job
 ([ADR 28](adr/0028-scheduler-in-the-worker-without-cron.md)).
 
 - **No cron**: `{ every: '15m', offset: '7m' }` or `{ dailyAt: '03:10' }`, in UTC.
-- `src/config/schedule.js` holds each job's schedule, `timeout` and settings, `JOB_HANDLERS` its code; a job without
-  settings is off, named with its reason at start.
+- `src/config/schedule.js` holds each job's schedule, `timeout` and settings, `JOB_HANDLERS` its code, joined with a
+  module's records in `APP_JOB_HANDLERS` of `src/modules/handlers.js` ([RECIPES](RECIPES.md#add-a-scheduled-job)); a
+  job without settings is off, named with its reason at start.
 - **Each slot runs once**, however many workers run: a tick on the database clock claims it by an `INSERT` into
   `job_runs`, unique on `(job, slot)`.
 - A slot that comes while its job runs is `skipped`; a run past its `timeout` plus a minute is abandoned, with an
@@ -1125,11 +1137,12 @@ The [README](../README.md) lists the scripts.
 - `job` and `migrate` stop gracefully on the first `SIGINT` or `SIGTERM`. On Linux and macOS `npm run` echoes the
   terminal's `SIGINT`, so a second signal within 0.5 s is ignored; a later one ends the process at once.
 - `make:module <name>` (`scripts/make-module.js`, templates in `scripts/templates/module/`) writes a module of rows each
-  user owns as [RECIPES](RECIPES.md#add-a-module) describes it, and puts its table into the lists kept by hand, each
-  before a fixed anchor. It plans everything first and writes nothing when a list changed its shape or holds the table
-  already, when the table is a word MariaDB reserves (`SQL_RESERVED_WORDS`) or when a file it would write does not parse.
-  Its test generates a module in a copy of the project and runs lint, its tests and those of the lists there: a template
-  that falls behind a convention fails `npm test`.
+  user owns as [RECIPES](RECIPES.md#add-a-module) describes it, and puts its table into `TABLE` and `TABLE_DEPENDENTS`,
+  each before a fixed anchor. It plans everything first and writes nothing when a list changed its shape or holds the
+  table already, when the table is a word MariaDB reserves (`SQL_RESERVED_WORDS`) or when a file it would write does not
+  parse. Its test generates a module in a copy of the project and runs lint, its tests and the tests of the starter that
+  read what a new table joins: a template that falls behind a convention, or such a test that a new table breaks, fails
+  `npm test`.
 
 **Tests**: `node:test` and `fastify.inject()`; no mocks of what runs locally. Each utility and public core function has
 a test; a route, its happy path and main refusal.
@@ -1138,6 +1151,9 @@ a test; a route, its happy path and main refusal.
   (`createTestDb()`) and Redis key prefix; nothing runs `FLUSH`. The S3 tests take MinIO on `127.0.0.1:9000`
   (`docker compose up --wait minio`) and a bucket per file (`createTestBucket()`); no test reads `APP_S3_*`.
 - `tests/helper/session.js` signs in for real to test a protected route.
+- A test of a list a project extends (an enum, a registry, the templates) pins only the entries of the core and holds
+  every entry to its rule; a closed list only the core owns, such as `NOTIFICATION_CHANNEL`, stays whole: what a project
+  adds fails a test of the starter only by breaking a rule.
 - Without the services integration tests are skipped with a message; with `CI` set a skip fails the run.
 
 ## 23. Docker and deploy
@@ -1263,7 +1279,8 @@ ACL SETUSER app on ><password> ~<prefix>* &<prefix>* -@all +get +set +mget +getd
 
 The app speaks plain HTTP behind a reverse proxy; [SECURITY](SECURITY.md#the-edge-proxy) has the full contract.
 
-- **TLS ends at the proxy**; the app builds its URLs from `APP_PROTOCOL` and `APP_HOST`, never from headers.
+- **TLS ends at the proxy**; the app builds its URLs from `APP_PROTOCOL`, `APP_HOST` and `APP_SITE_HOST`, never from
+  headers.
 - **Only the proxy reaches the app's port**: `trustProxy: 'loopback,uniquelocal'` believes `X-Forwarded-For` from
   loopback and private ranges (a literal on purpose: with a hop count Fastify 5 trusts nobody).
 - **It names the client in `X-Forwarded-For` on every request**: a private-address request without it is internal and
@@ -1423,6 +1440,7 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 [§7]: #7-schemas-one-source-of-truth
 [§8]: #8-the-format-of-answers
 [§9]: #9-authentication
+[§9.2]: #92-marker-cookies
 [§9.4]: #94-refresh-theft-and-races
 [§9.5]: #95-sessions-and-devices
 [§9.6]: #96-oidc

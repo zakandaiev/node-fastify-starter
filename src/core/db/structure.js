@@ -133,7 +133,6 @@ function toCheckCells(row) {
   return { level: row.level, clause: row.checkClause };
 }
 
-// A key into another database keeps the name of that database, a key inside this one does not carry its own.
 function describeReference(part, database) {
   const schema = part.referencedTableSchema === database
     ? ''
@@ -198,8 +197,8 @@ function assertReader(database, query, signature) {
   }
 }
 
-// What a database is created with. A name that is not there is an error: information_schema answers an unknown
-// database with no rows at all, which would read as an empty one.
+// A name that is not there is an error: information_schema answers an unknown database with no rows at all, which
+// would read as an empty one.
 export async function readDatabaseDefaults(database, { query = getDb().query } = {}) {
   assertReader(database, query, 'readDatabaseDefaults(database, { query })');
 
@@ -212,7 +211,6 @@ export async function readDatabaseDefaults(database, { query = getDb().query } =
   return defaults;
 }
 
-// "query" is for a caller that holds a connection of its own: what it reads must come through that one.
 export async function readStructure(database, { query = getDb().query, except = [] } = {}) {
   assertReader(database, query, 'readStructure(database, { query, except })');
 
@@ -262,8 +260,6 @@ function compareObjects(kind, table, live, reference) {
   return listNames(live, reference).flatMap((name) => compareObject(`${kind} ${table}.${name}`, live[name], reference[name]));
 }
 
-// Of the columns both sides have: a column that one side lacks is told by its own line, and it must not
-// make every column after it look moved.
 function compareColumnOrder(table, live, reference) {
   const liveOrder = live.filter((name) => reference.includes(name)).join(LIST_SEPARATOR);
   const referenceOrder = reference.filter((name) => live.includes(name)).join(LIST_SEPARATOR);
@@ -273,7 +269,6 @@ function compareColumnOrder(table, live, reference) {
     : [`table ${table}: the columns stand as ${liveOrder} in ${LIVE}, as ${referenceOrder} by ${REFERENCE}`];
 }
 
-// A table that became a view, or the reverse, is told by that alone: every other line would only repeat it.
 function compareTable(name, live, reference) {
   if (!live || !reference) {
     return compareObject(`table ${name}`, live, reference);
@@ -293,15 +288,11 @@ function compareTable(name, live, reference) {
   ];
 }
 
-// One line for every difference between a database and the one its migrations build. Not compared: the text
-// of views, triggers, routines and events, how a table is partitioned, the next AUTO_INCREMENT value and the rows.
 export function compareStructures(live, reference) {
   return listNames(live.tables, reference.tables)
     .flatMap((name) => compareTable(name, live.tables[name], reference.tables[name]));
 }
 
-// The default of a table is the machine collation alone: a column that names none takes it, and a forgotten
-// collation must give the stricter comparison, not the looser one.
 function findTableCollations(name, table) {
   const columns = Object.entries(table.columns)
     .filter(([, cells]) => cells.collation !== null && !ALLOWED_COLLATIONS.includes(cells.collation))
@@ -312,9 +303,7 @@ function findTableCollations(name, table) {
     : [`table ${name}: the default collation is ${table.cells.defaultCollation}, it must be ${COLLATION.MACHINE}`, ...columns];
 }
 
-// A column with any other collation compares its text by other rules than the code expects: a machine string
-// that ignores case, or a name that tells apart what a person reads as one. Views and sequences are passed over:
-// no migration has chosen the collations of their columns.
+// Views and sequences are passed over: no migration has chosen the collations of their columns.
 export function findDisallowedCollations(structure) {
   return Object.keys(structure.tables)
     .toSorted()

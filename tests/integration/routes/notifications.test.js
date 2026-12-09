@@ -41,7 +41,6 @@ const NOTIFICATIONS_URL = '/api/v1/notifications';
 const READ_ALL_URL = `${NOTIFICATIONS_URL}/read`;
 const CHANNELS_URL = `${NOTIFICATIONS_URL}/channels`;
 
-// Nothing is sent: the settings of SMTP and of the SMS providers only turn their channels on.
 const CHANNELS_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
@@ -49,13 +48,11 @@ const CHANNELS_ENV = Object.freeze({
   ...SMS_TEST_ENV,
 });
 
-// A phone a code has confirmed, of the country of config.notification.sms.callingCodes, with SMS muted.
 const PHONE_SQL = 'UPDATE users SET phone = :phone, phone_verified_at = CURRENT_TIMESTAMP(3), is_sms_muted = TRUE WHERE id = :id';
 const PHONE = '+380671234567';
 
 const FIELDS = Object.freeze(['body', 'createdAt', 'id', 'isRead', 'readAt', 'title', 'type', 'url']);
 
-// A type a newer version of the server may write: this one has no template for it.
 const FUTURE_TYPE = 'user.future';
 
 const KYIV = 'Europe/Kyiv';
@@ -67,7 +64,6 @@ const LINKED = freezeDeep({
   payload: { providerName: 'Google', ip: IP, linkedAt: '2026-11-20T10:15:00.000Z' },
 });
 
-// Two of them made at one moment: the id orders them, the later one first.
 const TWIN_MOMENT = '2026-11-22T08:00:00.000Z';
 const LISTED = freezeDeep([
   { ...WELCOME, createdAt: '2026-11-20T08:00:00.000Z' },
@@ -79,8 +75,6 @@ const LISTED = freezeDeep([
 const NEWEST_FIRST = Object.freeze([4, 3, 2, 1, 0]);
 const READ_INDEX = 4;
 
-// Rows of the user that no list shows and no mark writes, each newer than every listed one: an email, sent and pending,
-// a web row of a type this server does not know, and a web row that is not sent, which notify() never writes.
 const UNLISTED = freezeDeep([
   { ...WELCOME, channel: NOTIFICATION_CHANNEL.EMAIL, createdAt: '2026-11-25T08:00:00.000Z' },
   {
@@ -93,14 +87,12 @@ const UNLISTED = freezeDeep([
   { ...WELCOME, isDone: false, createdAt: '2026-11-25T11:00:00.000Z' },
 ]);
 
-// The rows the cleanup deletes, and those it keeps beside them.
 const OLD_ROWS = 3;
 const KEPT_ROWS = 2;
 const KEEP_FOR = '1d';
 const OLD_DAYS = 2;
 const CLEANUP_LIMIT = 1000;
 
-// What the locked read of the cleanup ends with, and what the UPDATE of the mark holds, as the server lists it.
 const LOCKED_READ_TEXT = 'FOR UPDATE SKIP LOCKED';
 const MARK_TEXT = 'SET read_at';
 
@@ -126,7 +118,6 @@ function readAllRequest() {
   return { method: 'PUT', url: READ_ALL_URL };
 }
 
-// A row as notify() leaves one, at the moments the test names: web rows are sent as they are written.
 async function insertNotification(fastify, {
   createdAt,
   readAt = null,
@@ -159,7 +150,6 @@ function readUserRows(fastify, userId) {
   return readAppRows(fastify, USER_ROWS_SQL, { userId });
 }
 
-// A user who has signed in, with the language and the time zone of their profile.
 async function signInUser(fastify, { locale = null, timezone = null } = {}) {
   const userId = await insertUser(fastify, { locale, timezone });
   const device = await signIn(fastify, { userId });
@@ -172,7 +162,6 @@ async function signInUser(fastify, { locale = null, timezone = null } = {}) {
   };
 }
 
-// What the API answers about a row: its web message rendered by the core for the user, the payload left out.
 function describeNotification(fastify, row, { locale, timezone }) {
   const message = runInApp(fastify, () => renderNotification({
     type: row.type,
@@ -208,8 +197,7 @@ function readData(response) {
   return response.json().data;
 }
 
-// The cleanup of the notifications on a pool of its own, held after the locked read of its first batch until the test
-// lets it go. The release is a hook ahead of the close of the pool, which does not close while the cleanup waits.
+// The release is a hook ahead of the close of the pool, which does not close while the cleanup waits.
 function startHeldCleanup(t) {
   const taken = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -244,10 +232,8 @@ function pageOf(total, { limit = 20, nextCursor = null } = {}) {
   };
 }
 
-// A cursor that does not move on would walk for ever: past this many pages the walk fails instead.
 const WALK_MAX_PAGES = 20;
 
-// The pages of a walk of the list, each read with the nextCursor of the one before, to the last.
 async function walkPages(fastify, device, query, cursor = null, pages = []) {
   assert.ok(pages.length < WALK_MAX_PAGES, `the walk of ${query} has not ended after ${WALK_MAX_PAGES} pages`);
 
@@ -387,8 +373,6 @@ describe('GET /api/v1/notifications', { skip: testRedis.skip || testDb.skip }, (
     assert.deepEqual([readData(empty), empty.json().pagination], [[], pageOf(0)]);
   });
 
-  // Deleted outside the API, the user takes their rows along through the foreign keys, and no version of the cache
-  // moves: a profile read before the deletion would still be served from the cache.
   test('answers 401 AUTHENTICATION_ERROR once the row of the user is gone while their session is still taken for alive', async (t) => {
     const fastify = await openRouteApp(t, testDb);
     const user = await signInUser(fastify);

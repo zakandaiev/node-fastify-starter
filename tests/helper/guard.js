@@ -58,7 +58,6 @@ export const UNAVAILABLE = Object.freeze({
 });
 export const OUTAGE = Object.freeze({ statusCode: 500, code: 'SERVER_ERROR', message: 'Server error' });
 
-// The one line readFailureLines() finds for a request whose route has asked the database of buildOpenApp().
 export const REFUSED_CONNECTION = freezeDeep([LOG_LEVEL.ERROR, { type: 'DbError', code: REFUSED_CONNECTION_CODE, isConnectFailure: true }]);
 
 const TOO_LARGE = Object.freeze({ statusCode: 413, code: 'PAYLOAD_TOO_LARGE_ERROR', message: 'Payload too large' });
@@ -70,14 +69,12 @@ const GET_PREFIX = `${HTTP_METHOD.GET} `;
 const FILLER = 'x';
 const SPEC_PATH = '/json';
 
-// A route under the API prefix needs a response schema: this one is of what the handler of countCalls() answers.
 export const DONE_SCHEMA = Object.freeze({
   response: { 200: successEnvelope({ type: 'object', properties: { isDone: { type: 'boolean' } } }) },
 });
 
 const PLUGINS_BEFORE_AUTH = Object.freeze([useErrorHandler, useContext, useRedis, useDb, useCookie, useJwt]);
 
-// Redis up and the database down: a valid token passes the guards, and a route that asks the database fails.
 export async function buildOpenApp(t, { marks, env, ...sections } = {}) {
   const fastify = await buildDownApp(t, { ...sections, env: { ...(await createMarkedRedisEnv(t, marks)), ...env } });
 
@@ -86,8 +83,6 @@ export async function buildOpenApp(t, { marks, env, ...sections } = {}) {
   return fastify;
 }
 
-// Not the app of the tests: after the JWT plugin come the plugins a test lines up, its own before the auth plugin or
-// between it and the guard.
 export async function buildPluginApp(t, plugins) {
   const config = createTestConfig({ env: { ...(await createMarkedRedisEnv(t)), ...(await createDownEnv()) } });
   const fastify = Fastify({ loggerInstance: createLogger(config.logger), genReqId: () => uuidv7() });
@@ -102,7 +97,6 @@ export async function buildPluginApp(t, plugins) {
   return fastify;
 }
 
-// No row stands behind the session: an app of buildOpenApp() takes it for a live one, one of buildDownApp() answers 503.
 export function issueFor(fastify, scopes = [], { userId = uuidv7(), sid = uuidv7() } = {}) {
   const { issued } = runInApp(fastify, () => issueTokens({
     userId,
@@ -164,7 +158,6 @@ export function assertRefused(responses, refusal, names = responses.map((respons
   );
 }
 
-// A HEAD answer has no body: its status and its headers tell the refusal.
 export function describeHeaders(response) {
   return [response.statusCode, response.headers[HEADER.CACHE_CONTROL], response.headers[HEADER.WWW_AUTHENTICATE]];
 }
@@ -184,23 +177,19 @@ export function injectAs(fastify, { headers }, entries) {
   return Promise.all(entries.map(([, request]) => fastify.inject(withHeaders(request, headers))));
 }
 
-// Fastify gives every GET route a HEAD twin, and the guard of the route guards it too.
+// Fastify gives every GET route a HEAD twin (exposeHeadRoutes).
 export function listHeadTwins(entries) {
   return entries
     .filter(([, request]) => request.method === HTTP_METHOD.GET)
     .map(([name, request]) => [`${HTTP_METHOD.HEAD} ${name.slice(GET_PREFIX.length)}`, { ...request, method: HTTP_METHOD.HEAD }]);
 }
 
-// A probe is a request and what its route answers once the guard lets it in. A HEAD twin has no body to tell its
-// refusal, and a probe its route answers with 200 is refused for nothing: neither is a wrong request.
 export function listWrongRequests(probes, names = Object.keys(probes)) {
   return names
     .filter((name) => probes[name][0].method !== HTTP_METHOD.HEAD && probes[name][1] !== HTTP_STATUS.OK)
     .map((name) => [`${name} that its validation refuses`, probes[name][0]]);
 }
 
-// The body holds a field its route takes: only its size or its syntax is wrong. Each entry comes with the refusal of
-// the parser, which answers it once the guard lets it in.
 export function listBadBodies(fastify, entries, field) {
   const tooLarge = { [field]: FILLER.repeat(fastify.config.app.bodyLimit) };
   const broken = `{"${field}":`;
@@ -248,8 +237,6 @@ export function readSpec(fastify) {
   return fastify.inject(`${fastify.config.app.docsPrefix}${SPEC_PATH}`);
 }
 
-// Each operation of the spec under the prefix, by "METHOD /path" as the docs spell it: /api/v1/devices is not under
-// /api/v1/dev.
 export function listOperations(paths, prefix) {
   return Object.entries(paths)
     .filter(([path]) => path === prefix || path.startsWith(`${prefix}/`))
@@ -264,12 +251,10 @@ export async function readDocumentedOperations(t, prefix) {
   return listOperations(response.json().paths, prefix);
 }
 
-// OpenAPI names a term of the scopes once for each way the token rides in.
 export function bothWays(term) {
   return [{ cookieAuth: term }, { bearerAuth: term }];
 }
 
-// A route that takes an API key names each term once more, for the key.
 export function bothWaysAndKey(term) {
   return [...bothWays(term), { apiKeyAuth: term }];
 }

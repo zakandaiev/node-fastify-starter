@@ -1,6 +1,7 @@
 import { createRateLimitConfig } from '#config/rate-limit.js';
+import { HEADER } from '#enums/header.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
-import { TEST_ENV } from '#root/tests/helper/config.js';
+import { SITE_TEST_ENV, TEST_ENV } from '#root/tests/helper/config.js';
 import { mapSeries } from '#utils/async.js';
 import { convertStringToWholeSeconds } from '#utils/date.js';
 import assert from 'node:assert/strict';
@@ -18,9 +19,12 @@ const FOREIGN_ORIGINS = Object.freeze([
   'null',
 ]);
 
+const SITE_ORIGIN = `https://${SITE_TEST_ENV.APP_SITE_HOST}`;
+const SIBLING_ORIGIN = 'https://blog.app.test';
+
 const ALLOWED_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE';
-const EXPOSED_HEADERS = 'x-request-id, retry-after';
 const REQUESTED_HEADERS = 'content-type, authorization';
+const SITE_REQUESTED_HEADERS = [HEADER.CONTENT_TYPE, HEADER.IDEMPOTENCY_KEY, HEADER.X_CAPTCHA_TOKEN, HEADER.LAST_EVENT_ID].join(', ');
 
 const COUNTED_CLIENT = Object.freeze({ 'x-forwarded-for': '203.0.113.7' });
 const PREFLIGHT_COUNT = 10;
@@ -45,6 +49,10 @@ function preflight(fastify, origin, headers = {}) {
       ...headers,
     },
   });
+}
+
+function readExposedHeaders(fastify) {
+  return fastify.config.cors.exposedHeaders.join(', ');
 }
 
 function readVary(response) {
@@ -74,7 +82,7 @@ function describePreflight(response) {
 }
 
 describe('cors plugin: a preflight', () => {
-  test('from the origin of the app or from one of APP_CORS_ORIGINS gets an empty 204 that names that origin, the credentials, the six methods, the headers asked for and the Max-Age of preflightMaxAge, and varies by Origin', async (t) => {
+  test('from the origin of the app or from one of APP_CORS_ORIGINS gets an empty 204 that names that origin, the credentials, the headers of exposedHeaders, the six methods, the headers asked for and the Max-Age of preflightMaxAge, and varies by Origin', async (t) => {
     const fastify = await buildCorsApp(t);
     const origins = [APP_ORIGIN, FRONTEND_ORIGIN];
     const responses = await Promise.all(origins.map((origin) => preflight(fastify, origin)));
@@ -83,7 +91,7 @@ describe('cors plugin: a preflight', () => {
       statusCode: 204,
       allowOrigin: origin,
       allowCredentials: 'true',
-      exposeHeaders: EXPOSED_HEADERS,
+      exposeHeaders: readExposedHeaders(fastify),
       allowMethods: ALLOWED_METHODS,
       isVaryingByOrigin: true,
       payload: '',
@@ -99,6 +107,13 @@ describe('cors plugin: a preflight', () => {
     assert.equal(response.headers['access-control-max-age'], '90');
   });
 
+  test('names the headers of exposedHeaders of the config, in their order', async (t) => {
+    const fastify = await buildCorsApp(t, { cors: { exposedHeaders: [HEADER.RETRY_AFTER, HEADER.LOCATION] } });
+    const response = await preflight(fastify, APP_ORIGIN);
+
+    assert.equal(response.headers['access-control-expose-headers'], 'retry-after, location');
+  });
+
   test('from any other origin gets no Access-Control-Allow-Origin, so the browser sends nothing after it', async (t) => {
     const fastify = await buildCorsApp(t);
     const responses = await Promise.all(FOREIGN_ORIGINS.map((origin) => preflight(fastify, origin)));
@@ -107,6 +122,30 @@ describe('cors plugin: a preflight', () => {
       responses.map((response) => [response.statusCode, response.headers['access-control-allow-origin']]),
       FOREIGN_ORIGINS.map(() => [204, undefined]),
     );
+  });
+
+  test('from the frontend of APP_SITE_HOST, for a JSON body, an Idempotency-Key, a captcha token and the Last-Event-ID of a stream, gets the empty 204 that names that origin, the credentials and those headers', async (t) => {
+    const fastify = await buildCorsApp(t, { env: SITE_TEST_ENV });
+    const response = await preflight(fastify, SITE_ORIGIN, { 'access-control-request-headers': SITE_REQUESTED_HEADERS });
+
+    assert.deepEqual(describePreflight(response), {
+      statusCode: 204,
+      allowOrigin: SITE_ORIGIN,
+      allowCredentials: 'true',
+      exposeHeaders: readExposedHeaders(fastify),
+      allowMethods: ALLOWED_METHODS,
+      isVaryingByOrigin: true,
+      payload: '',
+      allowHeaders: SITE_REQUESTED_HEADERS,
+      maxAge: String(convertStringToWholeSeconds(fastify.config.cors.preflightMaxAge)),
+    });
+  });
+
+  test('from a host beside the frontend of APP_SITE_HOST that no list names gets no Access-Control-Allow-Origin, though it is of the same site', async (t) => {
+    const fastify = await buildCorsApp(t, { env: SITE_TEST_ENV });
+    const response = await preflight(fastify, SIBLING_ORIGIN, { 'access-control-request-headers': SITE_REQUESTED_HEADERS });
+
+    assert.deepEqual([response.statusCode, response.headers['access-control-allow-origin']], [204, undefined]);
   });
 
   test('without the headers of a preflight is an OPTIONS like any other: an empty 204, not the 400 in text/plain of the plugin', async (t) => {
@@ -137,7 +176,7 @@ describe('cors plugin: a preflight', () => {
 });
 
 describe('cors plugin: a request', () => {
-  test('from an allowed Origin is answered with that origin and the credentials, and its page may read x-request-id and retry-after', async (t) => {
+  test('from an allowed Origin is answered with that origin and the credentials, and its page may read the headers of exposedHeaders', async (t) => {
     const fastify = await buildCorsApp(t);
     const origins = [APP_ORIGIN, FRONTEND_ORIGIN];
     const responses = await Promise.all(origins.map((origin) => fastify.inject({ url: PING_URL, headers: { origin } })));
@@ -146,7 +185,7 @@ describe('cors plugin: a request', () => {
       statusCode: 200,
       allowOrigin: origin,
       allowCredentials: 'true',
-      exposeHeaders: EXPOSED_HEADERS,
+      exposeHeaders: readExposedHeaders(fastify),
       allowMethods: undefined,
       isVaryingByOrigin: true,
     })));
@@ -163,5 +202,20 @@ describe('cors plugin: a request', () => {
       responses.map((response) => [response.statusCode, response.headers['access-control-allow-origin'], readVary(response).includes('origin')]),
       responses.map(() => [200, undefined, true]),
     );
+  });
+
+  test('from the frontend of APP_SITE_HOST is answered with that origin and the credentials, and from a host beside it that no list names without Access-Control-Allow-Origin', async (t) => {
+    const fastify = await buildCorsApp(t, { env: SITE_TEST_ENV });
+    const [site, sibling] = await Promise.all([SITE_ORIGIN, SIBLING_ORIGIN].map((origin) => fastify.inject({ url: PING_URL, headers: { origin } })));
+
+    assert.deepEqual(describeCors(site), {
+      statusCode: 200,
+      allowOrigin: SITE_ORIGIN,
+      allowCredentials: 'true',
+      exposeHeaders: readExposedHeaders(fastify),
+      allowMethods: undefined,
+      isVaryingByOrigin: true,
+    });
+    assert.deepEqual([sibling.statusCode, sibling.headers['access-control-allow-origin']], [200, undefined]);
   });
 });

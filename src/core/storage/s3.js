@@ -46,7 +46,7 @@ const FACTORY_SIGNATURE = 'createS3Storage({ s3, maxAge, urlTtl, timeout })';
 const DURATION_KEYS = Object.freeze(['maxAge', 'urlTtl', 'timeout']);
 
 // No message quotes the value it refuses, as one of them is the secret. A setting is refused by the name of the check env
-// runs on its variable: the message of env tells the rule, and a rule retold here would drift from it.
+// runs on its variable.
 const SETTING_CHECKS = Object.freeze([
   ['endpoint', isS3Endpoint, 'APP_S3_ENDPOINT'],
   ['region', isS3Region, 'APP_S3_REGION'],
@@ -91,12 +91,11 @@ const XML_ELEMENT_REGEXPS = Object.freeze(Object.fromEntries(
   Object.values(XML_ELEMENT).map((name) => [name, new RegExp(`<${name}>([^<]*)</${name}>`, 'g')]),
 ));
 
-// The code of a failure is a word of S3's own: anything else in its place stays out of the message.
 const ERROR_CODE_REGEXP = /^[A-Za-z0-9.]{1,64}$/;
 const STATUS_REASON = 'HTTP';
 
-// An address is signed at the start of a window of half its life: every process gives the same one for a key until the
-// window ends, and the browser keeps its copy. A window is a whole second at least.
+// An address is signed at the start of a window of half its life, the same in every process: one handed out as the
+// window ends still lives half its ttl. A window is a whole second at least.
 const WINDOWS_PER_URL_TTL = 2;
 const URL_TTL_MIN_SECONDS = WINDOWS_PER_URL_TTL;
 
@@ -253,7 +252,6 @@ async function put(state, key, bytes) {
   }
 }
 
-// The body is held whole, as a file on the disk is read: no larger than the largest file the app stores.
 async function get(state, key) {
   assertStorageKey(key, STORAGE_SIGNATURE.GET);
 
@@ -339,7 +337,6 @@ function isListed(key, after) {
   return isStorageKey(key) && (after === null || key > after);
 }
 
-// The signal is read before each page: one under way ends within the timeout of the section.
 async function readPages(state, listing) {
   listing.signal?.throwIfAborted();
 
@@ -369,8 +366,7 @@ async function readPages(state, listing) {
     : readPages(state, { ...listing, keys, token: page.nextToken });
 }
 
-// A bucket may hold objects of other names, which max-keys counts too: pages are read until limit keys of the store
-// are found or the bucket ends.
+// A bucket may hold objects of other names, which max-keys counts too.
 async function list(state, { after = null, limit, signal } = {}) {
   assertListOptions({ after, limit, signal });
 
@@ -403,8 +399,6 @@ function url(state, key) {
   });
 }
 
-// Path-style addresses only, ${endpoint}/${bucket}/${key}: AWS, R2 and MinIO all take them, and a bucket needs no name in
-// the DNS of its own.
 export function createS3Storage({
   s3,
   maxAge,

@@ -36,8 +36,6 @@ const WHERE_PREFIX = 'where_';
 
 const NOW_SQL = 'SELECT CURRENT_TIMESTAMP(3) AS now';
 
-// Checked when the pool is made: a duration that is read only on a rare path, such as the wait for another
-// migrator, would otherwise fail on the day that path is taken.
 const DURATION_KEYS = Object.freeze([
   'connectTimeout',
   'statementTimeout',
@@ -53,7 +51,6 @@ const DURATION_KEYS = Object.freeze([
   'migrationReferenceStaleAfter',
 ]);
 
-// A UUID follows the prefix in the name of the database "verify" builds, and a name holds 64 characters.
 const DATABASE_NAME_MAX_LENGTH = 64;
 const REFERENCE_PREFIX_MAX_LENGTH = DATABASE_NAME_MAX_LENGTH - UUID_LENGTH;
 const REFERENCE_PREFIX_REGEXP = new RegExp(`^[A-Za-z_][A-Za-z0-9_]{0,${REFERENCE_PREFIX_MAX_LENGTH - 1}}$`);
@@ -79,8 +76,7 @@ function assertConfig(config) {
   }
 }
 
-// The form of the statement goes to "info", its values to "debug" only: they are personal data,
-// and "info" stays in the logs of production for long.
+// The values go to "debug" only: they are personal data, and "info" stays in the logs of production for long.
 function logQuery(log, state, { statement, result, durationMs }) {
   const summary = { sql: statement.sql, rowsCount: result.affectedRows, durationMs: Math.round(durationMs) };
 
@@ -93,8 +89,6 @@ function logQuery(log, state, { statement, result, durationMs }) {
   log.debug({ sql: statement.prepared.text }, QUERY_VALUES_MESSAGE);
 }
 
-// Anything but a DbError is a bug of this code and has neither a kind nor a code to write.
-// The line names the statement, which the error itself must not carry.
 function logFailure(log, { sql, error, durationMs }) {
   const dbError = findDbError(error);
 
@@ -108,7 +102,6 @@ function logFailure(log, { sql, error, durationMs }) {
   }
 }
 
-// The clock starts when the statement has its connection: the wait in the queue of the pool is not its time.
 async function runTimed(state, log, connection, statement, options) {
   const startedAt = performance.now();
   let result;
@@ -178,8 +171,8 @@ export function getDb() {
   return db;
 }
 
-// Only a transaction that will not commit refuses the bump: one that has ended, or one a lock conflict or a lost
-// connection has failed. The write goes back with it, and the caller is told what the write itself failed with.
+// Only a transaction that will not commit refuses the bump, and the write goes back with it: the caller is told what
+// the write itself failed with.
 async function bumpExecuted(tables, error) {
   if (!findDbError(error)?.isExecuted) {
     return false;
@@ -220,8 +213,6 @@ export async function invalidateAfterWrite(tables, write) {
   return result;
 }
 
-// Fields are named as the rows of the API name them, in camelCase, and become columns in snake_case.
-// "isAdmin" and "is_admin" are one column: named twice, the value written later would win without a sign.
 function toColumns(driver, fields, caller) {
   if (!isNonEmptyArray(fields) || !fields.every((field) => isString(field))) {
     throw new TypeError(`${caller} requires at least one field name`);
@@ -275,8 +266,8 @@ function buildAssignments(columns, prefix, separator) {
   return columns.map((column) => `${column.name} = :${prefix}${column.field}`).join(separator);
 }
 
-// "update" names the fields to overwrite when the row already exists. It has no default: overwriting every
-// field would also move the id of the existing row to the one generated for the new one.
+// "update" has no default: overwriting every field would also move the id of the existing row to the one generated
+// for the new one.
 export async function upsert(table, row, { update } = {}) {
   const { driver, query: run } = getDb();
   const caller = 'upsert(table, row, { update })';
@@ -315,9 +306,8 @@ function assertCondition(changes, conditions, where, caller) {
   }
 }
 
-// UPDATE has no RETURNING here: the rows are read again by the same condition inside the same transaction,
-// under the locks the update has taken. The bump goes right after the UPDATE: an outer transaction that swallows
-// a failed read commits the update all the same.
+// UPDATE has no RETURNING here: the rows are read again under the locks the update has taken. The bump goes right
+// after the UPDATE: an outer transaction that swallows a failed read commits the update all the same.
 export async function updateReturning(table, patch, { where, returning } = {}) {
   const { driver, query: run } = getDb();
   const caller = 'updateReturning(table, patch, { where, returning })';
@@ -365,7 +355,6 @@ export async function deleteByIds(table, ids) {
   return affectedRows;
 }
 
-// The clock of the database, which every process shares: the clocks of two app instances may differ.
 export async function now() {
   const { rows: [row] } = await getDb().query(NOW_SQL);
 

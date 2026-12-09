@@ -52,19 +52,14 @@ const PROVIDER_ID = MINI_APP.providerId;
 const TELEGRAM_RECORD = REPOSITORY_PROVIDERS.find((provider) => provider.id === PROVIDER_ID);
 const OTHER_PROVIDERS = REPOSITORY_PROVIDERS.filter((provider) => provider.id !== PROVIDER_ID);
 
-// What the mock provider puts in place of those of the record: its endpoints, its issuer and the credentials that turn
-// the sign-in through OIDC on.
 const MOCK_KEYS = Object.freeze(['issuers', 'authorizationUrl', 'tokenUrl', 'clientId', 'clientSecret']);
 
 const MINI_APP_URL = `/api/v1/auth/${PROVIDER_ID}/mini-app`;
 const ME_URL = '/api/v1/auth/me';
 const APP_URL = `https://${TEST_ENV.APP_HOST}`;
 
-// The webview of Telegram on Android: the device list shows it for a session of the Mini App.
 const WEBVIEW_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 Telegram-Android/11.5.3';
 
-// What Telegram signs beside the user when the Mini App is opened from the chat with its bot, the signature for third
-// parties among them.
 const LAUNCH_FIELDS = Object.freeze({
   chat_instance: '-4180236151208731842',
   chat_type: 'sender',
@@ -75,14 +70,10 @@ const AUTH_DATE_FIELD = 'auth_date';
 
 const PHOTO_URL = 'https://t.me/i/userpic/320/anna.jpg';
 
-// A bot of another server: what it signs proves nobody here.
 const OTHER_BOT_TOKEN = '123456789:another-token_of-another-bot';
 
-// The email channel on beside the chat of the bot: a welcome goes to a confirmed address too. No worker runs here, and
-// nothing listens on this port.
 const SMTP_ENV = Object.freeze({ APP_SMTP_HOST: '127.0.0.1', APP_SMTP_PORT: '2525', APP_SMTP_FROM: 'noreply@app.test' });
 
-// A limit of the sign-ins that a test reaches in a few requests.
 const AUTH_LIMIT = Object.freeze({ max: 2, window: '1m' });
 const ROUTE_LIMITS = createTestConfig().rateLimit.routes;
 
@@ -91,7 +82,6 @@ const CLIENT_IP = '203.0.113.40';
 const ADDRESS_BUCKET = `ip:${CLIENT_IP}`;
 const EXCEEDED_MESSAGE = 'Rate limit exceeded';
 
-// Twice the oldest auth_date the config takes.
 const STALE_AGE_SECONDS = 2 * convertStringToSeconds(MINI_APP.maxAge);
 
 const USER_SQL = 'SELECT id, email, email_verified_at, first_name, last_name, status FROM users WHERE id = :id';
@@ -110,10 +100,8 @@ const COUNT_SQL = `
 
 const IDENTITY_FIELDS = Object.freeze(['user_id', 'provider', 'provider_user_id', 'email', 'is_email_verified']);
 
-// What a refused sign-in leaves as it was.
 const STATE_TABLES = Object.freeze([TABLE.USERS, TABLE.USER_IDENTITIES, TABLE.AUDIT_LOGS, TABLE.SESSIONS]);
 
-// Users of Telegram, each of its own: the id of one is that of its chat with the bot.
 const counters = { telegramId: 7300000000 };
 
 // The tables belong to the file, not to its first suite: a test that is run alone by its name needs them too.
@@ -127,7 +115,6 @@ function nextTelegramId() {
   return counters.telegramId;
 }
 
-// The user of initData as Telegram writes it, with what the route does not read beside what it does.
 function telegramUserOf(firstName, fields = {}) {
   return {
     id: nextTelegramId(),
@@ -138,7 +125,6 @@ function telegramUserOf(firstName, fields = {}) {
   };
 }
 
-// The bot of the Telegram channel at a receiver of the test, so that nothing reaches Telegram: its token signs initData.
 async function openMiniApp(t, { env = {}, ...sections } = {}) {
   const receiver = await createBotApiReceiver(t);
 
@@ -212,7 +198,6 @@ function countAdded(counted, now) {
   return Object.fromEntries(Object.entries(now).map(([table, total]) => [table, total - counted[table]]));
 }
 
-// The welcome of a user that has no email and no chat with the bot: a row of the inbox alone, written sent.
 function welcomeRowOf(userId, firstName) {
   return {
     channel: NOTIFICATION_CHANNEL.WEB,
@@ -223,8 +208,6 @@ function welcomeRowOf(userId, firstName) {
   };
 }
 
-// The bucket of a Telegram user at an address, as the limiter names it: the HMAC of the id by the token of the bot, never
-// the id, which is that of the chat of the user with the bot.
 function toUserBucket(user, address) {
   const mark = createHmac('sha256', TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN).update(String(user.id)).digest('base64url');
 

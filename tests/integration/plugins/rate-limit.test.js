@@ -39,17 +39,14 @@ const TWIN_LIMIT = Object.freeze({ max: 2, window: WINDOW });
 // inject() comes from loopback, an internal request the limiter never counts: the client is named in X-Forwarded-For.
 const CLIENT = '8.8.8.8';
 
-// The TTL of a counter falls this far before the refused requests: a window they started again would be back above it.
 const FALL_MS = 50;
 
-// A command that hangs gives up soon, and so does the connection it hangs on.
 const IMPATIENT = Object.freeze({ commandTimeout: '0.2s', socketTimeout: '0.2s', ...FAST_RECONNECT });
 
 function answerDone() {
   return { isDone: true };
 }
 
-// Under the prefix of the file, so the keys go with it, and apart for each test: one client is the same in all of them.
 function createAppPrefix() {
   return `${testRedis.keyPrefix}${uuidv7()}:`;
 }

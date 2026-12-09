@@ -10,7 +10,6 @@ const LABEL = 'Alert test';
 const TITLE = 'Alert test';
 const MESSAGE = 'A manual test (npm run alert:test): this process reaches the channels of alerts';
 
-// The verdict lines are the output; a channel that refused writes its own line with the reason and a hint.
 const LOG_LEVEL = 'warn';
 
 const EXIT_OK = 0;
@@ -22,8 +21,7 @@ function describeChannel(name, outcome) {
     : `❌ ${LABEL}: ${name} not delivered (${outcome.reason})`;
 }
 
-// Sends for real, to every channel that has its settings: one silent message under a key of its own, so it is
-// never deduped. Without Redis, so the throttle of the running app does not hold it back either.
+// A key of its own, so it is never deduped, and no Redis, so the throttle of the running app does not hold it back.
 export async function runAlertTest({ readConfig, print = console.log } = {}) {
   try {
     const config = readConfig();

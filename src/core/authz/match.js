@@ -55,7 +55,6 @@ export function isGrantableScope(scope) {
   return SCOPE_CODES.includes(scope);
 }
 
-// A term is a scope, or a list of scopes that all have to be granted.
 export function readScopeTerms(requirement, signature = 'readScopeTerms(requirement)') {
   const terms = isNonEmptyArray(requirement)
     ? Array.from(requirement, (term) => toTerm(term))

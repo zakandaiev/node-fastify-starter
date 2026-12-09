@@ -43,8 +43,7 @@ import {
 const DEEP_LINK_URL = 'https://t.me';
 const START_PARAMETER = 'start';
 
-// What the bot gets when a deep link is opened: the command and the parameter of the link, which Telegram takes as 1 to
-// 64 of these characters. The command alone is the bot started without a link.
+// Telegram takes the parameter of a deep link as 1 to 64 of these characters, and sends a bare /start without one.
 const START_REGEXP = /^\/start(?: ([A-Za-z0-9_-]{1,64}))?$/;
 
 const STOP_REGEXP = /^\/stop$/;
@@ -56,7 +55,6 @@ const MEMBER_STATUS = Object.freeze({ KICKED: 'kicked', MEMBER: 'member' });
 const SET_WEBHOOK_METHOD = 'setWebhook';
 const WEBHOOK_SERVICE = 'telegram-webhook';
 
-// The kinds of update the webhook reads: Telegram is asked for these alone.
 const UPDATE_KINDS = Object.freeze(['message', 'my_chat_member']);
 
 const LINKED_KEY_PREFIX = 'telegram-linked:';
@@ -82,7 +80,6 @@ const REPLY = Object.freeze({
   UNLINKED: 'unlinked',
 });
 
-// The replies a template of the chat words already: what the chat hears once linked, or once unlinked.
 const TEMPLATE_REPLIES = Object.freeze({
   [REPLY.LINKED]: NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
   [REPLY.UNLINKED]: NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
@@ -123,8 +120,6 @@ function requireBotSettings(config, signature) {
   return settings;
 }
 
-// The token rides in the link alone: the row keeps its hash, as a session keeps that of its refresh token. A new link
-// ends the one before it.
 export async function createTelegramLink(userId) {
   const signature = 'createTelegramLink(userId)';
 
@@ -206,8 +201,6 @@ async function unlinkChat(user, {
   return true;
 }
 
-// Whatever the state of the bot: a chat stays removable once the app no longer has one. A link not yet used goes too,
-// and only the unlink of a chat is recorded and told.
 export async function removeTelegram({ userId, request } = {}) {
   assertUuid(userId, 'removeTelegram({ userId, request })', 'a user');
 
@@ -275,8 +268,7 @@ async function writeLink(user, { chatId, updateId }) {
   return true;
 }
 
-// The reply the chat is owed, or null for a chat linked now, which the notice of the link tells. The link is judged at
-// the moment the user pressed Start; a chat of another account stays where it is.
+// null for a chat linked now: the notice of the link tells it.
 function linkChat({
   token,
   chatId,
@@ -416,9 +408,8 @@ async function takeStart(message, token, updateId) {
   return sendReply(chatId, await readReply(reply, chatId), message.from?.language_code);
 }
 
-// /stop frees the chat from the account that holds it, though a stranger's link linked it; the actor is no user of the
-// app. The outbox tells the chat, as it tells the inbox, but sends nothing for a blocked account: its chat hears it at
-// once.
+// The outbox tells the chat of an active account, as it tells the inbox, and nothing to a blocked one: its chat hears
+// the unlink at once. The actor is no user of the app.
 function releaseChat(chatId, updateId) {
   return withTransaction(async () => {
     const holder = await lockChatOwner(chatId);
@@ -495,8 +486,6 @@ export async function takeTelegramUpdate(update) {
     : false;
 }
 
-// The address of the route, the secret it checks and the kinds of update it reads, all made of the config: once more
-// whenever the address of the app or the token of the bot changes.
 export async function setTelegramWebhook() {
   const { config } = getContext();
   const { apiUrl, botToken } = requireBotSettings(config, 'setTelegramWebhook()');

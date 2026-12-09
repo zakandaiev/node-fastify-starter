@@ -40,7 +40,7 @@ const TEXT_REFUSAL = Object.freeze({ status: 400, body: { ok: false, error_code:
 
 const BURST = 100;
 
-// fetch() refuses port 1 before the network: the Bot API is out of reach.
+// fetch() refuses port 1 before the network.
 const DOWN_URL = 'http://127.0.0.1:1';
 
 const NOT_DELIVERED_MESSAGE = 'Alert not delivered';
@@ -48,6 +48,7 @@ const FAILED_MESSAGE = 'Alert failed';
 const UNSTARTED_MESSAGE = `${REDIS_LABEL} was never told to connect: nothing reaches it, call connect() in the entrypoint`;
 
 const TELEGRAM_AND_WEBHOOK = Object.freeze([ALERT_CHANNEL.TELEGRAM, ALERT_CHANNEL.WEBHOOK]);
+const CORE_CHANNELS = Object.freeze([...TELEGRAM_AND_WEBHOOK, ALERT_CHANNEL.SLACK, ALERT_CHANNEL.DISCORD]);
 
 const EMPTY_RESULT = Object.freeze({ isDeduped: false, isThrottled: false, channels: {} });
 const DEDUPED_RESULT = Object.freeze({ isDeduped: true, isThrottled: false, channels: {} });
@@ -96,8 +97,6 @@ function openRedis(t, config, log) {
   return redis;
 }
 
-// Every channel named points at a receiver of the test. The Redis is a client of the test alone and is never started
-// unless the test starts it: the state of dedupe and throttle lives in the memory of that client, apart from the rest.
 async function openAlert(t, {
   channels = [ALERT_CHANNEL.WEBHOOK],
   respond = answerByDefault,
@@ -298,8 +297,6 @@ describe('alert', () => {
     assert.deepEqual(await runInContext(context, () => alert({ title: TITLE })), EMPTY_RESULT);
   });
 
-  // A zero deadline is refused by fetchUpstream() with a TypeError that no channel turns into a result of its own:
-  // it stands for a bug of a channel.
   test('a channel that throws counts as a failed delivery: the failure is logged and alert() still resolves', async (t) => {
     const { receiver, sink, send } = await openAlert(t, { channels: TELEGRAM_AND_WEBHOOK, alert: { sendTimeout: '0s' } });
     const result = await send(failureOf('payments'));
@@ -389,7 +386,7 @@ describe('alert', () => {
   test('holds for each channel it tried only whether it delivered, and the reason when it did not', async (t) => {
     const answers = {};
     const { receiver, sink, send } = await openAlert(t, {
-      channels: Object.values(ALERT_CHANNEL),
+      channels: CORE_CHANNELS,
       respond: (request) => answers[request.path] ?? answerByDefault(request),
     });
 

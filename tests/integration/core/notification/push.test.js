@@ -71,7 +71,6 @@ const LINKED_PAYLOAD = Object.freeze({ providerName: 'Google', ip: '203.0.113.7'
 
 const PUSH_ENV = Object.freeze({ ...FCM_TEST_ENV, ...WEB_PUSH_TEST_ENV });
 
-// Far below the 20s of the app: a send that hangs fails its test in seconds.
 const SEND_TIMEOUT = '5s';
 
 const WORKER = Object.freeze({
@@ -83,7 +82,6 @@ const WORKER = Object.freeze({
   stuckAfter: '15m',
 });
 
-// One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each.
 const SHORT_DEDUPE = '0.001s';
 
 // Far past a moment on either clock: the drain compares the end of a row with the clock of its host, a claim the moment a
@@ -96,14 +94,12 @@ const LIFE_LEFT = '1h';
 // clock of this process: the two clocks differ, so the seconds FCM gets are compared within this.
 const CLOCK_TOLERANCE_SECONDS = 5;
 
-// The flows only write the rows of their notifications: nothing listens on this port, and nothing has to.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
   APP_SMTP_FROM: 'noreply@app.test',
 });
 
-// The id of a private chat is the id of its Telegram user, above 32 bits.
 const CHAT_ID = 7123456789;
 const UPDATE_ID = 816000001;
 const PRIVATE_CHAT = 'private';
@@ -160,7 +156,6 @@ if (!testDb.skip) {
   beforeEach(() => testDb.readRows('DELETE FROM notifications'));
 }
 
-// A token of its own for each device: the hash of one is kept once in the whole table.
 function createToken() {
   return `${uuidv7()}:APA91b-${uuidv7()}`;
 }
@@ -187,7 +182,6 @@ async function insertSession(userId, { isRevoked = false, isExpired = false } = 
   return sessionId;
 }
 
-// A device registered under a session of its own, which may have ended since.
 async function insertDevice(userId, states = {}) {
   const sessionId = await insertSession(userId, states);
   const token = createToken();
@@ -201,7 +195,6 @@ async function insertDevice(userId, states = {}) {
   return { id, sessionId, token };
 }
 
-// A browser subscribed at the receiver under a session of its own, for the key of the app unless another one is named.
 async function insertWebPushDevice(userId, webPush, { publicKey } = {}) {
   const sessionId = await insertSession(userId);
   const { subscriber, subscription } = createWebPushSubscription(webPush, { publicKey });
@@ -217,8 +210,6 @@ async function insertWebPushDevice(userId, webPush, { publicKey } = {}) {
   return { id, endpoint: subscription.token, subscriber };
 }
 
-// The context of a worker: FCM at its receiver and, with its env, Web Push to the push services of the tests on this
-// machine; the alerts to the receiver of the test, the lines it logs to the sink of the test or nowhere.
 function openWorker(t, {
   fcm,
   alerts,
@@ -275,7 +266,6 @@ function notifyIn(pool, userId, { type = LINKED, payload = LINKED_PAYLOAD, chann
   })));
 }
 
-// The id of the push row of a security notice.
 async function notifyPush(pool, userId) {
   const [row] = await notifyIn(pool, userId);
 
@@ -302,7 +292,6 @@ async function readPushTypes(userId) {
   return (await testDb.readRows(PUSH_ROWS_SQL, { userId, channel: PUSH })).map((row) => row.type);
 }
 
-// What FCM got: the message of each send, in the order the sends came.
 function readMessages(fcm) {
   return fcm.findSends().map((request) => request.body.message);
 }
@@ -311,12 +300,10 @@ function readSentTokens(fcm) {
   return readMessages(fcm).map((message) => message.token).toSorted();
 }
 
-// The endpoints the push service of the tests took a push at, in the order the pushes came.
 function readPushedEndpoints(webPush) {
   return webPush.findPushes().map((request) => `${webPush.url}${request.path}`);
 }
 
-// The push as the drain writes it for a user who chose neither a language nor a time zone.
 function renderPush(worker) {
   return worker.run(() => renderNotification({
     type: LINKED,
@@ -363,14 +350,12 @@ function startUpdate(token) {
   };
 }
 
-// A chat linked as a user links one: a deep link of the user, Start pressed in the chat.
 async function linkChat(pool, userId) {
   const { url } = await pool.run(() => createTelegramLink(userId));
 
   return pool.run(() => takeTelegramUpdate(startUpdate(new URL(url).searchParams.get(START_PARAMETER))));
 }
 
-// A new address, confirmed by the code its message carries, which no worker has sent.
 async function changeEmail(pool, userId) {
   const email = `${uuidv7()}@mail.test`;
 

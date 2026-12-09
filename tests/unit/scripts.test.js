@@ -64,7 +64,6 @@ const UNCOMPRESSED_POINT = 0x04;
 const KEY_FILE_NAME = 'service-account.json';
 const NOT_SERVICE_ACCOUNT = 'is not the JSON key of a Google service account: of type "service_account" with project_id, client_email and an RSA private_key';
 
-// A line of the PEM of the private key: an output that printed the key would hold it.
 const PRIVATE_KEY_LINE = FCM_SERVICE_ACCOUNT.fields.private_key.split('\n')[1];
 
 const APPLE_PROVIDER_ID = 'apple';
@@ -76,12 +75,10 @@ const PEM_KEYS = Object.freeze({
   publicKeyEncoding: Object.freeze({ type: 'spki', format: 'pem' }),
 });
 
-// The .p8 file Apple gives for the key of the Apple record of the tests, under the name Apple gives it.
 const APPLE_PEM = decodeBase64Url(APPLE_SIGNING.privateKey).toString('utf8');
 const APPLE_KEY_FILE_NAME = `AuthKey_${APPLE_SIGNING.keyId}.p8`;
 const APPLE_LINES = Object.freeze([`${APPLE_KEY}=${APPLE_SIGNING.privateKey}`, `${APPLE_KEY_ID}=${APPLE_SIGNING.keyId}`]);
 
-// Keys Apple never gives: Sign in with Apple signs with ES256 alone.
 const P384_PEM = generateKeyPairSync('ec', { namedCurve: 'P-384', ...PEM_KEYS }).privateKey;
 const APPLE_PUBLIC_PEM = createPublicKey(APPLE_PEM).export(PEM_KEYS.publicKeyEncoding);
 
@@ -93,7 +90,6 @@ const PLAIN_ADDRESS_LINE = '❌ Telegram webhook failed: Telegram posts updates 
 const BAD_WEBHOOK_DESCRIPTION = 'Bad Request: bad webhook: Failed to resolve host: Name or service not known';
 
 describe('keygen', () => {
-  // The lines the script prints and the code it would exit with.
   async function keygen(args) {
     const lines = [];
     const code = await runKeygen({ args, print: (line) => lines.push(line) });
@@ -291,8 +287,7 @@ describe('api-index', () => {
 });
 
 describe('migrate: what needs no database', () => {
-  // The lines the script prints and the code it would exit with; "env" puts the database out of reach. Redis is out of
-  // reach in every run: one that may change the database connects to it.
+  // Redis is out of reach in every run: a run that may change the database connects to it.
   async function migrate(args, { directory, env = {} } = {}) {
     const lines = [];
     const code = await runMigrate({
@@ -449,7 +444,6 @@ describe('migrate: what needs no database', () => {
 });
 
 describe('job: what needs no database', () => {
-  // The lines the script prints and the code it would exit with.
   async function job(args, readConfig) {
     const lines = [];
     const code = await runJob({ readConfig, args, print: (line) => lines.push(line) });
@@ -599,7 +593,6 @@ describe('alert-test', () => {
   });
 });
 
-// The Bot API of the tests is a receiver: no run here reaches Telegram.
 describe('telegram-webhook', () => {
   async function setWebhook(readConfig) {
     const lines = [];

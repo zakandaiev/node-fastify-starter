@@ -33,7 +33,6 @@ const PUBLIC = Object.freeze({ auth: false });
 const QUERY_VALUES_MESSAGE = 'Database query with its values';
 const BAD_FIELD_CODE = 'ER_BAD_FIELD_ERROR';
 
-// Well below the wait for a table of the pool: a statement that ends by then was cut by its signal.
 const ABORT_AFTER = '0.2s';
 const PROMPT_MS = 2500;
 const HANG_TIMEOUT_MS = 10000;
@@ -43,7 +42,7 @@ const GROUPED_SQL = 'SELECT status, COUNT(*) AS user_count FROM users GROUP BY s
 const INSERT_USER_SQL = 'INSERT INTO users (id, first_name, last_name, status, created_at) VALUES (:id, :firstName, :lastName, :status, :createdAt)';
 const INSERT_GROUP_SQL = 'INSERT INTO groups (slug, name) VALUES (:slug, :name)';
 
-// The last name of Oksana ends with a backslash: in SQL its literal is 'Back\\', the first backslash escaping the second.
+// In SQL the literal of the name is 'Back\\', the first backslash escaping the second.
 const BACKSLASH = '\\';
 const BACKSLASH_NAME = `Back${BACKSLASH}`;
 const BACKSLASH_LITERAL = `'Back${BACKSLASH}${BACKSLASH}'`;
@@ -88,13 +87,11 @@ const USERS = Object.freeze([
 ]);
 const GROUPS = Object.freeze([{ slug: 'editors', name: 'Editors' }, { slug: 'managers', name: 'Managers' }]);
 
-// A filter of the last name, which the entity schema does not offer: a text filter that takes a backslash.
 const LAST_NAME_SCHEMA = Object.freeze({
   properties: { lastName: userSchema.properties.lastName },
   filters: { lastName: { type: FILTER_TYPE.TEXT } },
 });
 
-// Ivan, Oksana and Bohdan: active, "an" in the first name, created from November 5 on.
 const THREE_FILTERS = Object.freeze({ firstName: 'an', status: USER_STATUS.ACTIVE, createdAtFrom: '2026-11-05T00:00:00.000Z' });
 
 const LIST_SCHEMA = createSchema(userSchema, paginationSchema)
@@ -405,7 +402,6 @@ describe('createQuery on MariaDB', { skip: testDb.skip }, () => {
   });
 });
 
-// A table of the test alone: its rows tie on a moment or on text of a collation that takes a2 and A2 for one value.
 const PROBE_TABLE_SQL = `
   CREATE TABLE cursor_probe (
     id UUID NOT NULL,
@@ -452,7 +448,6 @@ function readProbePage(batch, { sort, limit, cursor = null }) {
   return execute(createQuery(PROBE_SQL, { batch }).sort(PROBE_SCHEMA, { sort }).paginate({ limit, cursor }, { isCursor: true }));
 }
 
-// A cursor that does not move on would walk for ever: past this many pages the walk fails instead.
 const WALK_MAX_PAGES = 20;
 
 async function walkProbes(batch, page, cursor = null, pages = []) {

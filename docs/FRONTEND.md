@@ -1,7 +1,22 @@
 # Frontend contract
 
-The page runs on the origin of the API (`https://<APP_HOST>`, the API under `/api`); another origin is not supported
-out of the box, a dev server aside ([Development](#development)). Swagger (`/docs`, dev mode) lists every route.
+The page runs on the origin of the API (`https://<APP_HOST>`, the API under `/api`), or on another host of its site
+named in `APP_SITE_HOST`, such as `app.example.com` beside `api.example.com` or a dev server
+([Development](#development)). Swagger (`/docs`, dev mode) lists every route.
+
+From another host:
+
+- `fetch()` calls `https://<APP_HOST>/api/…` with `credentials: 'include'`, or no cookie is sent or kept;
+- `EventSource` opens there with `{ withCredentials: true }`, a socket on `wss://<APP_HOST>`;
+- a sign-in, or the linking of a provider, navigates to `https://<APP_HOST>/api/v1/auth/<id>`;
+- the page's CSP names `https://<APP_HOST>` in `connect-src` and `img-src` (with S3, the bucket's origin too), and
+  `wss://<APP_HOST>` for a socket;
+- the markers carry as `Domain` the closest domain both hosts are under, unless only the port differs: delete one with
+  that `Domain` and `Path=/`.
+
+A page of another site gets no cookie of the API: the start refuses an `APP_SITE_HOST` that shares no domain with
+`APP_HOST`, and two hosts of a platform's domain, such as `*.vercel.app`, are two sites too. Put the API on a subdomain
+of the frontend's domain, or proxy `/api` and `/upload` from the frontend with `APP_HOST` naming its host.
 
 ## Answers
 
@@ -362,7 +377,7 @@ browser: one tab holds it under a Web Lock and shares its events over a `Broadca
 connections to a host over HTTP/1.1).
 
 ```js
-const stream = new EventSource('/api/v1/notifications/stream'); // a dev origin: { withCredentials: true }
+const stream = new EventSource('/api/v1/notifications/stream'); // another host: { withCredentials: true }
 
 stream.addEventListener('open', () => readBadgeAndList());
 stream.addEventListener('notification', (event) => showOnce(JSON.parse(event.data))); // drop an id already shown
@@ -492,8 +507,9 @@ self.addEventListener('notificationclick', (event) => {
 other field is dropped.
 
 - Report each error once (`error` and `unhandledrejection` listeners) and drop a failed report, or it reports itself.
-- A page needs no token: its `Origin` is the app's or one of `APP_CORS_ORIGINS` (another is `403 ORIGIN_ERROR`). A
-  server that renders pages sends `Authorization: Bearer <APP_LOG_API_KEY>`. Neither is `401`.
+- A page needs no token: its `Origin` is that of `APP_HOST` or `APP_SITE_HOST`, or one of `APP_CORS_ORIGINS` (another
+  is `403 ORIGIN_ERROR`). A server that renders pages sends `Authorization: Bearer <APP_LOG_API_KEY>`. Neither is
+  `401`.
 - Up to 64 KB (`413`), 20 reports a minute or 100 with the key (`429`).
 
 ## Retrying a write
@@ -541,7 +557,8 @@ await fetch('/api/v1/users/me/phone/code', {
 - `400 CAPTCHA_ERROR`: execute again and send once more, then show an error. A script that never loads (an ad blocker,
   no consent) gives no token: wrap `ready` and `execute` in a timeout and say the check is unavailable. `502`: Google
   failed, try later. A low score never refuses.
-- The page's host must be the app's or one of `APP_CORS_ORIGINS`; use a key of its own for `localhost`.
+- The page's host must be that of `APP_HOST`, `APP_SITE_HOST` or one of `APP_CORS_ORIGINS`; use a key of its own for
+  `localhost`.
 - CSP: `script-src https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/`, `frame-src
   https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/`, `connect-src
   https://www.google.com/recaptcha/`, or a nonce on the script tag.
@@ -554,8 +571,10 @@ await fetch('/api/v1/users/me/phone/code', {
   `{ "email": "anna@example.com" }` signs in as that email, making the account if needed; it sets the cookies and gives
   `data.accessToken` for Swagger and curl.
 - **Origin**: a `POST`, `PUT`, `PATCH`, `DELETE` or socket upgrade of an unknown origin is `403 ORIGIN_ERROR`, and a
-  proxy passes the page's `Origin` on: add the dev server (`http://localhost:5173`) to `APP_CORS_ORIGINS`, or name it in
-  `APP_HOST` behind a proxy. Without a proxy, fetch the API with `credentials: 'include'`, or no cookie is sent or kept.
+  proxy passes the page's `Origin` on: name the dev server in `APP_SITE_HOST`, another port of the API's host
+  (`localhost:5173` beside `APP_HOST=localhost:4173`), or in `APP_HOST` behind a proxy. `127.0.0.1` beside `localhost`,
+  or `app.localhost` beside `api.localhost`, are two sites, which the start refuses. Without a proxy, the page calls
+  the API as from [another host](#frontend-contract).
 - **Proxy**: forward the address of the browser and keep `Host`, or every device that reaches the dev server counts as
   this machine. On the disk, `avatarUrl` is built on `APP_PROTOCOL` and `APP_HOST`: when they name the dev server, proxy
   `/upload` too. `ws: true` passes a socket on.

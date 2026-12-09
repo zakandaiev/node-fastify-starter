@@ -7,11 +7,9 @@ import nodePath from 'node:path';
 import { before, describe, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-// What fastify-plugin leaves on the function it is given.
 const META_KEY = Symbol.for('plugin-meta');
 const SKIP_OVERRIDE_KEY = Symbol.for('skip-override');
 
-// The name fastify-plugin makes up for a plugin that is given none.
 const MADE_UP_NAME_REGEXP = /-auto-\d+$/;
 const NAME_REGEXP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
@@ -29,7 +27,6 @@ async function readPlugin(file) {
   return { file, plugin, name: plugin?.[META_KEY]?.name };
 }
 
-// The files autoload takes: it leaves out every path with an entry that starts with "_".
 async function readPlugins() {
   const files = await readdir(absPath.plugin, { recursive: true });
 
@@ -60,7 +57,6 @@ describe('every file of src/plugins', () => {
     assert.deepEqual(listFiles(plugins.filter((plugin) => !hasOwnName(plugin))), []);
   });
 
-  // Autoload keeps the plugins in a map by name: of two that share one the app loads a single one, without a word.
   test('gives its plugin a name that no other has', () => {
     const shared = Object.entries(Object.groupBy(plugins, ({ name }) => name))
       .filter(([, sharing]) => sharing.length > 1)

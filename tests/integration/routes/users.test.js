@@ -25,6 +25,7 @@ import {
   removeTestUploads,
   textPart,
 } from '#root/tests/helper/multipart.js';
+import { UNKNOWN_LOCALE } from '#root/tests/helper/notification.js';
 import { createTcpProxy, createTestRedis } from '#root/tests/helper/redis.js';
 import {
   assertChallenged,
@@ -105,30 +106,22 @@ const UPDATE_ACTION = 'user.update';
 
 const VERIFIED_AT = '2026-02-01T00:00:00.000Z';
 
-// A row of a list of users; one user alone is answered with every column of the table but those of SERVER_FIELDS, the
-// avatar as its URL.
 const LIST_FIELDS = Object.freeze(['id', 'email', 'firstName', 'lastName', 'avatarUrl', 'status', 'createdAt']);
 const SERVER_FIELDS = Object.freeze(['telegramChatId', 'telegramLinkHash', 'telegramLinkExpiresAt']);
 
-// The avatar keys of the users the reads make name no file: the URL the API makes of a key needs none.
 const AVATAR_EXTENSION = 'webp';
 
 const EMOJI = String.fromCodePoint(0x1F642);
-// U+1D54D, a capital V of a mathematical font: a name keeps the plain letter.
 const FONT_V = String.fromCodePoint(0x1D54D);
-// U+20BB7, a CJK letter beyond the BMP: four bytes in UTF-8, which only utf8mb4 holds.
 const WIDE_LETTER = String.fromCodePoint(0x20BB7);
 // The first half of the four bytes of an emoji is no UTF-8: the parser of the query string keeps it as it came.
 const BROKEN_SEQUENCE = '%F0%9F';
 const LIKE_WILDCARD = '%';
 
-// Each test of the list makes its users in a month of its own, which no other user of the file is made in.
 const LIST_MONTH = Object.freeze({ createdAtFrom: '2021-03-01T00:00:00.000Z', createdAtTo: '2021-03-31T23:59:59.999Z' });
 const TEXT_MONTH = Object.freeze({ createdAtFrom: '2022-03-01T00:00:00.000Z', createdAtTo: '2022-03-31T23:59:59.999Z' });
 const CACHE_MONTH = Object.freeze({ createdAtFrom: '2023-03-01T00:00:00.000Z', createdAtTo: '2023-03-31T23:59:59.999Z' });
 
-// Two of them made at one moment, and two first names that differ in case only: the id orders each pair. The name in
-// lower case comes first, so that a sort by the bytes of the name would put it last.
 const TWIN_MOMENT = '2021-03-12T08:00:00.000Z';
 const PEOPLE = Object.freeze([
   Object.freeze({
@@ -157,7 +150,6 @@ const PEOPLE = Object.freeze([
     createdAt: '2021-03-14T08:00:00.000Z',
   }),
 ]);
-// A millisecond after the end of the month of the list.
 const OUTSIDER = Object.freeze({
   firstName: 'Олена',
   lastName: 'Kravets',
@@ -169,7 +161,6 @@ const TEXT_PEOPLE = Object.freeze([
   Object.freeze({ firstName: 'Олена', lastName: 'Lysenko', createdAt: '2022-03-12T08:00:00.000Z' }),
 ]);
 
-// A user whose email a provider has confirmed, with every field of a profile filled.
 const VERIFIED_PROFILE = Object.freeze({
   firstName: 'Olha',
   lastName: 'Melnyk',
@@ -178,7 +169,6 @@ const VERIFIED_PROFILE = Object.freeze({
   timezone: 'Europe/Kyiv',
 });
 
-// A photo of a phone with the place it was taken at, a picture of a page and a program renamed into an image.
 const KB = 1024;
 const PHOTO_WIDTH = 1024;
 const PHOTO_HEIGHT = 768;
@@ -197,16 +187,13 @@ const PHOTO = await createImage(PHOTO_WIDTH, PHOTO_HEIGHT).jpeg().withExif(EXIF)
 const PNG = await createImage(PNG_WIDTH, PNG_HEIGHT).png().toBuffer();
 const PROGRAM = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(KB)]);
 
-// maxSize of the avatar of PATCH /me.
 const AVATAR_MAX_SIZE = convertStringToBytes('5MB');
 const OVERSIZED = Buffer.alloc(AVATAR_MAX_SIZE + KB, 1);
 
 const STRANGER_KEY = `${uuidv7()}.webp`;
 
-// The statement of lockAccount() a change waits in while another session holds the row of its user.
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
 
-// The answers to a token of these scopes, "*" for full access: the list, a user, a change of that user.
 const ROUTE_ACCESS = Object.freeze([
   [[], [403, 403, 403]],
   [[SCOPE.GROUPS_ALL], [403, 403, 403]],
@@ -216,7 +203,6 @@ const ROUTE_ACCESS = Object.freeze([
   [[SCOPE_ALL], [200, 200, 200]],
 ]);
 
-// Each a body against the schema, with the column and the operator of what is wrong in it.
 const INVALID_BODIES = Object.freeze([
   [{ firstName: 'Dr. Anna' }, [['firstName', 'format']]],
   [{ firstName: 'Anna2' }, [['firstName', 'format']]],
@@ -227,7 +213,6 @@ const INVALID_BODIES = Object.freeze([
   [{ email: 'anna.example.com' }, [['email', 'format']]],
 ]);
 
-// Fields of a user that a change through the body does not write: the schema drops them, and nothing is left.
 const FOREIGN_BODIES = Object.freeze([
   {},
   { status: USER_STATUS.BLOCKED },
@@ -237,9 +222,8 @@ const FOREIGN_BODIES = Object.freeze([
   { locale: 'uk', timezone: 'Europe/Kiev' },
 ]);
 
-// Each a language or a time zone against the schema of PATCH /me, with the column and the operator of what is wrong in it.
 const WRONG_PREFERENCES = Object.freeze([
-  [{ locale: 'de' }, [['locale', 'enum']]],
+  [{ locale: UNKNOWN_LOCALE }, [['locale', 'enum']]],
   [{ locale: 'EN' }, [['locale', 'enum']]],
   [{ locale: 'uk-UA' }, [['locale', 'enum']]],
   [{ timezone: 'Mars/Base' }, [['timezone', 'format']]],
@@ -257,7 +241,6 @@ const TASKS_SQL = 'SELECT status, last_error FROM tasks WHERE user_id = :userId 
 
 const PICTURE_URL = 'https://lh3.googleusercontent.com/a/photo.png';
 
-// The rows a change of a user writes: a refused one, or one with nothing to change, leaves each of them as it was.
 const STATE_TABLES = Object.freeze([TABLE.USERS, TABLE.AUDIT_LOGS]);
 
 function toQuery(params) {
@@ -270,7 +253,6 @@ function toAvatarUrl(fastify, avatarKey) {
     : fastify.storage.url(avatarKey);
 }
 
-// A user with every column written as the test names it, and so what the API answers about them.
 async function createProfile(fastify, { avatarKey = null, ...fields } = {}) {
   const profile = {
     email: `user-${uuidv7()}@example.com`,
@@ -308,8 +290,6 @@ async function createListed(fastify, fields) {
   return pick(await createProfile(fastify, fields), LIST_FIELDS);
 }
 
-// The row as the API names its columns and writes its moments, the key of the avatar as its URL. The chat and the deep
-// link never leave the server.
 async function readProfile(fastify, id) {
   const [row] = await readAppRows(fastify, USER_ROW_SQL, { id });
   const { avatarKey, ...user } = omit(toJsonTree(rowToCamel(row)), SERVER_FIELDS);
@@ -327,7 +307,6 @@ async function readStoredImage(fastify, key) {
   return sharp(await fastify.storage.get(key)).metadata();
 }
 
-// A copy of the picture of a provider that the user waits for, as a new identity of theirs sets it.
 function enqueuePicture(fastify, userId) {
   return runInTransaction(fastify, () => enqueueTask({
     type: TASK_TYPE.USER_PROVIDER_PICTURE,
@@ -340,7 +319,6 @@ async function readTaskStates(fastify, userId) {
   return (await readAppRows(fastify, TASKS_SQL, { userId })).map((task) => [task.status, task.last_error]);
 }
 
-// A user who signs in with the profile the test names: their device and what the API answers about them.
 async function signInProfile(fastify, fields = VERIFIED_PROFILE) {
   const user = await createProfile(fastify, fields);
 
@@ -361,7 +339,6 @@ async function assertNoValues(fastify, entityId, values) {
   values.forEach((value) => assert.ok(!text.includes(value), value));
 }
 
-// The text the list has searched the first names for, as the answer names it among its filters.
 function readSearched(response) {
   return response.json().filters.find((filter) => filter.name === 'firstName').value;
 }
@@ -534,8 +511,6 @@ describe('GET /api/v1/users/me', { skip: testRedis.skip || testDb.skip }, () => 
     assertOk(await send(fastify, device, getMeRequest()), user);
   });
 
-  // Deleted outside the API, the user takes the rows of their sessions along through the foreign key, and nobody marks
-  // the sessions revoked: Redis keeps the mark of a live one, which lets the token past the guard until it ends.
   test('answers 401 AUTHENTICATION_ERROR to GET and to PATCH once the row of the user is gone while their session is still taken for alive', async (t) => {
     const fastify = await openRouteApp(t, testDb);
     const device = await signInAs(fastify);
@@ -1003,7 +978,6 @@ describe('the cache of the reads of users', { skip: testRedis.skip || testDb.ski
   test('with Redis up serves a user and the list again from the cache until PATCH /:id, whose change the next reads show at once, with what was written behind its back', async (t) => {
     const fastify = await openRouteApp(t, testDb);
 
-    // The first read of a table whose version is not there yet starts it and goes to the database, caching nothing.
     await runInApp(fastify, () => invalidateCacheTables([TABLE.USERS]));
 
     const [reader, manager] = await mapSeries([[SCOPE.USERS_READ], [SCOPE.USERS_MANAGE]], (scopes) => signInAs(fastify, scopes));

@@ -4,7 +4,6 @@ import fp from 'fastify-plugin';
 
 const NONE = "'none'";
 
-// The API answers with JSON and redirects: a document of its origin has nothing to load, to frame or to submit.
 const API_CONTENT_SECURITY_POLICY = freezeDeep({
   useDefaults: false,
   directives: {
@@ -17,7 +16,7 @@ const API_CONTENT_SECURITY_POLICY = freezeDeep({
 
 const DENY_FRAMES = freezeDeep({ action: 'deny' });
 
-// The other headers keep the defaults of helmet. Swagger UI of dev mode runs scripts and styles of its own.
+// Swagger UI of dev mode runs scripts and styles of its own, which the policy would block.
 async function useHelmet(fastify) {
   await fastify.register(fastifyHelmet, {
     contentSecurityPolicy: fastify.config.app.isDev

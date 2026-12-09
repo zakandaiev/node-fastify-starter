@@ -102,8 +102,6 @@ const PRESIGN_VECTOR = Object.freeze({
   signature: 'aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404',
 });
 
-// Derived apart from the module: a signature equals the one of a canonical request of this hash only when the canonical
-// request of the module hashes to it as well.
 function signCanonicalHash(canonicalHash) {
   const key = SCOPE.split('/').reduce((secret, part) => hmac(part, secret, { encoding: 'buffer' }), `AWS4${SECRET}`);
 

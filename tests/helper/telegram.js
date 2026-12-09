@@ -3,8 +3,6 @@ import { createSmsReceiver } from '#root/tests/helper/sms.js';
 import { compact } from '#utils/object.js';
 import { createHmac } from 'node:crypto';
 
-// Never a real bot: the provider of the tests points at the receiver below. The token and the name have the formats the
-// env schema takes; the bot of the alerts in tests/helper/alert.js is another one.
 export const TELEGRAM_BOT_ENV = Object.freeze({
   APP_TELEGRAM_BOT_TOKEN: '987654321:notices-token_for-the-test',
   APP_TELEGRAM_BOT_USERNAME: 'AcmeNoticesBot',
@@ -15,7 +13,6 @@ export const BOT_API_METHOD = Object.freeze({
   SET_WEBHOOK: 'setWebhook',
 });
 
-// The id the receiver gives every message it takes by default.
 export const BOT_API_MESSAGE_ID = 4711;
 
 const PATH_SEPARATOR = '/';
@@ -32,7 +29,7 @@ export function readBotApiMethod(request) {
   return request.path.slice(request.path.lastIndexOf(PATH_SEPARATOR) + 1);
 }
 
-// A refusal as the Bot API writes it: the status once more as error_code, a description, and parameters for a few.
+// A refusal as the Bot API writes it.
 export function refuseBotApiCall(status, description, parameters) {
   return {
     status,
@@ -45,7 +42,7 @@ export function refuseBotApiCall(status, description, parameters) {
   };
 }
 
-// The answers of the Bot API the tests refuse with, as Telegram words them.
+// As Telegram words them.
 export const BOT_API_REFUSALS = Object.freeze({
   BLOCKED: refuseBotApiCall(403, 'Forbidden: bot was blocked by the user'),
   DEACTIVATED: refuseBotApiCall(403, 'Forbidden: user is deactivated'),
@@ -57,8 +54,6 @@ export const BOT_API_REFUSALS = Object.freeze({
   UNAVAILABLE: refuseBotApiCall(502, 'Bad Gateway'),
 });
 
-// What the receiver answers when a test does not: sendMessage takes the message, setWebhook sets the webhook, and a
-// method it does not know is a 404, as Telegram answers one.
 export function answerBotApiByDefault(request) {
   const method = readBotApiMethod(request);
 
@@ -83,8 +78,6 @@ export function answerBotApiByDefault(request) {
   return refuseBotApiCall(404, 'Not Found');
 }
 
-// A local Bot API, so that no test writes to Telegram: the receiver of the SMS providers records the calls and answers
-// them, by default as the Bot API does.
 export async function createBotApiReceiver(t, respond = answerBotApiByDefault) {
   const receiver = await createSmsReceiver(t, async (request) => (await respond(request)) ?? answerBotApiByDefault(request));
 
@@ -94,8 +87,6 @@ export async function createBotApiReceiver(t, respond = answerBotApiByDefault) {
   };
 }
 
-// The telegram section of a config whose bot of the env points at the receiver: createTestConfig() merges it over the
-// notification section of the tests.
 export function readTelegramSection(receiver, { env = TELEGRAM_BOT_ENV, ...telegram } = {}) {
   const base = createTestConfig({ env }).notification.telegram;
   const providers = Object.fromEntries(Object.entries(base.providers).map(([id, settings]) => [
@@ -108,9 +99,7 @@ export function readTelegramSection(receiver, { env = TELEGRAM_BOT_ENV, ...teleg
   return { ...base, providers, ...telegram };
 }
 
-// initData as Telegram signs it, by node:crypto and not by the code under test: every field but the hash, sorted by
-// name, "name=value" a line, under the HMAC-SHA256 of the token keyed by "WebAppData". The user goes in as JSON, and
-// auth_date is now unless the fields name one.
+// initData as Telegram signs it, by node:crypto and not by the code under test.
 export function signInitData({ user, ...fields } = {}, botToken = TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN) {
   const signed = compact({
     auth_date: String(Math.floor(Date.now() / MS_IN_SECOND)),

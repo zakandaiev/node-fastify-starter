@@ -37,7 +37,7 @@ const telegramChat = closedObject('The chat', {
   type: { type: 'string', description: 'private, group, supergroup or channel' },
 });
 
-// Of an update, what the bot reads, every field optional: an update of another kind is answered as any other.
+// Every field optional: an update of another kind is answered as any other.
 const telegramUpdate = freezeDeep({
   properties: {
     update_id: { type: 'integer', description: 'The number Telegram gives the update' },
@@ -68,7 +68,6 @@ const telegramUpdate = freezeDeep({
   },
 });
 
-// The answer tells no more than 401: neither the secret expected nor what was wrong. A run of refusals is told once.
 async function refuseWebhook(request, provider, message) {
   request.log.warn({ webhook: { provider } }, REFUSED_LOG_MESSAGE);
   await alert({
@@ -95,8 +94,6 @@ export function readWebhookCheck(provider, settings) {
   };
 }
 
-// One report after another, each its own statement: a provider sends one at a time, and a failure of the database is a
-// 5xx the provider may or may not send again.
 export function readWebhookHandler(provider) {
   return async function postWebhook(request, reply) {
     await mapSeries(provider.parseWebhook(request), (report) => applyDeliveryReport({
@@ -109,7 +106,6 @@ export function readWebhookHandler(provider) {
   };
 }
 
-// The body under the media type the provider posts: another one is a 415, and the form is coerced as a query is.
 export function readWebhookSchema(provider) {
   const { mediaType, query, body } = provider.webhook;
   const schema = createSchema({ properties: { ...query, ...body } })
@@ -127,8 +123,6 @@ export function readWebhookSchema(provider) {
   return withBodyMediaType(schema, mediaType);
 }
 
-// An onRequest hook, before the body is read: Telegram sends the secret npm run telegram:webhook gave it, which the token
-// of the bot derives.
 export function readTelegramCheck(settings) {
   const secret = deriveWebhookSecret(settings.botToken);
 

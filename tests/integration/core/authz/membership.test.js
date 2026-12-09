@@ -47,7 +47,6 @@ const REVOKE_REFUSAL = /^revokeMembership\(\{ userId, group, actorId, request \}
 const GRANT_TRANSACTION_REFUSAL = /^grantMembership\(\{ userId, group, actorId, request \}\) runs inside withTransaction\(\), with the record it writes$/;
 const REVOKE_TRANSACTION_REFUSAL = /^revokeMembership\(\{ userId, group, actorId, request \}\) runs inside withTransaction\(\), with the record it writes$/;
 
-// The rows a membership writes.
 const STATE_TABLES = Object.freeze([TABLE.USER_GROUPS, TABLE.AUDIT_LOGS]);
 
 let fastify = null;
@@ -82,7 +81,6 @@ function membershipRecordOf(action, {
   });
 }
 
-// Each wrong in one field of a call that is valid otherwise; an actorId left out is the system, not a wrong one.
 function listWrongCalls({ userId, group, actorId }) {
   const id = uuidv7();
   const wrongIds = ['', 'user-1', 42, false, id.toUpperCase(), { id }, [id]];
@@ -113,7 +111,6 @@ describe('grantMembership and revokeMembership', { skip: testRedis.skip || testD
     fastify = await testDb.buildApp({ db: SMALL_POOL });
     await connectAppRedis(fastify);
 
-    // The first read of a table whose version is not there yet starts it and goes to the database, caching nothing.
     await runInApp(fastify, () => invalidateCacheTables([TABLE.USER_GROUPS]));
   });
 
@@ -193,7 +190,6 @@ describe('grantMembership and revokeMembership', { skip: testRedis.skip || testD
     assert.deepEqual(await readMemberships(fastify, group.id), [membershipOf({ userId: memberId, group, grantedBy: actorId })]);
   });
 
-  // The row behind the back is written by a statement that moves no version: the cached read does not learn of it.
   test('both move the version of user_groups once their transaction commits: a cached read of the members, which a write behind its back does not reach, is read again after each and shows it', async () => {
     const [behindId, userId, actorId] = await createUsers(['behind', 'member', 'actor']);
     const group = await insertGroup(fastify);

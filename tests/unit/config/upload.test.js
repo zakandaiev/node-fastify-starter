@@ -16,7 +16,6 @@ const JPEG_SCANS_MIN = 20;
 // The longest life of an address SigV4 signs: 7 days.
 const SIGNED_URL_MAX_SECONDS = 604_800;
 
-// Never a real account: a config test only reads them.
 const S3_ENV = Object.freeze({
   APP_S3_ENDPOINT: 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com',
   APP_S3_REGION: 'auto',

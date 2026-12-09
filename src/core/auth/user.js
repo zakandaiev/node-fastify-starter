@@ -45,8 +45,7 @@ export function assertActiveUser(user) {
   return user;
 }
 
-// The first lock of every flow that changes a user or what refers to one: a lock taken outside a transaction would end
-// with its own statement.
+// The first lock of every flow that changes a user or what refers to one.
 export async function lockUsers(userIds) {
   const signature = 'lockUsers(userIds)';
 
@@ -65,8 +64,6 @@ export async function lockUsers(userIds) {
   return query.fetchAll();
 }
 
-// The user of a request, who acts on their own account: one who is there no more is signed out, a blocked one is
-// refused.
 export async function lockAccount(userId) {
   assertUuid(userId, 'lockAccount(userId)', 'a user');
 
@@ -79,7 +76,6 @@ export async function lockAccount(userId) {
   return assertActiveUser(user);
 }
 
-// A user acting on another: their own account has routes of its own, which a flow on another user would bypass.
 export function assertOtherUser(actorId, userId, signature = 'assertOtherUser(actorId, userId)') {
   assertUuid(actorId, signature, 'the actor');
   assertUuid(userId, signature, 'a user');
@@ -91,7 +87,6 @@ export function assertOtherUser(actorId, userId, signature = 'assertOtherUser(ac
   return true;
 }
 
-// The actor is null once their row is gone, and then holds nothing; the user acted on is not found without theirs.
 export async function lockActorAndUser({ actorId, userId } = {}) {
   const signature = 'lockActorAndUser({ actorId, userId })';
 

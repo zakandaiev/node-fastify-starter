@@ -104,8 +104,8 @@ export function isStringValidJson(value) {
   }
 }
 
-// The keys the JSON body parser of a route refuses: Object.assign() or a merge of the result would take them for the
-// prototype. A reviver sees each key decoded, "\u005f_proto__" as "__proto__", and its throw ends the parse.
+// Object.assign() or a merge of the result would take these keys for the prototype. A reviver sees each key decoded,
+// "\u005f_proto__" as "__proto__", and its throw ends the parse.
 function refusePrototypeKey(key, value) {
   if (key === PROTO_KEY || (key === CONSTRUCTOR_KEY && isObject(value) && Object.hasOwn(value, PROTOTYPE_KEY))) {
     throw new SyntaxError(PROTOTYPE_KEY_MESSAGE);
@@ -114,8 +114,7 @@ function refusePrototypeKey(key, value) {
   return value;
 }
 
-// The object a JSON text holds, or null: for an answer that may be anything. The error of the parse is not passed on:
-// it quotes the text around the place it failed.
+// The error of the parse is not passed on: it quotes the text around the place it failed.
 export function parseJsonObject(value, { isPrototypeKeyRefused = false } = {}) {
   if (!isString(value)) {
     return null;

@@ -36,7 +36,6 @@ const WINDOW_SEPARATOR = ':';
 
 const DURATION_KEYS = Object.freeze(['dedupeTtl', 'throttleWindow', 'suppressedTtl', 'sendTimeout']);
 
-// What is still to be done for the alerts, by the Redis that keeps their state.
 const PENDING_WORK = new WeakMap();
 
 function createResult({ isDeduped = false, isThrottled = false, channels = {} } = {}) {
@@ -74,7 +73,6 @@ function assertOptions(options) {
   }
 }
 
-// A silent alert has a window of its own, so the weekly canary never takes the slot of a real failure.
 // The public space is anyone's: it never decides to be silent.
 function readOptions(options) {
   assertOptions(options);
@@ -119,7 +117,6 @@ function readStateOptions(context, input) {
   };
 }
 
-// A channel that throws is a bug of that channel: it must not take the others down with it.
 async function sendToChannel(channel, message, context) {
   try {
     return await channel.send(channel.render(message), {
@@ -160,7 +157,6 @@ function toChannelResults(names, outcomes) {
     : { isDelivered: false, reason: outcomes[index].reason }]));
 }
 
-// Nothing reached a channel: the mark goes when another try may pass, and the count goes back to its window.
 // A report of the public space keeps its mark: its repeat must not tell a page whether the channels work.
 async function settleUndelivered(state, outcomes, suppressedCount) {
   const isReleasable = state.space !== ALERT_SPACE.PUBLIC && outcomes.some((outcome) => outcome.isRetryable);
@@ -309,8 +305,7 @@ async function run(context, input) {
 }
 
 // Never throws and never rejects: error handlers and hooks nobody awaits call it, and a wrong call is only logged.
-// isDetached does not wait for the channels, for a public route, whose answer time would tell whether they hang,
-// and for a process that shuts down; "delivery" resolves with what the channels did.
+// isDetached does not wait for the channels, for a public route, whose answer time would tell whether they hang.
 export async function alert(options) {
   const context = findContext();
   const isDetached = isDetachedCall(options);
@@ -332,8 +327,6 @@ export async function alert(options) {
   }
 }
 
-// What a caller that tries again needs, such as the watchdog of the cache: false when the alert was held back
-// or reached none of the channels it tried; with no channel on, there is no one to try again for.
 export function isAlertReported(result) {
   const outcomes = Object.values(result?.channels ?? {});
 
@@ -360,8 +353,8 @@ export async function settleAlerts(redis) {
   return settleAlerts(redis);
 }
 
-// For a process that closes its clients of createRedisClients(): an alert still on its way keeps its state in the main
-// Redis, so both close once it has settled. Whatever starts alerts, such as the timers of a worker, stops before.
+// An alert still on its way keeps its state in the main Redis, so both close once it has settled. Whatever starts
+// alerts, such as the timers of a worker, stops before.
 export async function closeRedisAfterAlerts({ redis, cacheRedis } = {}) {
   if (!isFunction(redis?.close) || !isFunction(cacheRedis?.close)) {
     throw new TypeError('closeRedisAfterAlerts({ redis, cacheRedis }) requires both clients of createRedisClients()');
@@ -373,7 +366,7 @@ export async function closeRedisAfterAlerts({ redis, cacheRedis } = {}) {
   return true;
 }
 
-// For every process that sends alerts, once at its start: the names of the channels only, their settings hold tokens.
+// The names of the channels only: their settings hold tokens.
 export function logAlertChannels(alertConfig, log) {
   const names = findEnabledChannels(alertConfig).map((channel) => channel.name);
 
@@ -384,7 +377,6 @@ export function logAlertChannels(alertConfig, log) {
   return names;
 }
 
-// For the plugin that starts the alerts: a duration nobody can read would show itself only once an alert is due.
 export function assertAlertConfig(alertConfig) {
   assertDurations(alertConfig, DURATION_KEYS, 'config.alert');
 

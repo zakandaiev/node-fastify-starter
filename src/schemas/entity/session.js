@@ -8,7 +8,7 @@ import {
 import { freezeDeep } from '#utils/object.js';
 import { IP_MAX_LENGTH } from '#utils/validate.js';
 
-// What the API says of a session: the hash of its refresh token is no field of it.
+// The hash of its refresh token is no field of it.
 export const properties = freezeDeep({
   id: uuid('Session id'),
   userAgent: nullable(text('User agent of the sign-in or of the last refresh', { maxLength: SCHEMA_LIMITS.userAgentMaxLength })),

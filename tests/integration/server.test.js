@@ -26,7 +26,6 @@ import { pathToFileURL } from 'node:url';
 const SERVER = 'src/server.js';
 const STARTED = /Server started/;
 
-// Exact: "Redis is ready" alone would also match the line of the cache Redis.
 const MAIN_READY = /"msg":"Redis is ready"/;
 const CACHE_READY = /"msg":"Cache Redis is ready"/;
 
@@ -38,14 +37,13 @@ const SHUTDOWN_FAILED_MESSAGE = 'Server failed to shut down cleanly';
 const FATAL_KEY_MESSAGES = Object.freeze([STARTED_MESSAGE, FATAL_MESSAGE, SHUTTING_DOWN_MESSAGE, SHUTDOWN_FAILED_MESSAGE]);
 const FAIL_AFTER_LISTEN = `--import=${pathToFileURL(resolvePath('tests/fixture/fatal-after-listen.js')).href}`;
 
-// The hard exit comes this long after the failure; a graceful close is over long before half of it.
 const HARD_EXIT_MS = convertStringToMs(createTestConfig().app.fatalShutdownTimeout);
 
 const testDb = await createTestDb();
 const redisSkip = await getServiceSkip(['redis']);
 const redisEnv = readRedisEnv();
 
-// "env" goes to the .env of the server, "processEnv" to its process: NODE_OPTIONS is read before any .env.
+// NODE_OPTIONS is read before any .env: it goes in processEnv, not in env.
 async function startServer(t, env = {}, processEnv = {}) {
   const cwd = await createWorkDir(t, {
     ...TEST_ENV,
@@ -167,7 +165,6 @@ describe('server', { skip: testDb.skip }, () => {
   test('shuts down gracefully on a rejection nothing awaited: logs it, alerts, closes the port and exits with 1', async (t) => {
     const receiver = await createAlertReceiver(t);
 
-    // Redis down: the alert keeps its marks in memory, and the test leaves no keys behind.
     const { server, port } = await startServer(t, { ...REDIS_DOWN_ENV, ...receiver.env.webhook }, { NODE_OPTIONS: FAIL_AFTER_LISTEN });
 
     await waitForOutput(server, SHUTTING_DOWN);

@@ -26,7 +26,6 @@ const GRANTS_SQL = `
 const GONE_MESSAGE = 'The grant of a deleted user is gone from its provider already';
 const OFF_MESSAGE = 'The grant of a deleted user waits for its provider: the record has no revocationUrl or no secret of its client';
 
-// Why a revocation is cancelled: the task keeps it as its last error.
 const GONE_REASON = 'gone';
 
 // Apple answers 200 for a token that is no longer valid, and invalid_request once the user has stopped using the app with
@@ -34,11 +33,8 @@ const GONE_REASON = 'gone';
 const GONE_ERROR = 'invalid_request';
 const OFF_REASON = 'provider-off';
 
-// What no later attempt gets past without a person: a client the provider refuses, a token of another client.
 const APP_ERRORS = Object.freeze(['invalid_client', 'invalid_grant', 'unauthorized_client']);
 
-// A refusal of the app is told at each attempt, not after the last: every grant waits for the settings, and the outbox
-// erases the token of a task that fails.
 const REFUSED_ALERT = Object.freeze({
   title: 'Grant revocation refused',
   key: 'revocation-refused',
@@ -89,9 +85,8 @@ function alertRefused(row, { providerId, reason }, error) {
   });
 }
 
-// The task a deletion sets, payload { providerId, clientId, secret }. A provider without its revocationUrl or the secret
-// of its client fails the attempt, as any other failure does: the grant is still there, so the task is tried again. The
-// key alone serves an app, whatever the sign-in on the web.
+// A provider without its revocationUrl or the secret of its client fails the attempt: the grant is still there, so the
+// task is tried again. The key alone serves an app, whatever the sign-in on the web.
 export async function runRevocationTask(payload, row) {
   const { log, config } = getContext();
   const { providerId } = payload;

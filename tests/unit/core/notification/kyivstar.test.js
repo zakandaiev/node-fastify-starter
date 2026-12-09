@@ -53,7 +53,6 @@ const REFUSED_TLS = Object.freeze({ kind: CHANNEL_FAILURE.REFUSED, reason: 'tls'
 
 const TOKEN_SERVICE = 'sms-kyivstar-token';
 
-// Issues token-1, token-2, and so on: each call of the grant gets a token of its own, of the life its fields name.
 function issueToken(count, lifeFields = { expires_in: TOKEN_LIFE_SECONDS }) {
   return { status: 200, body: { access_token: `token-${count}`, token_type: 'Bearer', ...lifeFields } };
 }
@@ -62,7 +61,6 @@ function takeMessage() {
   return null;
 }
 
-// Answers the grant with token(n) and the send with sms(n), n counted from 1 for each path apart; null is the default.
 function answerKyivstar({ token = issueToken, sms = takeMessage } = {}) {
   const counts = { token: 0, sms: 0 };
 
@@ -127,7 +125,6 @@ function readBearers(receiver) {
   return readSmsRequests(receiver).map((request) => request.headers.authorization);
 }
 
-// The clock the life of a token goes by.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 

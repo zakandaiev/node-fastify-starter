@@ -6,6 +6,7 @@ import { SCHEMA_FORMAT } from '#enums/schema-format.js';
 import { SCOPE_ALL, SCOPE_CATALOG } from '#enums/scope.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
+import { UNKNOWN_LOCALE } from '#root/tests/helper/notification.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import * as paginationSchema from '#schemas/common/pagination.js';
 import * as groupSchema from '#schemas/entity/group.js';
@@ -43,7 +44,6 @@ const USER = Object.freeze({
   updatedAt: MOMENT,
 });
 
-// A user as sign-in leaves one: every column that takes NULL holds it, and no channel is muted.
 const BARE_USER = Object.freeze({
   ...USER,
   email: null,
@@ -65,7 +65,6 @@ const BARE_USER = Object.freeze({
 
 const MUTED_FIELDS = Object.freeze(['isEmailMuted', 'isSmsMuted', 'isTelegramMuted', 'isPushMuted']);
 
-// The chat of Telegram and the deep link that links one never leave the server: no field of the API tells them.
 const SERVER_TELEGRAM_FIELDS = Object.freeze(['telegramChatId', 'telegramLinkHash', 'telegramLinkExpiresAt']);
 
 const GROUP = Object.freeze({
@@ -95,10 +94,8 @@ const BAD_SLUGS = Object.freeze([
   `ukr-${String.fromCharCode(0x043a)}`,
 ]);
 
-// The length of the columns first_name and last_name.
 const NAME_COLUMN_LENGTH = 100;
 
-// A character outside the basic plane counts as one: PERSON_NAME_MAX_LENGTH of them are a name, one more is not.
 const FAR_IDEOGRAPH = String.fromCodePoint(0x20BB7);
 const EMOJI = String.fromCodePoint(0x1F600);
 
@@ -121,12 +118,10 @@ const NOT_PERSON_NAMES = Object.freeze([
   FAR_IDEOGRAPH.repeat(PERSON_NAME_MAX_LENGTH + 1),
 ]);
 
-// The old name of a zone and UTC too, which Intl.supportedValuesOf() does not list.
 const TIME_ZONES = Object.freeze(['Europe/Kyiv', 'Europe/Kiev', 'UTC', 'America/New_York']);
 
-// Each a change of a user with what the schema refuses in it.
 const WRONG_PREFERENCES = Object.freeze([
-  [{ locale: 'de' }, [['locale', 'enum']]],
+  [{ locale: UNKNOWN_LOCALE }, [['locale', 'enum']]],
   [{ locale: 'EN' }, [['locale', 'enum']]],
   [{ locale: 'uk-UA' }, [['locale', 'enum']]],
   [{ timezone: 'Mars/Base' }, [['timezone', 'format']]],
@@ -140,13 +135,11 @@ const EXPORTS = Object.freeze(['example', 'filters', 'properties', 'sort', 'uniq
 
 const LIST_KEYS = Object.freeze(['sort', 'limit', 'offset']);
 
-// The query parameters each list takes: a range filter comes as two of them.
 const LIST_PARAMETERS = Object.freeze({
   user: Object.freeze(['firstName', 'status', 'createdAtFrom', 'createdAtTo', 'sort', 'limit', 'offset']),
   group: Object.freeze(['name', 'sort', 'limit', 'offset']),
 });
 
-// Written by the database: an update of a row takes every other field.
 const GENERATED_FIELDS = Object.freeze(['id', 'createdAt', 'updatedAt']);
 
 const TIE_BREAKER_REGEXP = /(?:^|,\s*)id (?:ASC|DESC)$/;
@@ -154,14 +147,12 @@ const COSTLY_KEYWORDS = Object.freeze(['pattern', 'format']);
 
 const PUBLIC = Object.freeze({ auth: false });
 
-// A path no route of src/routes takes: the same path there would fail these tests on a duplicate route.
 const PROBE_URL = '/api/v1/entity-probe';
 
 function forEachEntity(check) {
   Object.entries(ENTITIES).forEach(([name, schema]) => check(schema, name));
 }
 
-// Each payload through the validator of the app, as the body of a route that echoes it.
 async function validate(t, properties, payloads) {
   const fastify = await buildTestApp();
 

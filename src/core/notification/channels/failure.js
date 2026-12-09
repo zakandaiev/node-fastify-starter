@@ -3,7 +3,7 @@ import { OUTBOX_QUEUE } from '#core/outbox/queue.js';
 import { THROTTLE_CLASS } from '#enums/throttle-class.js';
 
 // "unknown" is a failure after which the message may have gone (a deadline, a connection cut after the request): no other
-// provider repeats it at once. Anything a classifier does not know is "temporary".
+// provider repeats it at once.
 export const CHANNEL_FAILURE = Object.freeze({
   PERMANENT: 'permanent',
   REFUSED: 'refused',
@@ -12,8 +12,7 @@ export const CHANNEL_FAILURE = Object.freeze({
 });
 
 // What node:tls calls a certificate it does not trust or that is not of the host, and TLS spoken to a plain port, which
-// nodemailer keeps as originalCode of its ESOCKET or ETLS and fetch() as the code of its cause: the handshake failed
-// before a byte of the message went, and the TLS setup of the app needs a person now.
+// nodemailer keeps as originalCode of its ESOCKET or ETLS and fetch() as the code of its cause.
 export const TLS_FAILURE_CODES = Object.freeze([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
   'SELF_SIGNED_CERT_IN_CHAIN',
@@ -41,8 +40,6 @@ export const TLS_FAILURE_CODES = Object.freeze([
 
 const KEY_SEPARATOR = ':';
 
-// A refusal of the recipient is a warning: one address is lost, not the channel. A refusal of the app is told at its
-// first attempt, not after the last: until somebody fixes the settings, every message of the channel waits.
 const FAILURE_ALERTS = Object.freeze({
   [CHANNEL_FAILURE.PERMANENT]: Object.freeze({
     title: 'Notification refused by its recipient',
@@ -56,7 +53,6 @@ const FAILURE_ALERTS = Object.freeze({
     throttleClass: THROTTLE_CLASS.FAILURE,
     message: 'The channel refused the app: the notification goes to the next provider or is retried by its backoff, the settings of the channel need a person',
   }),
-  // A provider that hangs leaves a code to expire unsent attempt after attempt, which no other alert would tell.
   [CHANNEL_FAILURE.UNKNOWN]: Object.freeze({
     title: 'Notification provider gave no answer',
     key: 'notification-unknown',
@@ -65,8 +61,6 @@ const FAILURE_ALERTS = Object.freeze({
   }),
 });
 
-// A provider that failed while the next one sent the message: nothing is lost, but an outage of the first one would
-// otherwise show only once every provider fails.
 const FAILOVER_ALERT = Object.freeze({
   title: 'Notification provider failed over',
   key: 'notification-failover',
@@ -74,8 +68,6 @@ const FAILOVER_ALERT = Object.freeze({
   message: 'A provider failed to send the notification and the next one of its channel sent it',
 });
 
-// Anybody can subscribe a device its provider refuses, so it is no failure of the app; yet a wrong project or a rotated
-// key loses every device at once, which this tells.
 const SUBSCRIPTION_ALERT = Object.freeze({
   title: 'Notification subscription refused',
   key: 'notification-subscription',
@@ -83,8 +75,6 @@ const SUBSCRIPTION_ALERT = Object.freeze({
   message: 'The provider refused the subscription of a device for good: it is deleted, and the device gets nothing until it subscribes again',
 });
 
-// A device that failed while another device of the user took the message misses it: the row is done. An outage of its
-// provider would otherwise show only for the users it alone reaches.
 const PARTIAL_ALERT = Object.freeze({
   title: 'Notification missed a device',
   key: 'notification-partial',
@@ -120,8 +110,6 @@ async function sendNotice(notice, row, { provider, reason }, error) {
   return true;
 }
 
-// A routine failure tells nothing new, such as a push none of whose devices exists any more: each was told of, or needed
-// no word, as it went.
 export function alertChannelFailure(row, failure, error) {
   return Object.hasOwn(FAILURE_ALERTS, failure.kind) && failure.isRoutine !== true
     ? sendNotice(FAILURE_ALERTS[failure.kind], row, failure, error)

@@ -27,7 +27,6 @@ export const EMAIL_FAILURE_REASON = Object.freeze({
   SENDER: 'sender',
 });
 
-// The key of notify({ to }) that names an address of its own.
 const CONTACT_FIELD = 'email';
 
 const MUTED_FIELD = 'isEmailMuted';
@@ -36,8 +35,7 @@ const IMPLICIT_TLS_PORT = 465;
 const TLS_MIN_VERSION = 'TLSv1.2';
 const ADDRESS_SEPARATOR = '@';
 
-// RFC 3834: a vacation responder does not answer an email marked so, and the address it comes from may be a mailbox
-// somebody reads.
+// RFC 3834: a vacation responder does not answer an email marked so.
 const MESSAGE_HEADERS = Object.freeze({ 'Auto-Submitted': 'auto-generated' });
 
 const ERROR_CODE = Object.freeze({
@@ -53,9 +51,8 @@ const COMMAND = Object.freeze({
 
 const HANDSHAKE_COMMANDS = Object.freeze(['CONN', 'EHLO', 'HELO']);
 
-// A refusal for good marks the confirmed address, and the next delivery clears the mark: the classifier takes a mailbox
-// that is full for a while for one refused for good too. The address in the condition keeps a code that went to a mistyped
-// new address from marking the stored one.
+// The classifier takes a mailbox full for a while for one refused for good, so the next delivery clears the mark. The
+// address in the condition keeps a code that went to a mistyped new address from marking the stored one.
 const MARK_REFUSED_SQL = `
   UPDATE users
   SET email_undeliverable_at = CURRENT_TIMESTAMP(3)
@@ -138,7 +135,6 @@ function isRecipientStatus(response) {
   return RECIPIENT_SUBJECTS.includes(subject) && !isSenderAddress;
 }
 
-// Every address the reply names is a recipient the server refused, or it names none.
 function isAboutRefused(response, rejected) {
   const refused = (isArray(rejected) ? rejected : []).map((address) => toString(address).toLowerCase());
 
@@ -149,7 +145,7 @@ function isRecipientReply({ response, rejected }) {
   return isRecipientStatus(response) && isAboutRefused(response, rejected);
 }
 
-// An empty "rejected" means the server refused the MAIL FROM of the app, or the app itself by its address.
+// An empty "rejected" of nodemailer means the server refused the MAIL FROM of the app, or the app itself by its address.
 function isRecipientRefusal(details) {
   const { code, responseCode, rejected } = details;
 
@@ -190,8 +186,6 @@ function readAppRefusal(details) {
     : null;
 }
 
-// Only a refusal known to be one of the recipient itself is permanent: one of the app (its credentials, its TLS, its
-// address, a limit, a policy) keeps its retries, or the messages would vanish without a word until somebody noticed.
 export function classifyEmailError(error) {
   const details = error ?? {};
 
@@ -206,8 +200,7 @@ export function classifyEmailError(error) {
     : { kind: CHANNEL_FAILURE.TEMPORARY, reason: null };
 }
 
-// One transport for each config, the one of a process outside the tests: without a pool it holds no connection, every
-// message opens one of its own.
+// Without a pool a nodemailer transport holds no connection: every message opens one of its own.
 const transports = new WeakMap();
 
 function readTransport(config) {
@@ -247,7 +240,6 @@ function markRefused({ userId, recipient }) {
   return writeMark(MARK_REFUSED_SQL, { userId, recipient });
 }
 
-// Most deliveries go to an address without the mark, and write nothing.
 async function markDelivered({ userId, user, recipient }) {
   if (!user?.emailUndeliverableAt) {
     return false;
@@ -260,14 +252,11 @@ export const emailChannel = Object.freeze({
   name: NOTIFICATION_CHANNEL.EMAIL,
   isImmediate: false,
   contact: CONTACT_FIELD,
-  // The notice of a refusal names the refused address: the user may have changed it since.
   isAddressNamed: true,
   mutedField: MUTED_FIELD,
   isEnabled(config) {
     return config.notification.email !== null;
   },
-  // An address of the row's own, such as one a code confirms; otherwise the one the user has confirmed, as it is now: the
-  // right to a channel is a confirmed contact.
   readRecipient(user, address = null) {
     if (address !== null) {
       return toValidEmail(address);

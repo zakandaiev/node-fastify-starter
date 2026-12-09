@@ -75,7 +75,7 @@ const STATEMENTS = Object.freeze({
   `,
 });
 
-// No read of job_runs is cached, so the statements of this file move no version of the table: nothing reads those versions.
+// No read of job_runs is cached, so the statements of this file move no version of the table.
 function run(sql, binding) {
   return getDb().query(sql, binding);
 }
@@ -94,8 +94,7 @@ function assertSlot({ job, slot }, signature) {
   }
 }
 
-// Each slot of a job is decided once, by the process whose row lands first. The duplicate is told by its index:
-// INSERT IGNORE would hide a value too long the same way.
+// The duplicate is told by its index: INSERT IGNORE would hide a value too long the same way.
 async function insertUnlessDecided(sql, binding) {
   try {
     await run(sql, binding);
@@ -110,8 +109,7 @@ async function insertUnlessDecided(sql, binding) {
   return true;
 }
 
-// The deadline runs by the clock of the database, which every process shares. The id comes from the caller: a claim
-// whose answer was lost is looked for by it among the runs under way.
+// The id comes from the caller: a claim whose answer was lost is looked for by it among the runs under way.
 export async function claimRun({
   id,
   job,
@@ -226,7 +224,6 @@ async function deleteBatch(keepMicroseconds, limit) {
   return deleteByIds(TABLE.JOB_RUNS, rows.map((row) => row.id));
 }
 
-// A run under way stays whatever its age: its process records its outcome there.
 export async function deleteOldRuns({ keepFor, limit } = {}) {
   if (!isPositiveDuration(keepFor) || !isPositiveInteger(limit)) {
     throw new TypeError('deleteOldRuns({ keepFor, limit }) requires keepFor to be a duration above zero and limit a positive integer');

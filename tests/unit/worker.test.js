@@ -18,7 +18,6 @@ const WORKER = 'src/worker.js';
 const LOOPBACK = '127.0.0.1';
 const LIVE_PATH = '/health/live';
 
-// Port 0: the health server takes any free port and says which in its start line.
 const ANY_PORT = '--port=0';
 
 const HEALTH_MESSAGE = 'Health server is listening';

@@ -51,7 +51,6 @@ function assertTotal(total, signature) {
   return total;
 }
 
-// No cursor is the first page. What it holds is read against the order of the query, not here.
 function readCursor(value, signature) {
   if (value === undefined || value === null || value === '') {
     return null;
@@ -64,7 +63,6 @@ function readCursor(value, signature) {
   return value;
 }
 
-// Only limit and an offset or a cursor: the total is counted by the server, a client never gives it.
 export function readPage(payload = {}, { isCursor = false } = {}) {
   const signature = 'readPage(payload)';
 
@@ -89,7 +87,6 @@ export function readPage(payload = {}, { isCursor = false } = {}) {
   };
 }
 
-// Pages past maxOffset are not counted: a client cannot ask for them.
 export function buildPagination({ limit, offset, total } = {}) {
   const signature = 'buildPagination({ limit, offset, total })';
 
@@ -109,7 +106,6 @@ export function buildPagination({ limit, offset, total } = {}) {
   };
 }
 
-// A page read by a cursor has no number: the next one starts where nextCursor points, and none follows without it.
 export function buildCursorPagination({ limit, total, nextCursor } = {}) {
   const signature = 'buildCursorPagination({ limit, total, nextCursor })';
 

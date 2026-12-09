@@ -52,7 +52,6 @@ function toRefusal(code) {
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
 
-// A code goes out only as a row of the email channel: nothing listens on this port, and no worker runs to send it.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
@@ -80,8 +79,6 @@ const KEEP_FOR = '1d';
 const LIMIT = 1000;
 const SMALL_LIMIT = 2;
 
-// How long ago a code was sent, far from every boundary: within the daily window, an hour short of keepFor, and twice the
-// window ago, which is past keepFor too.
 const HOURS_AGO = Object.freeze({
   RECENT: 1,
   EARLIER: 2,
@@ -94,7 +91,6 @@ const OLD_CODES = 3;
 const { EMAIL, PHONE } = CONTACT_TYPE;
 const { SMS } = NOTIFICATION_CHANNEL;
 
-// A type the code does not know, which the table would take all the same.
 const UNKNOWN_CONTACT_TYPE = 'fax';
 
 const CODE_CHANNELS = Object.freeze({
@@ -103,8 +99,6 @@ const CODE_CHANNELS = Object.freeze({
 });
 const PHONE_FILTER = Object.freeze({ types: [NOTIFICATION_TYPE.USER_VERIFY_PHONE], channels: [SMS] });
 
-// A mobile number of the country of config.notification.sms.callingCodes, of its own for each test: the cap of a number
-// counts the codes of every user. And one of a country the list leaves out.
 const INTERNATIONAL_PREFIX = '+';
 const TRUNK_PREFIX = '0';
 const COUNTRY_CODE = `${INTERNATIONAL_PREFIX}380`;
@@ -112,14 +106,11 @@ const MOBILE_PREFIX = `${COUNTRY_CODE}67`;
 const SUBSCRIBER_DIGITS = 7;
 const FOREIGN_NUMBER = '+12025550123';
 
-// How people write a number: " +380 (67) 123-45-67 ".
 const NUMBER_PARTS_REGEXP = /^(\+\d{3})(\d{2})(\d{3})(\d{2})(\d{2})$/;
 const TYPED_NUMBER = ' $1 ($2) $3-$4-$5 ';
 
 const TYPE_LIMIT = 3;
 
-// The receiver of the alerts never answers, and the alert waits for it longer than a test may run: a call that waited
-// for its alert would not come back, and one that does not returns long before this.
 const HELD_ALERT_TIMEOUT = '10m';
 const HELD_ALERT_RETURN_MS = 5000;
 const CAP_ALERT_TITLE = 'Verification codes reached their daily cap';
@@ -161,8 +152,6 @@ const DELIVERIES = Object.freeze([
   [OUTBOX_STATUS.CANCELLED, DELIVERY_STATE.UNDELIVERABLE],
 ]);
 
-// What the provider may have reported of the SMS of a code beside its status: a report may come before the drain has
-// recorded the send.
 const PHONE_DELIVERIES = Object.freeze([
   [{ status: OUTBOX_STATUS.PENDING, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.PENDING],
   [{ status: OUTBOX_STATUS.SENT, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.SENT],
@@ -173,13 +162,10 @@ const PHONE_DELIVERIES = Object.freeze([
   [{ status: OUTBOX_STATUS.FAILED, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.UNDELIVERABLE],
 ]);
 
-// A statement that waits for a row another transaction holds fails in a second, not in the seconds of the tests.
 const HURRIED_DB = Object.freeze({ lockWaitTimeout: '1s' });
 
-// How long a test holds a cleanup open: well below the lockWaitTimeout of the tests (3 s).
 const CLEANUP_HOLD_MS = 300;
 
-// The lock of lockAccount(), as the server lists it while it waits.
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
 
 const USER_SQL = `
@@ -203,7 +189,6 @@ const REPORT_SQL = `
 `;
 const DROP_MESSAGE_SQL = 'DELETE FROM notifications WHERE dedup_key = :dedupKey';
 
-// Due a day ago, before every other message of the file: a claim of one row takes this one.
 const DUE_FIRST_SQL = 'UPDATE notifications SET next_attempt_at = CURRENT_TIMESTAMP(3) - INTERVAL :seconds SECOND WHERE dedup_key = :dedupKey';
 const AGE_LIVE_SQL = `
   UPDATE verification_codes
@@ -213,7 +198,6 @@ const AGE_LIVE_SQL = `
 const EXPIRE_SQL = 'UPDATE verification_codes SET expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE user_id = :userId';
 const USE_UP_SQL = 'UPDATE verification_codes SET attempts = :attempts, used_at = created_at WHERE id = :id';
 
-// Codes sent hours ago that expired untyped: they hold no cooldown, and the caps count those of the daily window.
 function toPastCodesSql(count) {
   return `
     INSERT INTO verification_codes (user_id, contact_type, address_hash, code_hash, expires_at, created_at)
@@ -230,11 +214,9 @@ const app = testDb.skip
 if (!testDb.skip) {
   before(() => up());
 
-  // The cleanup deletes the old codes of every user.
   beforeEach(() => testDb.readRows('DELETE FROM verification_codes'));
 }
 
-// A mailbox of its own for each test: the cap of a mailbox counts the codes of every user.
 function createAddress() {
   return `${uuidv7()}${DOMAIN}`;
 }
@@ -251,8 +233,6 @@ function holdAlert() {
   return { isHanging: true };
 }
 
-// The SMS channel on, its providers at a receiver of the test, its own or one the test reads: no worker runs here, so a
-// code goes no further than its row unless the test drains it.
 async function openPhonePool(t, { env, receiver = null, ...sections } = {}) {
   const smsReceiver = receiver ?? await createSmsReceiver(t);
 
@@ -263,7 +243,6 @@ async function openPhonePool(t, { env, receiver = null, ...sections } = {}) {
   }, t);
 }
 
-// The same mailbox under a tag: most providers deliver "anna+news@" to "anna@".
 function withTag(address) {
   return address.replace(DOMAIN, `${TAG}${DOMAIN}`);
 }
@@ -352,7 +331,6 @@ function readMessages(userId) {
   return testDb.readRows(MESSAGES_SQL, { userId });
 }
 
-// The newest code of a user and its plain text, which only the payload of its message carries.
 async function readLastCode(userId) {
   const { id, contact_type: contactType } = (await readCodes(userId)).at(-1);
   const [{ payload }] = await testDb.readRows(MESSAGE_SQL, { dedupKey: toCodeKey(id, CODE_CHANNELS[contactType]) });

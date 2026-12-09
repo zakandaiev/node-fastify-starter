@@ -5,6 +5,7 @@ import { MIGRATION_TYPE } from '#enums/migration-type.js';
 import { USER_STATUS } from '#enums/user-status.js';
 import { errorBody, readRequestId, successBody } from '#root/tests/helper/app.js';
 import { SMALL_POOL } from '#root/tests/helper/db.js';
+import { readDescribedCodes } from '#root/tests/helper/error.js';
 import { BEARER, listOperations, NO_STORE } from '#root/tests/helper/guard.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
 import { createUploadSection, filePart, withForm } from '#root/tests/helper/multipart.js';
@@ -22,7 +23,6 @@ import {
 import { unique } from '#utils/array.js';
 import { mapSeries } from '#utils/async.js';
 import assert from 'node:assert/strict';
-import { STATUS_CODES } from 'node:http';
 
 export const USERS_URL = '/api/v1/users';
 export const ME_URL = `${USERS_URL}/me`;
@@ -34,14 +34,9 @@ const REFRESH_URL = '/api/v1/auth/refresh';
 // The address inject() sends every request from.
 export const LOOPBACK = '127.0.0.1';
 
-// Before every row a test makes: a write moves updated_at past it.
 export const LONG_AGO = '2026-01-01T00:00:00.000Z';
 
 const UNIQUE_OPERATOR = 'unique';
-
-// How the docs name the codes of a conflict: "Conflict: GROUP_PROTECTED, NO_CHANGES".
-const CONFLICT_PREFIX = `${STATUS_CODES[HTTP_STATUS.CONFLICT]}: `;
-const CODE_SEPARATOR = ', ';
 
 const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 const EMPTY_GROUP_SQL = 'DELETE FROM user_groups WHERE group_id = :groupId';
@@ -62,7 +57,6 @@ export async function openRouteApp(t, testDb, sections = {}) {
   return fastify;
 }
 
-// An app of openRouteApp() with a storage root of its own: what the test stores is all that root holds.
 export async function openUploadApp(t, testDb, sections = {}) {
   const fastify = await openRouteApp(t, testDb, { ...sections, upload: createUploadSection() });
 
@@ -77,7 +71,6 @@ export async function openLoggedRouteApp(t, testDb, { db, ...options } = {}) {
   return opened;
 }
 
-// The device of a new user with these scopes, carrying the id of the group that grants them.
 export async function signInAs(fastify, scopes = []) {
   const userId = await createUser(fastify);
   const groupId = await grantActorScopes(fastify, userId, scopes);
@@ -122,17 +115,14 @@ export function patchMeFormRequest(parts) {
   return withForm({ method: 'PATCH', url: ME_URL }, parts);
 }
 
-// The type and the name a client gives a file: the server tells the type by the bytes alone.
 export function avatarPart(bytes, { filename = 'photo.png', type = 'image/png' } = {}) {
   return filePart('avatar', bytes, { filename, type });
 }
 
-// The key of the file an avatarUrl names: the last segment of its path.
 export function readAvatarKey(avatarUrl) {
   return new URL(avatarUrl).pathname.split('/').at(-1);
 }
 
-// The avatar of the user of the device, made through PATCH /me from these bytes: the key of the stored file.
 export async function uploadAvatar(fastify, device, bytes) {
   const response = await send(fastify, device, patchMeFormRequest([avatarPart(bytes)]));
 
@@ -199,7 +189,6 @@ export function describeAudit(response, actorId, {
   };
 }
 
-// The admin group with these members and no other: the tests of a file share it.
 export async function setAdminMembers(fastify, userIds) {
   const adminId = await readAdminId(fastify);
 
@@ -220,17 +209,13 @@ function readConflictCodes(operation) {
     return [];
   }
 
-  assert.ok(conflict.description.startsWith(CONFLICT_PREFIX), conflict.description);
-
-  return conflict.description.slice(CONFLICT_PREFIX.length).split(CODE_SEPARATOR).toSorted();
+  return readDescribedCodes(conflict.description, HTTP_STATUS.CONFLICT).toSorted();
 }
 
-// The codes each operation under the prefix documents for 409, by its name in listOperations().
 export function readDocumentedConflicts(paths, prefix) {
   return Object.fromEntries(listOperations(paths, prefix).map(([name, operation]) => [name, readConflictCodes(operation)]));
 }
 
-// The codes each operation has answered 409 with, by the name of its scenarios, which come in the order of the responses.
 export function readAnsweredConflicts(scenarios, responses) {
   const names = unique(scenarios.map(([name]) => name));
 
@@ -261,7 +246,6 @@ export function assertRevoked(response) {
   assertTokenRefused(response, ERROR_CODE.SESSION_REVOKED);
 }
 
-// The refusal of the guard, which names the scheme a token is taken by.
 export function assertChallenged(response) {
   assertUnauthenticated(response);
   assert.deepEqual(readHeaders(response), [NO_STORE, BEARER]);

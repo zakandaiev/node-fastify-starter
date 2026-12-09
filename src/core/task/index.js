@@ -28,8 +28,6 @@ function assertType(type, signature) {
   }
 }
 
-// A type of TASK_TYPE alone: no worker would claim a row of another, and it would wait until the watch of stuck rows
-// reports it. Inside the transaction of the event the task is for alone, as every row of the outbox.
 export async function enqueueTask({
   type,
   userId = null,
@@ -52,8 +50,7 @@ export async function enqueueTask({
   return id;
 }
 
-// Inside the transaction of the change that leaves the tasks nothing to do, under the lock of their user: a task takes
-// that lock before it writes, and finds itself cancelled.
+// Under the lock of their user: a task takes that lock before it writes, and finds itself cancelled.
 export async function cancelUserTasks({ userId, type, reason } = {}) {
   const signature = 'cancelUserTasks({ userId, type, reason })';
 
@@ -79,8 +76,8 @@ export async function cancelUserTasks({ userId, type, reason } = {}) {
   return affectedRows;
 }
 
-// After the lock of the user, which a cancel takes too: false for a task cancelled, or taken back after its lease and
-// claimed again. The row stays locked until the commit, so the claim cannot change between this read and the write.
+// After the lock of the user, which a cancel takes too. The row stays locked until the commit, so the claim cannot change
+// between this read and the write.
 export async function isTaskClaimed(task) {
   const signature = 'isTaskClaimed(task)';
 

@@ -3,14 +3,12 @@ import { UUID_LENGTH } from '#utils/id.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-// No text: a store that decoded the bytes on the way would give back others.
 const BYTES = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2D, 0x00, 0xFF, 0xFE, 0x80, 0xC3, 0x28, 0x0A]);
 const OTHER_BYTES = Buffer.from('%PDF-2.0\n');
 
 const KEY_COUNT = 5;
 const PAGE_LIMIT = 2;
 
-// A code of the store, never the key: EEXIST on a disk, PreconditionFailed in S3.
 const WRITE_FAILURE_REGEXP = /^Storage failed to write a file: [A-Za-z\d.]+$/;
 const LIST_REFUSAL = 'storage.list({ after, limit, signal }) requires limit to be a positive integer, and after null or a key made by toStorageKey(extension)';
 
@@ -39,8 +37,7 @@ async function putKeys(storage, count) {
   return keys.toSorted();
 }
 
-// Names a store may hold beside its keys, some of them between two keys: another type of a key, the upper-case twin of a
-// key that is never put (a disk blind to case would write over the key itself), a dot file, a folder, a note.
+// The upper-case twin is of a key that is never put: a disk blind to case would write over the key itself.
 function toForeignNames(keys) {
   const twin = toStorageKey('png');
 
@@ -155,8 +152,6 @@ const CONTRACT = Object.freeze([
   ['refuses in every method a key toStorageKey did not make, and a list it cannot page by, and stores nothing', refusesForeignKeys],
 ]);
 
-// What every driver of core/storage does alike, each test on a store of its own: open(t) gives { storage, placeForeign },
-// and placeForeign(name) puts a file of a name outside the key form beside the keys.
 export function describeStorageContract(name, { skip = false, open }) {
   describe(name, { skip }, () => {
     CONTRACT.forEach(([title, check]) => test(title, async (t) => check(await open(t))));

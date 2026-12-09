@@ -12,7 +12,6 @@ const BODY_BYTES = 1024 * 1024;
 const SMALL_HEAP = Object.freeze({ NODE_OPTIONS: '--max-old-space-size=48' });
 const READ_BYTE_BY_BYTE = 'tests/fixture/read-byte-by-byte.js';
 
-// Answers each request with the bytes it is given, also with those node:http would refuse to write.
 export async function createRawServer(t, readAnswer) {
   const sockets = new Set();
   const server = net.createServer((socket) => {
@@ -39,8 +38,6 @@ export async function createRawServer(t, readAnswer) {
   return { url: `http://${LOOPBACK}:${port}`, port };
 }
 
-// A process with a small heap reads a body whose every byte is an HTTP chunk of its own, with the client of this name
-// ("upstream" or "external"): it exits with 0 and prints the length, or dies of a lack of memory.
 export async function readByteByByte(t, client) {
   const headers = ['HTTP/1.1 200 OK', 'Content-Type: image/png', 'Transfer-Encoding: chunked', '', ''].join(CRLF);
   const server = await createRawServer(t, () => `${headers}${BYTE_CHUNK.repeat(BODY_BYTES)}${LAST_CHUNK}`);

@@ -45,7 +45,6 @@ function createRow() {
   };
 }
 
-// The alerts of a refusal go to a receiver of their own; without Redis in the context they are deduped in memory.
 async function openBot(t, respond) {
   const receiver = await createBotApiReceiver(t, respond);
   const alerts = await createAlertReceiver(t, accept);

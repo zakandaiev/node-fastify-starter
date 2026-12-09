@@ -51,7 +51,6 @@ const {
   SKIPPED,
 } = JOB_RUN_STATUS;
 
-// Real names of jobs, run by the handlers of each test.
 const NAME = JOB.TASK_CLEANUP;
 const OTHER = JOB.SESSION_CLEANUP;
 
@@ -61,14 +60,11 @@ const TIMEOUT = '5s';
 const SHORT_TIMEOUT = '0.2s';
 const CLAIM_TIMEOUT_MS = 1500;
 
-// Only the first tick of a scheduler falls within a test: every slot it decides is decided at its start.
 const ONE_TICK = Object.freeze({ tickInterval: '1h', tickStaleAfter: '2h' });
 const FAST_TICK = Object.freeze({ tickInterval: '0.05s', tickStaleAfter: '1s' });
 
-// One mark of the dedupe of alerts lasts a millisecond: the tests of the file send the same alerts each.
 const SHORT_DEDUPE = '0.001s';
 
-// Long enough for a stop() that does not wait to have resolved before the run records itself.
 const LATE_MS = 200;
 const LONG_MS = 30_000;
 
@@ -78,7 +74,6 @@ const FUTURE_SECONDS = 3600;
 const DAY_SECONDS = 86_400;
 const CLOCK_SLACK_MS = 5000;
 
-// A slot of the schedule caught up after a run by hand ends this much later than that run.
 const ENDED_LATER_MS = 60_000;
 
 const ERROR_MAX_LENGTH = 500;
@@ -99,7 +94,6 @@ const FAILED_TITLE = 'Scheduled job failed';
 const REFUSED = 'refused';
 const NO_SETTINGS_REASON = 'the job has no settings in config.schedule.jobs';
 
-// The statement of a claim, which the proxy loses the answer to once the server has run it.
 const CLAIM_MARK = 'INSERT INTO job_runs';
 const FINISH_MARK = 'UPDATE job_runs';
 
@@ -127,7 +121,6 @@ function readDbNow() {
   return testDb.run(() => now());
 }
 
-// A schedule whose current slot started half a period ago by the clock of the database: no test reaches the next slot.
 async function readSlots() {
   const currentMs = (await readDbNow()).getTime() - PERIOD_MS / 2;
   const offsetMs = ((currentMs % PERIOD_MS) + PERIOD_MS) % PERIOD_MS;
@@ -144,8 +137,7 @@ function toJobs(schedule, names, settings = {}) {
   return Object.fromEntries(names.map((name) => [name, { schedule, timeout: TIMEOUT, ...settings }]));
 }
 
-// A pool of its own for each replica a test stands for, closed once its schedulers have stopped: the hooks of a test run
-// in the order they were made, and a pool closed first would fail the runs a stop waits for.
+// The hooks of a test run in the order they were made, and a pool closed first would fail the runs a stop waits for.
 function openReplica(t, {
   jobs,
   receiver = null,
@@ -182,7 +174,6 @@ function openReplica(t, {
   };
 }
 
-// A handler that records what each run was given and answers with what "answer" makes of it and of the call number.
 function createJob(answer = () => ({ count: 1 })) {
   const calls = [];
 
@@ -237,7 +228,6 @@ async function readRun(job, slot) {
   return row;
 }
 
-// Within testDb.run(): a claim under an id of its own.
 function claimSlot(job, slot) {
   return claimRun({
     id: uuidv7(),
@@ -275,9 +265,6 @@ function describeRows(rows) {
   return rows.map((row) => [row.slot.toISOString(), row.status]);
 }
 
-// A job that reaches its ceiling once the keeper holds the row of its run: the record of its outcome waits for the row
-// until the keeper lets it go. whenRecording() resolves once that record is on its way; a run that ends first, as one
-// that fails before the hold, fails the test with what "ending" gives instead of leaving it waiting.
 function createHeldJob(keeper) {
   const held = Promise.withResolvers();
   const job = createJob(async ({ slot }) => {

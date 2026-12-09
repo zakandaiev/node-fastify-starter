@@ -30,6 +30,7 @@ import {
   readState,
   readUnlockedIds,
   runInTransaction,
+  UNKNOWN_SCOPE,
 } from '#root/tests/helper/session.js';
 import { mapSeries } from '#utils/async.js';
 import { uuidv7 } from '#utils/id.js';
@@ -48,12 +49,11 @@ const LONG_AGO = '2026-01-01T00:00:00.000Z';
 const LEAVE_SQL = 'DELETE FROM user_groups WHERE user_id = :userId AND group_id = :groupId';
 const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 const GROUP_ROW_SQL = 'SELECT id, is_system, created_at FROM groups WHERE id = :id';
-// The rows a change of groups writes.
 const STATE_TABLES = Object.freeze([TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS]);
 
 const WRONG_SCOPES = Object.freeze([
   [SCOPE_ALL],
-  ['users:write'],
+  [UNKNOWN_SCOPE],
   [SCOPE.USERS_READ, SCOPE.USERS_READ],
   [null],
   SCOPE.USERS_READ,
@@ -174,7 +174,6 @@ describe('the service of groups', { skip: testDb.skip }, () => {
     assert.deepEqual([full.slug, full.isSuperadmin], [fields.slug, true]);
   });
 
-  // Blocked by hand, as a token that is still alive meets it: the database still grants the actor full access.
   test('refuses with 403 every change by an actor who is blocked, though their groups grant them full access, and writes nothing; the same actor active again may change groups', async () => {
     const [rootId, blockedId] = await mapSeries(['root', 'blocked'], () => createActor(testDb, [SCOPE_ALL]));
     const [memberId, otherId] = await mapSeries(['member', 'other'], () => createUser(testDb));
@@ -243,7 +242,6 @@ describe('the service of groups', { skip: testDb.skip }, () => {
 const KEPT_MEMBER_REFUSAL = /^assertAdminGroupsKept\(member\) requires the locked row of a user \{ id, status \}$/;
 const KEPT_TRANSACTION_REFUSAL = /^assertAdminGroupsKept\(member\) runs inside withTransaction\(\), with the write it guards$/;
 
-// Only a group of the system with full access is guarded: each other kind lacks one of the two flags or both.
 const GROUP_KIND = Object.freeze({
   GUARDED: Object.freeze({ isSuperadmin: true, isSystem: true }),
   SYSTEM: Object.freeze({ isSuperadmin: false, isSystem: true }),
@@ -257,7 +255,6 @@ async function insertGroupOf(kind) {
   return id;
 }
 
-// As a block and a deletion call it: with the row of the user locked first, in the same transaction.
 function checkKept(userId) {
   return runInTransaction(testDb, async () => {
     const [member] = await lockUsers([userId]);

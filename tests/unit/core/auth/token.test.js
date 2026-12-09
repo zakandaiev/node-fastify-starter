@@ -37,12 +37,10 @@ const LIFETIMES = Object.freeze({ accessTtl: '10m', refreshTtl: '30d', sessionMa
 const ACCESS_TTL = convertStringToSeconds(LIFETIMES.accessTtl);
 const REFRESH_TTL = convertStringToSeconds(LIFETIMES.refreshTtl);
 
-// Not a whole second: what is issued begins with the second the clock is in.
 const NOW = toTimestamp('2026-11-25T10:00:00.900Z');
 const ISSUED_AT = toTimestamp('2026-11-25T10:00:00.000Z') / MS_IN_SECOND;
 const SIGNING_MS = 1500;
 
-// The ages of a session around the points from which its longest life cuts the refresh token, and then the access one.
 const LIVE_AGES = [
   { age: '0s', accessTtl: ACCESS_TTL, refreshTtl: REFRESH_TTL },
   { age: '60d', accessTtl: ACCESS_TTL, refreshTtl: REFRESH_TTL },
@@ -121,7 +119,6 @@ const REFRESH = Object.freeze({
 
 const KINDS = [ACCESS, REFRESH];
 
-// The ids go into SQL and into keys of Redis: there these would be something else than the id of one row.
 const NOT_UUIDS = {
   'a list with the id': [USER_ID],
   'an object': { id: USER_ID },
@@ -182,7 +179,6 @@ function issueAtAge(fastify, age) {
   return issue(fastify, { startedAt: addToDate(nowUtc(), `-${age}`) });
 }
 
-// By hand, not with the library that has made the token.
 function decodePart(part) {
   return JSON.parse(Buffer.from(part, BASE64URL).toString());
 }
@@ -230,7 +226,6 @@ function signTexts(header, claims, secret, algorithm) {
   return `${input}.${sign(input, secret, algorithm)}`;
 }
 
-// A token the app accepts, unless a test changes a part of it.
 function forge(kind, {
   claims = createClaims(kind),
   header = HS256,
@@ -264,7 +259,6 @@ function assertAccepted(fastify, kind, token = forge(kind)) {
   assert.deepEqual(verify(fastify, kind, token), kind.subject);
 }
 
-// Beside a list of refused tokens stands one that is accepted, or the list would prove nothing.
 function assertRefused(fastify, kind, tokens) {
   assert.deepEqual(
     mapValues(tokens, (token) => verify(fastify, kind, token)),

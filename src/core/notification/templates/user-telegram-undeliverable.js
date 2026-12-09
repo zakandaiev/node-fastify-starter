@@ -17,7 +17,6 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
-// The inbox alone: the chat it tells of is the one that refuses messages.
 export default Object.freeze({
   example: Object.freeze({}),
 

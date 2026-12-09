@@ -51,7 +51,6 @@ const ACCESS_TTL_SECONDS = 300;
 const ACCESS_TTL_MS = 300_000;
 const TTL_SLACK_MS = 5000;
 
-// What a process has found alive it keeps for the whole test: only a message or a revocation of its own ends it there.
 const AUTH = Object.freeze({ accessTtl: '5m', registryMemoryTtl: '1h' });
 const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.3s' });
 const SHORT_READ_TIMEOUT = Object.freeze({ readTimeout: '1s' });
@@ -63,17 +62,14 @@ const SHORT_LIFE_SECONDS = 90;
 const SHORT_LIFE_MS = 90_000;
 const ENDED_LIFE = '-1h';
 
-// A command held on a frozen connection must not time out before the test lets it go.
 const PATIENT = Object.freeze({ commandTimeout: '10s', socketTimeout: '20s' });
 const IMPATIENT = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '0.6s' });
 
-// A command that hangs times out, and the connection it hangs on stays.
 const HANGING = Object.freeze({ commandTimeout: '0.3s', socketTimeout: '20s' });
 
 const NO_SET_RULES = Object.freeze(['+@all', '-set']);
 const NO_PUBLISH_RULES = Object.freeze(['+@all', '-publish']);
 
-// A held check that a regression never lets go of fails its test at this, instead of holding the run for ever.
 const HANG_TIMEOUT_MS = 20_000;
 
 const NO_MARK = Object.freeze({ value: null, ttlMs: -2 });
@@ -98,7 +94,6 @@ function revokeRow(sid) {
   return testDb.readRows(REVOKE_SQL, { sid });
 }
 
-// The read has been made by the time it is held: what is committed after that is not in it.
 function holdAnswers() {
   const reached = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -166,7 +161,6 @@ async function listen(context, listening) {
   await waitFor(async () => (await testRedis.admin.pubsub('NUMSUB', channel))[1] === listening.count, 'the subscription');
 }
 
-// The processes of one test: the keys and the channel of a prefix of their own, so that nobody else listens there.
 function createDeployment(t) {
   const keyPrefix = `${testRedis.keyPrefix}${uuidv7()}:`;
   const listening = { count: 0 };
@@ -388,8 +382,6 @@ describe('the registry of sessions', { skip: testRedis.skip || testDb.skip }, ()
     });
   });
 
-  // The rows are left live here, so nothing but the "0" refuses, and a mark that comes too late is seen by the time
-  // it gives the "0": what the session has left, not what an access token has.
   describe('a mark of life that comes after the revocation', () => {
     test('the mark of a sign-in or of a refresh leaves the "0", and every process refuses', { timeout: HANG_TIMEOUT_MS }, async (t) => {
       const { open, readMark } = createDeployment(t);

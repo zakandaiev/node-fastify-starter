@@ -1,7 +1,7 @@
 import { assertDurations, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
 import { isNonEmptyString, isObject, isPositiveInteger } from '#utils/type.js';
 
-// In seconds: the least a token or a mark can live.
+// In seconds.
 export const TTL_MIN = 1;
 
 const DURATION_KEYS = Object.freeze(['accessTtl', 'refreshTtl', 'sessionMaxAge', 'registryMemoryTtl', 'readTimeout', 'rotateTimeout']);
@@ -15,7 +15,7 @@ export function readLifetimes(authConfig) {
   };
 }
 
-// At the start: a part of a second would only show itself after a rotation is committed, when its cookies are written.
+// A part of a second would only show itself after a rotation is committed, when its cookies are written.
 export function assertAuthConfig(authConfig) {
   assertDurations(authConfig, DURATION_KEYS, 'config.auth');
 

@@ -94,7 +94,6 @@ const NOT_UTC_DATE_TIMES = Object.freeze([
 
 const PERSON_NAMES = Object.freeze(["Мар'яна", 'Анна-Марія', 'Müller', "O'Connor", 'Ανδρέας', '山田', 'สมชาย', '지민']);
 
-// Names once trimmed and in plain letters, the form a name is stored in.
 const PERSON_NAMES_ONCE_NORMALIZED = Object.freeze(['  Anna  ', '𝕍𝕚𝕣𝕒', 'Ｖｉｒａ']);
 
 const NOT_PERSON_NAMES = Object.freeze([
@@ -112,7 +111,6 @@ const NOT_PERSON_NAMES = Object.freeze([
   'anna@example.com',
 ]);
 
-// A JSON body goes to the validator without coercion, a form and a query to the one with it.
 const FORMAT_PARTS = Object.freeze([
   Object.freeze({ httpPart: 'body' }),
   Object.freeze({ httpPart: 'body', contentType: MEDIA_TYPE.FORM_URLENCODED }),
@@ -168,7 +166,6 @@ const WEB_PUSH_AUTH = 'BTBZMqHH6r4Tts7J_aSIgg';
 const POINT_PREFIX_BYTES = 1;
 const COORDINATE_BYTES = 32;
 
-// The point with its x for its y: of the length and the prefix of a key, and off the curve.
 function moveOffCurve(key) {
   const point = decodeBase64Url(key);
   const x = point.subarray(POINT_PREFIX_BYTES, POINT_PREFIX_BYTES + COORDINATE_BYTES);
@@ -182,7 +179,6 @@ const NOT_WEB_PUSH_AUTHS = Object.freeze([WEB_PUSH_AUTH.slice(1), `${WEB_PUSH_AU
 const WEB_PUSH_KEY_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.WEB_PUSH_KEY });
 const WEB_PUSH_AUTH_FIELD = Object.freeze({ type: 'string', format: SCHEMA_FORMAT.WEB_PUSH_AUTH });
 
-// Each format of the app that ajv-formats does not know, with values it takes and values it refuses.
 const OWN_FORMATS = Object.freeze([
   Object.freeze([PERSON_NAME_FIELD, PERSON_NAMES, NOT_PERSON_NAMES]),
   Object.freeze([PHONE_FIELD, PHONES, NOT_PHONES]),
@@ -271,7 +267,6 @@ function echoBody(request) {
   return request.body;
 }
 
-// One part as a JSON body, a form and a query of routes that echo it.
 function useEchoRoutes(fastify, part) {
   const body = { content: { [MEDIA_TYPE.JSON]: { schema: part }, [MEDIA_TYPE.FORM_URLENCODED]: { schema: part } } };
 
@@ -763,7 +758,6 @@ describe('validator in the app', () => {
     assert.deepEqual(short.json().validation.map(({ column, operator }) => [column, operator]), [['code', 'pattern']]);
   });
 
-  // A shared schema may serve a response only, where a format without a length limit is common.
   test('starts with a shared schema that has a pattern, a format or uniqueItems without a limit, and leaves it ungated', async (t) => {
     const fastify = await createApp(t);
 

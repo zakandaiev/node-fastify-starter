@@ -130,7 +130,6 @@ function unknownRefusal(signature, scope) {
   return refusal(`${signature} names "${scope}", which is no action of the scope catalog in src/enums/scope.js: a typo would leave the route to full access alone`);
 }
 
-// No literal holds a hole: the linter refuses a sparse array.
 function listRequirementHoles() {
   return [
     new Array(1),
@@ -263,7 +262,6 @@ describe('isEveryScopeGranted', () => {
     assert.throws(() => isEveryScopeGranted(null, null), heldRefusal(EVERY_SIGNATURE));
   });
 
-  // every() skips a hole: a wanted list of holes alone would be granted by an empty list.
   test('refuses either list when it has a hole, as it refuses undefined there', () => {
     listSparseScopes().forEach((scopes) => {
       assert.throws(() => isEveryScopeGranted(scopes, [SCOPE.GROUPS_READ]), heldRefusal(EVERY_SIGNATURE), inspect(scopes));
@@ -360,7 +358,6 @@ describe('assertScopeRequirement', () => {
     assert.throws(() => assertScopeRequirement([SCOPE.GROUPS_ALL], ROUTE_SIGNATURE), unknownRefusal(ROUTE_SIGNATURE, SCOPE.GROUPS_ALL));
   });
 
-  // A route that started with such a requirement would refuse every user, a holder of "*" too.
   test('reads a hole as no scope: a requirement of holes alone is refused as one that is not a list of scopes', () => {
     const holes = new Array(2);
 
@@ -368,7 +365,6 @@ describe('assertScopeRequirement', () => {
     assert.throws(() => isRequirementMet([SCOPE_ALL], holes), shapeRefusal(MET_SIGNATURE));
   });
 
-  // An empty term is met by every user: a term of holes alone must not read as one.
   test('refuses a hole among the terms of a requirement and a term of holes alone', () => {
     const requirements = [
       createHoled(2, { 0: SCOPE.GROUPS_READ }),
@@ -456,7 +452,6 @@ describe('isRequirementMet', () => {
     });
   });
 
-  // Read twice, a requirement could be checked as one action and matched as an empty term, which anyone meets.
   test('reads the requirement once and matches what it checked', () => {
     const shifting = createShiftingRequirement([SCOPE.GROUPS_MANAGE, []]);
     const unknownLater = createShiftingRequirement([SCOPE.GROUPS_MANAGE, 'groups:write']);
@@ -506,7 +501,6 @@ describe('readScopeTerms', () => {
     });
   });
 
-  // every() and flat() skip a hole: the scope left out would leave a term to the others, and an empty term to anyone.
   test('refuses a hole of the requirement and a hole inside a term, as it refuses undefined there', () => {
     [...listRequirementHoles(), ...listTermHoles()].forEach((requirement) => {
       assert.throws(() => readScopeTerms(requirement), shapeRefusal(TERMS_SIGNATURE), inspect(requirement));
@@ -566,7 +560,6 @@ describe('readGroupGrants', () => {
     [undefined, {}].forEach((group) => assert.throws(() => readGroupGrants(group), refusal(GRANTS_MESSAGE), inspect(group)));
   });
 
-  // The copy would turn a hole into undefined, a grant that is no scope.
   test('refuses scopes with a hole whatever the flag, as it refuses undefined among them', () => {
     listSparseScopes().forEach((scopes) => {
       [true, false].forEach((isSuperadmin) => {

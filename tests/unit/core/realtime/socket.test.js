@@ -55,7 +55,6 @@ const NOTE_SOURCE = Object.freeze({
   },
 });
 
-// One schema for a message and for a route: the body checks the data, the 200 cuts what goes out.
 const NOTE_SCHEMA = createSchema(NOTE_SOURCE)
   .body(['title', 'count'], { required: ['title'] })
   .response(HTTP_STATUS.OK, { data: ['id', 'title'] })
@@ -97,8 +96,6 @@ function trackClients(t) {
   return clients;
 }
 
-// Redis says every session is alive and the database is down; each socket route is declared on the built app, with the
-// schema "schemas" gives its url.
 async function openSocketApp(t, sockets, { routes, schemas = {}, ...sections } = {}) {
   const clients = trackClients(t);
   const sink = createLogSink();
@@ -147,7 +144,7 @@ async function connect(app, { path = SOCKET_URL, device } = {}) {
   return client;
 }
 
-// A peer that writes its frames by hand: what it writes at once reaches the server in one read.
+// What the peer writes at once reaches the server in one read.
 async function connectRaw(app, device) {
   const peer = await upgradeRaw(app.port, { path: SOCKET_URL, headers: issueFor(app.fastify, [], device).headers });
 
@@ -160,7 +157,7 @@ function listCallsOf(calls, userId) {
   return calls.filter((call) => call[1] === userId).map(([name]) => name);
 }
 
-// The socket on the side of the server: a listener a test puts on it runs after those of the kit.
+// A listener a test puts on this socket runs after those of the kit.
 function findServerSocket(fastify) {
   return waitFor(() => [...fastify.websocketServer.clients].at(-1), 'the socket on the side of the server');
 }
@@ -193,7 +190,6 @@ function errorFrameOf(id, code, message, data) {
   };
 }
 
-// An error frame carries the id of the request of the upgrade, as an error body carries the id of its request.
 function readFrameRequestId(frame) {
   const { requestId } = frame.meta;
 
@@ -211,7 +207,6 @@ function createSignedRequest(userId = uuidv7()) {
   return { user: { id: userId, scopes: [] }, session: { id: uuidv7() } };
 }
 
-// What the hub asks of a socket: it counts in the caps of its user.
 function createMember(fastify, userId) {
   return {
     userId,

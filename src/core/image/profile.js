@@ -74,7 +74,6 @@ function assertTimeout(imageConfig) {
   }
 }
 
-// At the start: a limit nobody can read would show itself only on the first upload, as a 500.
 export function assertImageConfig(imageConfig) {
   if (!isObject(imageConfig) || !isObject(imageConfig.profiles)) {
     throw new TypeError(`assertImageConfig(imageConfig) requires ${CONFIG_NAME} with its profiles`);

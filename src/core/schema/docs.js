@@ -4,7 +4,6 @@ import { omit } from '#utils/object.js';
 import { mapSchema } from '#utils/schema.js';
 import { isObject } from '#utils/type.js';
 
-// The route schema as its author wrote it, before the gate and the guards: what the API docs show.
 const sourceSchemas = new WeakMap();
 
 export function isJsonField(schema) {
@@ -21,7 +20,6 @@ export function rememberSourceSchema(routeSchema, source) {
   return routeSchema;
 }
 
-// The json marker is for AJV and the contract only.
 export function dropSchemaMarkers(schema) {
   return mapSchema(schema, (subschema) => (isJsonField(subschema)
     ? omit(subschema, [SCHEMA_KEYWORD.JSON])

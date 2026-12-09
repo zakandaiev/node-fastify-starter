@@ -16,7 +16,6 @@ const WITH_SIGNATURE_MESSAGE = 'withAccessToken(cache, call, { isTokenRefused })
 
 const UNAUTHORIZED_STATUS = 401;
 
-// The clock the life of a token goes by.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 
@@ -25,8 +24,6 @@ function mockClock(t) {
   return clock;
 }
 
-// Issues token-1, token-2, and so on, each living lifeMs. A fetch waits for the gate when there is one, and moves the
-// clock by fetchMs when there is one: an answer that comes that long after its request.
 function createIssuer({
   clock = null,
   lifeMs = LIFE_MS,
@@ -55,7 +52,6 @@ function createCache(issuer, refreshMarginMs = MARGIN_MS) {
   return createAccessTokenCache(issuer.fetchToken, { refreshMarginMs });
 }
 
-// Answers each token with what answerToken() gives for it, and keeps the tokens it was called with.
 function createCall(answerToken) {
   const tokens = [];
 

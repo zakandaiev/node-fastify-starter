@@ -3,9 +3,6 @@ import { emulateSignal } from '#root/tests/helper/signal.js';
 import { argv, stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline';
 
-// node tests/fixture/stop-signals.js <echo window>
-// Up while its input is open. A line of input is "SIGINT" or "SIGTERM", that signal, or "count", which prints how many
-// handlers each of the two has.
 const [, , echoWindow] = argv;
 
 const SIGNALS = Object.freeze(['SIGINT', 'SIGTERM']);

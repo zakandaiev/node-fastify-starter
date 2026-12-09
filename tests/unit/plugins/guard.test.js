@@ -332,8 +332,6 @@ describe('guard plugin: the order of the hooks', () => {
     const onRequest = [leaveName([], 'own')];
     const seen = {};
 
-    // Added after the plugins, it runs behind their onRoute hooks and sees what they have left. The hooks of compress and
-    // the limiter come before those of auth and are not the matter here.
     fastify.addHook('onRoute', (routeOptions) => {
       if (routeOptions.method === 'GET') {
         seen[routeOptions.url] = (routeOptions.onRequest ?? []).filter((hook) => hook === onRequest[0] || hook === authenticate || hook.name === 'guardScopes');

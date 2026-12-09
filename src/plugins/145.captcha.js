@@ -26,9 +26,8 @@ const LOW_SCORE = Object.freeze({
 const ON_MESSAGE = 'Captcha checks are on';
 const OFF_MESSAGE = 'Captcha checks are off: APP_RECAPTCHA_SECRET is not set, so the routes with security.captcha take requests unchecked';
 
-// Not awaited: alert() never rejects, and the answer does not wait for the channels. One alert for a route, a reason and
-// a client: one that fails and then passes must not mute the refusals of every other for the hour of the dedupe. The
-// refusal itself is told by the line of the error handler, from its cause.
+// One alert for a route, a reason and a client: one that fails and then passes must not mute the refusals of every
+// other for the hour of the dedupe. The refusal itself is told by the line of the error handler, from its cause.
 function reportRefusal(request, refusal) {
   const route = readRouteName(request);
 
@@ -94,7 +93,7 @@ function guardRoute(routeOptions, lowScore) {
   }
 }
 
-// Without the secret no hook is put on a route, while the route hook still checks what a route declares.
+// Without the secret the route hook still checks what a route declares.
 async function useCaptcha(fastify) {
   const captchaConfig = fastify.config.captcha;
 

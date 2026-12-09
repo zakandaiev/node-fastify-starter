@@ -21,25 +21,20 @@ const NAMESPACE = 'rate-limit:';
 const LABEL = 'Proxied Redis';
 const MEMORY_MAX_ENTRIES = 100;
 
-// Long enough that no window ends within a test: none of them waits for the end of one.
 const WINDOW_MS = 10000;
 const MAX = 2;
 
-// Short deadlines, so that a test of a hang takes a fraction of a second.
 const SHORT_DEADLINES = Object.freeze({ ...FAST_RECONNECT, commandTimeout: '0.3s', socketTimeout: '0.6s' });
 const COMMAND_TIMEOUT_MS = 300;
 const TIMEOUT_SLACK_MS = 400;
 
-// Counting in memory is far below this; waiting for the command timeout is not.
 const FAST_COUNT_MS = 200;
 
-// How far a window runs down before a count above max shows whether it starts the window again.
 const RUN_DOWN_MS = 200;
 
 const ITEMS_URL = '/api/v1/items';
 const OTHER_URL = '/api/v1/other';
 
-// What the plugin hands the store it builds: its own options, with the flags the limiter of the app sets.
 const PLUGIN_PARAMS = Object.freeze({ continueExceeding: false, exponentialBackoff: false });
 
 const COUNT_FAILED_MESSAGE = 'Rate limit could not count in Redis: the process counts in memory';
@@ -71,7 +66,6 @@ function isWithinWindow(ttl) {
   return ttl > 0 && ttl <= WINDOW_MS;
 }
 
-// A counter of its own for each test: the counters of the file outlive their tests.
 function createKey() {
   return `user:${uuidv7()}`;
 }
@@ -88,7 +82,6 @@ function readTtl(name) {
   return testRedis.admin.pttl(toRedisKey(name));
 }
 
-// The plugin alone over the store and the Redis of the file, with one key for every request.
 async function openPluginApp(t, key) {
   const fastify = Fastify();
 
@@ -111,7 +104,6 @@ function readStatuses(responses) {
   return responses.map((response) => response.statusCode);
 }
 
-// A client of the file's prefix that talks to Redis through a proxy the test can freeze and cut.
 async function openProxied(t) {
   const proxy = await createTcpProxy(t, getServiceAddress('redis'));
   const sink = createLogSink();

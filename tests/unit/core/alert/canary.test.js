@@ -23,15 +23,13 @@ const THROTTLE_WINDOW = '0.2s';
 const THROTTLE_WINDOW_MS = 200;
 const LONG_WINDOW = '10s';
 
-// A timer may fire a millisecond before its time, and the wait starts after the attempt that was held back.
+// A timer may fire a millisecond before its time.
 const TIMER_SLACK_MS = 5;
 const ABORT_AFTER_MS = 50;
 
 const ALL_CHANNELS = Object.freeze(Object.values(ALERT_CHANNEL));
 const WEBHOOKS = Object.freeze([ALERT_CHANNEL.WEBHOOK, ALERT_CHANNEL.SLACK, ALERT_CHANNEL.DISCORD]);
 
-// Every channel named points at a receiver of the test. The Redis is never started: the state of dedupe and throttle
-// lives in the memory of a client of this test alone.
 async function openCanary(t, {
   channels = [ALERT_CHANNEL.WEBHOOK],
   respond = answerByDefault,

@@ -54,9 +54,8 @@ function describeServerFault(error, request) {
   };
 }
 
-// A 503 is no 5xx alert. Of its causes a slow statement, a full pool and a server out of connections are reported, with
-// the class "warning": a guest can cause them. A connection that does not open is the same outage as behind a 500, and
-// comes last: a server out of connections opens none either.
+// A connection that does not open is the same outage as behind a 500, and comes last: a server out of connections opens
+// none either.
 function describeOverload(error, request) {
   const dbError = findDbError(error);
 

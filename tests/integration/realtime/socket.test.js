@@ -54,7 +54,6 @@ const SWITCHING_PROTOCOLS = 101;
 const SOCKET_URL = '/api/v1/socket-test';
 const STREAM_URL = '/api/v1/notifications/stream';
 
-// The channel of src/core/auth/registry.js: every app subscribes to it at its build.
 const REVOKE_CHANNEL = 'auth:revoke';
 
 const OPENED_MESSAGE = 'A socket opened';
@@ -70,19 +69,15 @@ const UNIQUE_OPERATOR = 'unique';
 
 const TOO_MANY = Object.freeze({ statusCode: 429, code: 'RATE_LIMIT_ERROR', message: 'Rate limit exceeded' });
 
-// A process takes a session it has found alive for alive a millisecond: the check of every message asks Redis, and the
-// database when Redis holds no mark.
 const FORGETFUL = Object.freeze({ registryMemoryTtl: '0.001s' });
 const FORGETFUL_MS = convertStringToMs(FORGETFUL.registryMemoryTtl);
 
-// A revocation the registry hears nothing of: no message, and no mark.
 const REVOKE_ROW_SQL = 'UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP(3) WHERE id = :sid';
 const USER_SQL = 'SELECT id FROM users WHERE id = :id';
 
-// A close that waits for no socket: well below app.closeTimeout, and above the scheduling of a loaded machine.
+// Well below app.closeTimeout, and above the scheduling of a loaded machine.
 const CLOSE_LIMIT_MS = 1500;
 
-// A socket that a regression never closes fails its test at this, instead of holding the run.
 const HANG_TIMEOUT_MS = 20_000;
 
 const WHO_SCHEMA = createSchema(userSchema).response(HTTP_STATUS.OK, { data: ['id'] }).build();
@@ -91,7 +86,6 @@ const GROUP_ADD_SCHEMA = createSchema(groupSchema)
   .response(HTTP_STATUS.OK, { data: ['id', 'slug'] })
   .build();
 
-// The keys and the channels of one test: no app of another test hears its revocations or counts among its listeners.
 function isolateRedis(sections = {}) {
   return { ...sections, keyPrefix: `${testRedis.keyPrefix}${uuidv7()}:` };
 }
@@ -127,12 +121,10 @@ function recordedWho(calls) {
   return { schema: WHO_SCHEMA, handler: who };
 }
 
-// A write as a module makes it, through the database of the context the handler runs in.
 function addGroup(socket, data) {
   return withTransaction(() => insertGroup({ id: uuidv7(), ...data }));
 }
 
-// The socket route of a test, declared on the built app before it listens.
 async function serveSocket(opened, definition, clients) {
   const { fastify } = opened;
 
@@ -151,7 +143,6 @@ async function openSocketApp(t, definition, { redis = isolateRedis(), ...section
   return serveSocket(await openLoggedRouteApp(t, testDb, { ...sections, redis }), definition, clients);
 }
 
-// As the entrypoint starts it while Redis is away: its client is told to connect, and never gets ready.
 async function openRedisDownSocketApp(t, definition, sections = {}) {
   const clients = trackClients(t);
   const opened = await openLoggedApp(t, testDb, { ...sections, env: REDIS_DOWN_ENV, db: SMALL_POOL });
@@ -170,7 +161,6 @@ async function connect(app, device) {
   return client;
 }
 
-// A refusal resolves once the server has ended the connection; a socket it lets open goes with the test.
 async function upgrade(app, device) {
   const answer = await upgradeRaw(app.port, { path: SOCKET_URL, headers: device.bearer });
 
@@ -181,7 +171,6 @@ async function upgrade(app, device) {
   return answer;
 }
 
-// The last check of the session is remembered for FORGETFUL_MS from its start: past that, the next one asks again.
 function waitOutMemory() {
   const startedAt = performance.now();
 
@@ -192,8 +181,7 @@ function streamRequest() {
   return { method: 'GET', url: STREAM_URL };
 }
 
-// A stream as inject() gives it, read as it comes. Its abort is a hook made after the close of the app: the close ends it
-// first.
+// The abort is a hook made after the close of the app: the close ends the stream first.
 async function openStream(t, fastify, device) {
   const controller = new AbortController();
 
@@ -403,7 +391,6 @@ describe('a socket route: the close of the app', { skip: testRedis.skip || testD
     const reads = [];
     const latch = Promise.withResolvers();
 
-    // Held until the close has reached every onClose: a close that did not wait for them would end the pool first.
     async function readUser(socket) {
       entered.push(socket.user.id);
       await latch.promise;

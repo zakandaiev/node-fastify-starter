@@ -10,8 +10,6 @@ const LINE_BREAK = '\n';
 const SERIALIZER_VALUE_PREFIX = 'The value "';
 const SERIALIZER_VALUE_SUFFIX = '" cannot be converted to ';
 
-// The same words inside a JSON text, such as the body of a refusal. Without both of them the text is not known to be
-// the serializer's, and an upstream words its own refusals so.
 const JSON_VALUE_PREFIX = 'The value \\"';
 const JSON_VALUE_SUFFIX = '\\" cannot be converted to ';
 
@@ -49,8 +47,6 @@ function maskJsonValue(text) {
     : `${text.slice(0, valueStart)}${VALUE_MASK}${text.slice(valueEnd)}`;
 }
 
-// For any text of an error on its way to a log, an alert or a response: what the database and the serializer
-// repeat of the data is hidden, the names and the frames of a stack stay.
 export function maskErrorValues(text) {
   if (!isString(text)) {
     return text;

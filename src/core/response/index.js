@@ -17,8 +17,6 @@ function createDataSection(data, isError) {
   return { data };
 }
 
-// The single builder of the response body: reply.*, the error handler and its raw fallback all go through it,
-// so the shape cannot drift between them.
 export function createEnvelope({
   code,
   message,

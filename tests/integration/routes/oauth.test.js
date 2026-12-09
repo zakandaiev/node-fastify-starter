@@ -18,7 +18,7 @@ import {
   readTitles,
 } from '#root/tests/helper/alert.js';
 import { successBody } from '#root/tests/helper/app.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
+import { createTestConfig, SITE_TEST_ENV } from '#root/tests/helper/config.js';
 import { createTestDb, SMALL_POOL } from '#root/tests/helper/db.js';
 import { findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
 import { bindMigrator } from '#root/tests/helper/migration.js';
@@ -44,15 +44,16 @@ const { up } = bindMigrator(testDb);
 const ME_URL = '/api/v1/auth/me';
 const PROVIDER_ID = 'mock';
 
-// APP_HOST of the tests is "app.test" over https.
 const APP_URL = 'https://app.test';
+const CALLBACK_URL = `${APP_URL}/api/v1/auth/${PROVIDER_ID}/callback`;
 
+const SITE_URL = 'https://www.app.test';
+const MARKER_DOMAIN = 'app.test';
 const USER_AGENT = 'oauth-route-test-agent';
 const LOOPBACK = '127.0.0.1';
 const NO_STORE = 'no-store';
 const EMOJI = String.fromCodePoint(0x1F600);
 
-// An address of its own for each test: the rows of the file stay for the tests after it.
 const ADMIN_EMAIL = 'first.route@admin.test';
 const ADMIN_ENV = Object.freeze({ APP_ADMIN_EMAILS: ADMIN_EMAIL });
 
@@ -87,7 +88,6 @@ const COUNT_SQL = `
     (SELECT COUNT(*) FROM notifications) AS notifications
 `;
 
-// The providers of the repository, without credentials here: the mock is a third record beside them.
 const { providers: REPOSITORY_PROVIDERS } = createTestConfig().oauth;
 
 // The tables belong to the file, not to its first suite: a test that is run alone by its name needs them too.
@@ -98,12 +98,11 @@ if (!testDb.skip) {
   });
 }
 
-// "fields" change the record of the config, not the one the mock checks against: a wrong secret is its own refusal.
-async function openApp(t, { receiver, fields = {} } = {}) {
+async function openApp(t, { receiver, fields = {}, env = {} } = {}) {
   const mock = await createMockProvider(t);
   const { fastify, sink } = await openLoggedApp(t, testDb, {
     receiver,
-    env: ADMIN_ENV,
+    env: { ...ADMIN_ENV, ...env },
     db: SMALL_POOL,
     oauth: { providers: [...REPOSITORY_PROVIDERS, { ...mock.record, ...fields }] },
   });
@@ -168,7 +167,6 @@ function readNotifications(userId) {
   return readRows(NOTIFICATIONS_SQL, { userId });
 }
 
-// No settings of SMTP here: a notification of the flows is a row of the inbox alone, written sent.
 function inboxRowOf(type, { payload, dedupKey }) {
   return {
     channel: NOTIFICATION_CHANNEL.WEB,
@@ -183,8 +181,6 @@ function welcomeRowOf(userId, firstName) {
   return inboxRowOf(NOTIFICATION_TYPE.USER_WELCOME, { payload: { firstName }, dedupKey: `welcome:${userId}` });
 }
 
-// The address the route takes the request from, and the moment of the link that the identity keeps until its next
-// sign-in.
 async function linkedRowOf(mock, subject) {
   const [identity] = await readRows(LINKED_IDENTITY_SQL, { provider: PROVIDER_ID, subject });
 
@@ -222,11 +218,16 @@ function failureOf(code) {
   return `${APP_URL}/auth/login?authError=${code}`;
 }
 
-// Each cookie an answer sets or clears, by name: a value, or null for one it clears.
 function readCookieValues(response) {
   return Object.fromEntries(response.cookies
     .map((cookie) => [cookie.name, cookie.maxAge === 0 ? null : cookie.value])
     .toSorted(([left], [right]) => left.localeCompare(right)));
+}
+
+function readCookieDomains(response) {
+  return response.cookies
+    .map((cookie) => [cookie.name, cookie.domain ?? null])
+    .toSorted(([left], [right]) => left.localeCompare(right));
 }
 
 function clearedFlowOnly() {
@@ -253,7 +254,6 @@ function linkRecordOf(userId, reason) {
   };
 }
 
-// A link of the browser signed in by "session", which rides along with both requests unless the callback names its own.
 function linkThrough(fastify, mock, session, { claims, callbackSession = session } = {}) {
   return signInThroughProvider(fastify, mock, {
     claims,
@@ -310,6 +310,24 @@ describe('sign-in through a provider over HTTP', { skip: testRedis.skip || testD
     assert.deepEqual(await readNotifications(userId), [welcomeRowOf(userId, 'Anna')]);
     assert.deepEqual(me.json(), successBody(me, { id: userId, scopes: [] }));
     assert.equal(mock.requests.length, 1);
+  });
+
+  test('under APP_SITE_HOST the provider comes back to the callback on the API, and the sign-in ends on the target on the site: the tokens and the cookies of the flow stay on the host of the API, the markers go to the domain both hosts are under', async (t) => {
+    const { fastify, mock } = await openApp(t, { env: SITE_TEST_ENV });
+    const walk = await signInThroughProvider(fastify, mock, { redirect: '/profile?tab=accounts' });
+    const authorization = new URL(walk.start.headers[HEADER.LOCATION]);
+
+    assert.equal(authorization.searchParams.get('redirect_uri'), CALLBACK_URL);
+    assert.deepEqual(readCookieDomains(walk.start), [[COOKIE.OAUTH_REDIRECT, null], [COOKIE.OAUTH_STATE, null]]);
+    assert.deepEqual(describeRedirect(walk.callback), redirectTo(`${SITE_URL}/profile?tab=accounts`));
+    assert.deepEqual(readCookieDomains(walk.callback), [
+      [COOKIE.ACCESS_TOKEN, null],
+      [COOKIE.HAS_ACCESS, MARKER_DOMAIN],
+      [COOKIE.HAS_SESSION, MARKER_DOMAIN],
+      [COOKIE.OAUTH_REDIRECT, null],
+      [COOKIE.OAUTH_STATE, null],
+      [COOKIE.REFRESH_TOKEN, null],
+    ]);
   });
 
   test('a name of no letters is NULL, and the user is made all the same', async (t) => {
@@ -455,7 +473,6 @@ describe('a failure of the token endpoint over HTTP', { skip: testRedis.skip || 
     assert.equal(readBlock(alerted.body, 'Error').cause.providerError, 'invalid_client');
     assert.deepEqual(pick(spentLine, ['level']), { level: LOG_LEVEL.WARN });
     assert.equal(spentLine.err.cause.providerError, 'invalid_grant');
-    // The lines and the alert name the call: what they leave out is left out, not missing.
     assert.ok(texts.includes(`oauth-${PROVIDER_ID}`));
     assert.deepEqual(secrets.filter((secret) => texts.includes(secret)), []);
   });
@@ -522,7 +539,6 @@ describe('a link of a provider over HTTP', { skip: testRedis.skip || testDb.skip
     );
     assert.deepEqual(await readIdentities(subject), []);
     assert.deepEqual([await readAudits(started.userId), await readAudits(finished.userId)], [[], []]);
-    // The code is never spent: the session is checked before the token endpoint is asked.
     assert.deepEqual(mock.requests, []);
   });
 });

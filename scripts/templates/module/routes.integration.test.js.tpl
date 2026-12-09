@@ -56,7 +56,6 @@ const USER_ROWS_SQL = 'SELECT * FROM {{table}} WHERE user_id = :userId ORDER BY 
 const RETITLE_SQL = 'UPDATE {{table}} SET title = :title WHERE id = :id';
 const KEEPER_RETITLE_SQL = 'UPDATE {{table}} SET title = ? WHERE id = ?';
 
-// The text of the locking read of a change, as the server lists the statement that waits in it.
 const LOCK_MARK = 'FROM {{table}} WHERE user_id';
 
 function listRequest(query = '') {

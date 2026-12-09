@@ -67,7 +67,6 @@ const TAG_NAME_REGEXP = /^<\/?([a-z][^\s/>]*)/i;
 
 const RAW_TEXT_TAGS = new Set(['script', 'style']);
 
-// Any other tag leaves a space behind: "<p>one</p><p>two</p>" must not become "onetwo".
 const INLINE_TAGS = new Set([
   'a', 'abbr', 'acronym', 'b', 'bdi', 'bdo', 'big', 'cite', 'code', 'data', 'del', 'dfn',
   'em', 'font', 'i', 'ins', 'kbd', 'mark', 'nobr', 'q', 'rp', 'rt', 'ruby', 's', 'samp',
@@ -75,7 +74,6 @@ const INLINE_TAGS = new Set([
 ]);
 
 const ADDRESS_TAIL_REGEXP = /[?#]/;
-// What follows a scheme, or a path in quotes whose tail begins before the quote that closes it, up to the next space.
 // "/^" begins a pattern, not a path.
 const ADDRESS_IN_TEXT_REGEXP = /(?<=[A-Za-z][A-Za-z\d+.-]{0,31}):\/\/\S+|(?<=(["'`]))\/(?!\^)(?:(?!\1)[^\s?#])*[?#]\S*/g;
 const FRAME_POSITION_REGEXP = /:\d+:\d+$/;
@@ -286,7 +284,6 @@ function cutAtGrapheme(text, length) {
   return text.slice(0, index);
 }
 
-// The query and the fragment of an address carry OAuth codes, tokens and the initData of a Mini App.
 export function cutAddressTail(value, mark = '') {
   const text = toString(value);
   const start = text.search(ADDRESS_TAIL_REGEXP);
@@ -316,9 +313,8 @@ function cutFoundAddress(address) {
   return `${address.slice(0, start)}${position}${tail.slice(closingAt)}`;
 }
 
-// Every address with "://" inside a text, and every path in quotes that starts with "/" and whose tail begins before the
-// same quote comes again, loses its query and fragment up to the next space: a browser leaves ( ) ' and ` raw there. The
-// line and the column of a frame stay, with the marks that close the address. A path without quotes is any text.
+// Up to the next space: a browser leaves ( ) ' and ` raw in a query. A path without quotes is any text, so only a quoted
+// one is cut.
 export function cutAddressTails(value) {
   return toString(value).replace(ADDRESS_IN_TEXT_REGEXP, cutFoundAddress);
 }
@@ -339,7 +335,6 @@ export function toTrimmedText(value) {
   return text || null;
 }
 
-// Every "{{…}}" of a template is a placeholder: one without a value is a mistake of the template, never a text to keep.
 export function fillTemplate(template, values) {
   if (!isString(template) || !isObject(values)) {
     throw new TypeError('fillTemplate(template, values) requires a string template and an object of values');
@@ -456,7 +451,6 @@ export function normalizeEmail(value) {
   return email.toLowerCase().normalize(UNICODE_FORM);
 }
 
-// The first letter of the local part and the whole domain: enough for its owner to know the address, too little to write to.
 export function maskEmail(value) {
   const email = normalizeEmail(value);
   const domainIndex = email.lastIndexOf(EMAIL_DOMAIN_SEPARATOR);
@@ -468,8 +462,7 @@ export function maskEmail(value) {
   return `${mask(email.slice(0, domainIndex), { start: 1, end: 0 })}${email.slice(domainIndex)}`;
 }
 
-// The mailbox an address reaches, for counting what it is sent: most providers drop the tag after "+" in the local part, so
-// "anna+news@" gets the mail of "anna@". A local part that begins with "+" has no tag.
+// Most providers drop the tag after "+" in the local part: "anna+news@" gets the mail of "anna@".
 export function toMailbox(value) {
   const email = normalizeEmail(value);
   const tagIndex = email.indexOf(MAILBOX_TAG_SEPARATOR);
@@ -488,8 +481,7 @@ function readPhoneDigits(raw) {
     : null;
 }
 
-// An international number, E.164, opens with its one "+" and a country code, which never begins with 0: it keeps its
-// "+", the form providers take and the one stored.
+// E.164 opens with its one "+" and a country code, which never begins with 0: the form providers take and the one stored.
 function toInternationalPhone(raw, digits) {
   const text = raw.trim();
   const isInternational = text.startsWith(INTERNATIONAL_PREFIX)

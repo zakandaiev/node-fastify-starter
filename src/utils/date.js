@@ -112,7 +112,6 @@ export function toTimestamp(value) {
   return toDate(value)?.getTime() ?? null;
 }
 
-// Rounded down, as a JWT counts its times.
 export function toUnixSeconds(value) {
   const timestamp = toTimestamp(value);
 
@@ -183,7 +182,6 @@ const WHOLE_SECONDS_SIGNATURE = 'convertStringToWholeSeconds(value)';
 const MS_SIGNATURE = 'convertStringToMs(value)';
 const MICROSECONDS_SIGNATURE = 'convertStringToMicroseconds(value)';
 
-// For a value that may hold no duration: its milliseconds, or null where convertStringToMs() would throw.
 export function readDurationMs(value) {
   if (!isString(value)) {
     return null;
@@ -220,8 +218,7 @@ export function convertStringToMinutes(value) {
   return toDurationMs(value, MINUTES_SIGNATURE) / MS_IN_MINUTE;
 }
 
-// For a server that counts a wait in whole seconds and takes 0 for no wait at all, such as Retry-After: at least one by
-// default. A countdown that may end now takes min 0.
+// A server that counts a wait in whole seconds takes 0 for no wait at all, such as Retry-After: at least one by default.
 export function convertMsToWholeSeconds(milliseconds, { min = WHOLE_SECONDS_MIN } = {}) {
   if (!isNumber(milliseconds) || !isNonNegativeInteger(min)) {
     throw new TypeError('convertMsToWholeSeconds(milliseconds, { min }) requires a finite number of milliseconds and min a whole number not below zero');
@@ -247,7 +244,6 @@ export function convertStringToMicroseconds(value) {
   return convertMsToMicroseconds(toDurationMs(value, MICROSECONDS_SIGNATURE));
 }
 
-// For a span the database counts in microseconds, such as TIMESTAMPDIFF(MICROSECOND, …).
 export function convertMicrosecondsToMs(microseconds) {
   if (!isNumber(microseconds)) {
     throw new TypeError('convertMicrosecondsToMs(microseconds) requires a finite number of microseconds');
@@ -264,15 +260,12 @@ export function convertMsToString(milliseconds) {
   return `${milliseconds / MS_IN_SECOND}s`;
 }
 
-// For a value that is checked rather than read: false, not an error, for one nobody can read.
 export function isPositiveDuration(value) {
   const milliseconds = readDurationMs(value);
 
   return isNumber(milliseconds) && milliseconds > 0;
 }
 
-// For a section of the config, when its owner is made: a duration nobody can read would otherwise fail on the day it
-// is read.
 export function assertDurations(section, keys, name) {
   if (!keys.every((key) => convertStringToMs(section[key]) > 0)) {
     throw new TypeError(`${name} requires ${keys.join(', ')} to be above zero`);
@@ -316,7 +309,6 @@ function differenceInMs(left, right) {
     : leftTimestamp - rightTimestamp;
 }
 
-// Rounded down, so the seconds left until a moment are never more than there are.
 export function differenceInSeconds(left, right) {
   const difference = differenceInMs(left, right);
 
@@ -325,8 +317,6 @@ export function differenceInSeconds(left, right) {
     : Math.floor(difference / MS_IN_SECOND);
 }
 
-// The seconds left until a moment, rounded down and held within [min, max], as an API takes the life of what it is sent:
-// null for no moment.
 export function readSecondsLeft(value, { min, max } = {}, now = nowUtc()) {
   if (!isNonNegativeInteger(min) || !isNonNegativeInteger(max) || min > max) {
     throw new RangeError('readSecondsLeft(value, { min, max }, now) requires whole seconds min and max, min not above max');

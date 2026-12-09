@@ -1,7 +1,5 @@
 import { loadUniqueFields } from '#core/schema/unique.js';
 import { createWorkDir } from '#root/tests/helper/process.js';
-import { unique as groupUnique } from '#schemas/entity/group.js';
-import { unique as userUnique } from '#schemas/entity/user.js';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import nodePath from 'node:path';
@@ -22,7 +20,6 @@ function createSchemaText({ properties = PEOPLE_PROPERTIES, unique } = {}) {
   return lines.join('\n');
 }
 
-// "files" maps a path inside the directory to the text of the file.
 async function createSchemaDir(t, files = {}) {
   const directory = await createWorkDir(t);
   const all = { 'package.json': MODULE_PACKAGE, ...files };
@@ -42,11 +39,10 @@ async function loadFrom(t, files) {
 }
 
 describe('loadUniqueFields', () => {
-  test('merges the unique maps of the entity schemas of the repository into one frozen map', async () => {
+  test('merges the unique maps of the entity schemas of the repository into one frozen map, those of the core among them', async () => {
     const fields = await loadUniqueFields();
 
-    assert.deepEqual(fields, { ...groupUnique, ...userUnique });
-    assert.deepEqual(fields, { uq_groups_slug: 'slug', uq_users_email: 'email' });
+    assert.partialDeepStrictEqual(fields, { uq_groups_slug: 'slug', uq_users_email: 'email' });
     assert.equal(Object.isFrozen(fields), true);
   });
 

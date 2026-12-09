@@ -30,7 +30,6 @@ const { TELEGRAM } = NOTIFICATION_PROVIDER;
 const BOT_TOKEN = TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_TOKEN;
 const MASK = '***';
 
-// A private chat: its id is the id of its user, up to 52 bits.
 const CHAT_ID = '5550001234';
 const TEXT = '<b>New sign-in method linked</b>\n\nGoogle was linked to your account.';
 const MESSAGE = Object.freeze({ text: TEXT });
@@ -43,7 +42,7 @@ const SHORT_TIMEOUT_MS = 300;
 const TIMER_TOLERANCE_MS = 50;
 const HANG_CEILING_MS = 5000;
 
-// A refusal that quotes the text it refused, as "can't parse entities" does: neither may leave the provider.
+// A refusal that quotes the text it refused, as "can't parse entities" does.
 const QUOTING_REFUSAL = refuseBotApiCall(400, `Bad Request: can't parse entities: Can't find end tag corresponding to start tag "b" in "${TEXT}"`);
 
 async function openTelegram(t, { respond, settings: overrides = {}, channelTimeout = SHORT_TIMEOUT } = {}) {

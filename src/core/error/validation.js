@@ -161,16 +161,12 @@ function toReflectedValue(value, maxValueLength) {
     : null;
 }
 
-// A list stays a list, within a ceiling of its own: the allowed values of an enum come from the schema,
-// and a long one would be repeated in every entry of the response.
 function toOperatorValue(value, { maxValueLength, maxListLength }) {
   return isArray(value)
     ? value.slice(0, maxListLength).map((item) => toReflectedValue(item, maxValueLength))
     : toReflectedValue(value, maxValueLength);
 }
 
-// One shape for every source of an entry, AJV and AppError alike: the column of a client is as long as the key
-// it sent, the value under a sensitive column is never reflected, and nothing in it can fail JSON.stringify.
 function createEntry({
   column,
   columnValue,
@@ -194,7 +190,6 @@ function createEntry({
   };
 }
 
-// The value of a broken key is the key itself.
 function readColumnValue(error, source, segments) {
   return isString(readPropertyName(error))
     ? segments.at(-1)
@@ -230,8 +225,6 @@ export function formatValidation(error, request, {
     .map((item) => toSchemaEntry(item, source, { maxValueLength, maxListLength, isDev }));
 }
 
-// The list of an AppError is built by the application, often from the request: the same ceiling and the same
-// rules for a value apply, and the array of the thrower stays as it was.
 export function normalizeValidation(validation, { maxErrors, maxValueLength, maxListLength }) {
   return validation
     .slice(0, maxErrors)

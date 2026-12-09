@@ -43,7 +43,6 @@ const BOT_TOKEN_KEY = 'APP_ALERT_TELEGRAM_BOT_TOKEN';
 const CHAT_ID_KEY = 'APP_ALERT_TELEGRAM_CHAT_ID';
 const ALERT_URL_KEYS = ['APP_ALERT_WEBHOOK_URL', 'APP_ALERT_SLACK_URL', 'APP_ALERT_DISCORD_URL'];
 
-// Never sent anywhere: an env test only reads them.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: 'smtp.example.com',
   APP_SMTP_PORT: '587',
@@ -71,7 +70,6 @@ const FCM_KEY = 'APP_PUSH_FCM_SERVICE_ACCOUNT';
 const FCM_PROBLEM = 'must be the JSON key of a Google service account in base64url, of type "service_account" with project_id, client_email and an RSA private_key: "npm run keygen -- --fcm=<key file>" prints it';
 const FCM_FIELDS = FCM_SERVICE_ACCOUNT.fields;
 
-// A line of the PEM of the private key: an error that printed the key would hold it.
 const FCM_KEY_LINE = FCM_FIELDS.private_key.split('\n')[1];
 
 const WEB_PUSH_KEY = 'APP_PUSH_WEBPUSH_PRIVATE_KEY';
@@ -81,10 +79,8 @@ const WEB_PUSH_PROBLEM = 'must be a private key of P-256, its 32 bytes in base64
 const RFC_8291_PRIVATE_KEY = 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw';
 const RFC_8291_PUBLIC_KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
 
-// The order of P-256: no scalar reaches it.
 const P256_ORDER = Buffer.from('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551', 'hex');
 
-// A private key of another type: an EC key signs no assertion of RS256.
 const EC_PRIVATE_KEY = generateKeyPairSync('ec', {
   namedCurve: 'P-256',
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -108,8 +104,7 @@ const S3_REGION_PROBLEM = 'must be a region of lower-case letters, digits and in
 const S3_BUCKET_PROBLEM = 'must be a bucket name of 3 to 63 lower-case letters, digits, dots and hyphens, a letter or a digit first and last, without ".." and not an IPv4 address';
 const S3_ACCESS_KEY_ID_PROBLEM = 'must be an access key id of printable ASCII without spaces and without "/"';
 
-// Never a real account, the example keys of the AWS documentation and the root user of a fresh MinIO among them: an env
-// test only reads them.
+// The example keys of the AWS documentation and the root user of a fresh MinIO.
 const S3_ENV = Object.freeze({
   [S3_ENDPOINT_KEY]: 'https://s3.eu-central-1.amazonaws.com',
   [S3_REGION_KEY]: 'eu-central-1',
@@ -142,7 +137,6 @@ function getErrorLines(values) {
   return [];
 }
 
-// formatProblems() of env.js opens the error with a heading and ends it with a hint: the lines between are the problems.
 function getProblems(values) {
   return getErrorLines({ ...TEST_ENV, ...values }).slice(1, -1);
 }
@@ -165,9 +159,10 @@ function describeDependency(key, setKey) {
   return `  - ${key} is required when ${setKey} is set`;
 }
 
-// Values of APP_PUSH_FCM_SERVICE_ACCOUNT that are no key of a service account: no strict base64url, no JSON object, or a
-// key file with a field missing or wrong. The PEM with "\n" in place of its line breaks is how a value of env on one line
-// spells it.
+function describeForeignSite(siteHost, host) {
+  return `  - APP_SITE_HOST "${siteHost}" shares no domain with APP_HOST "${host}" (an IP address shares none): a browser keeps the cookies of two sites apart. Serve the API on a subdomain of the domain of the frontend, or proxy /api from the frontend with APP_HOST naming its host and APP_SITE_HOST unset`;
+}
+
 function listRefusedServiceAccounts() {
   const value = FCM_TEST_ENV[FCM_KEY];
   const changes = [
@@ -197,9 +192,6 @@ function listRefusedServiceAccounts() {
   ];
 }
 
-// Values of APP_PUSH_WEBPUSH_PRIVATE_KEY that are no P-256 scalar of 32 bytes in strict base64url: a byte short or over,
-// padding, a spare bit, the alphabet of plain base64, zero, the order of the curve, a public key and the d of a JWK with
-// its quotes.
 function listRefusedWebPushKeys() {
   const scalar = Buffer.from(RFC_8291_PRIVATE_KEY, 'base64url');
 
@@ -351,6 +343,39 @@ describe('parseEnv', () => {
 
     ['https://example.com', 'example.com/api', 'example.com:65536', 'example.com:'].forEach((value) => {
       assert.ok(getErrorLines({ ...TEST_ENV, APP_HOST: value }).includes('  - APP_HOST must match format "host[:port]"'), value);
+    });
+  });
+
+  test('takes APP_SITE_HOST on the site of APP_HOST: its parent, a subdomain of it, a sibling, or the same host on another port, in any case', () => {
+    [
+      ['api.app.test', 'app.test'],
+      ['app.test', 'www.app.test'],
+      ['api.app.test', 'www.app.test'],
+      ['localhost:4173', 'localhost:5173'],
+      ['127.0.0.1:4173', '127.0.0.1:5173'],
+      ['app.test', 'WWW.App.Test:8443'],
+    ].forEach(([host, siteHost]) => assertTaken('APP_SITE_HOST', [siteHost], { APP_HOST: host }));
+  });
+
+  test('refuses APP_SITE_HOST on another site than APP_HOST, two names under localhost, localhost beside 127.0.0.1 and a name a cookie Domain does not take among them, and names both as written', () => {
+    [
+      ['example.app', 'api.other.com'],
+      ['app.localhost', 'api.localhost'],
+      ['localhost:4173', '127.0.0.1:5173'],
+      ['app.test', '.app.test'],
+      ['api.-x-.test', 'www.-x-.test'],
+    ].forEach(([host, siteHost]) => {
+      assert.deepEqual(getProblems({ APP_HOST: host, APP_SITE_HOST: siteHost }), [describeForeignSite(siteHost, host)]);
+    });
+  });
+
+  test('refuses in APP_SITE_HOST what APP_HOST refuses, by the format "host[:port]" alone: a scheme, a path, a query, a userinfo, a space', () => {
+    const values = ['https://www.app.test', 'www.app.test/x', 'www.app.test?x=1', 'anna@www.app.test', 'www app.test'];
+
+    ['APP_HOST', 'APP_SITE_HOST'].forEach((key) => {
+      values.forEach((value) => {
+        assert.deepEqual(getProblems({ [key]: value }), [`  - ${key} must match format "host[:port]"`], `${key}=${value}`);
+      });
     });
   });
 

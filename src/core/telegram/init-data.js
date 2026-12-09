@@ -29,7 +29,6 @@ const USER_FIELD = 'user';
 const PAIR_SEPARATOR = '=';
 const LINE_SEPARATOR = '\n';
 
-// The check a refused initData has failed: the log tells a stale one from a forged one, or from a Mini App of another bot.
 const CHECK = Object.freeze({
   FORM: 'form',
   SIGNATURE: 'signature',
@@ -75,8 +74,6 @@ function readUser(userField) {
     : null;
 }
 
-// The user a Telegram Mini App was opened by, from its initData as the client got it: { user, failedCheck: null }, or
-// { user: null, failedCheck } for initData that does not pass, whatever the client sent in its place.
 export function readInitData(initData, { botToken, maxAge, clockSkew } = {}) {
   if (!isNonEmptyString(botToken) || !isPositiveDuration(maxAge) || !isPositiveDuration(clockSkew)) {
     throw new TypeError(`${SIGNATURE} requires the token of the bot, and maxAge and clockSkew, durations above zero`);

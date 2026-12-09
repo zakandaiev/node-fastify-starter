@@ -69,7 +69,6 @@ const VERIFIER_LENGTH = 43;
 const SHORT_TIMEOUT = '0.2s';
 const QUICK_MS = 2000;
 
-// A whole second: an exp of it is not above now.
 const NOW = toTimestamp('2026-11-26T10:00:00.000Z');
 const NOW_SECONDS = toUnixSeconds(NOW);
 
@@ -86,7 +85,6 @@ const FLOW_PARAMS = [
   'nonce',
 ];
 
-// A provider of no service, for the checks that need no answer of one.
 const RECORD = freezeDeep({
   id: 'corp',
   name: 'Corp',
@@ -121,7 +119,6 @@ const RFC_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const RFC_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 const VERIFIER_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
 
-// What makes a record sign its client secret and take its answer by a form, as the record of Apple does.
 const SIGNING_FIELDS = freezeDeep({
   scope: 'name email',
   isOpenidOmitted: true,
@@ -136,7 +133,6 @@ const SIGNING_RECORD = freezeDeep({ ...RECORD, ...SIGNING_FIELDS });
 const SIGNING_ENABLED_RECORD = freezeDeep({ ...SIGNING_RECORD, clientId: APPLE_SERVICES_ID, ...APPLE_SIGNING });
 const SIGNING_CREDENTIALS = Object.freeze(['teamId', 'keyId', 'privateKey']);
 
-// The key of the tests for the record of Apple of the config, as env gives it.
 const APPLE_KEY_ENV = Object.freeze({
   APP_OAUTH_APPLE_TEAM_ID: APPLE_SIGNING.teamId,
   APP_OAUTH_APPLE_KEY_ID: APPLE_SIGNING.keyId,
@@ -152,7 +148,6 @@ const PEM_KEYS = Object.freeze({
   publicKeyEncoding: Object.freeze({ type: 'spki', format: 'pem' }),
 });
 
-// Another key that signs ES256, and keys that sign none: one of another curve and one of another type.
 const P256_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256', ...PEM_KEYS });
 const P384_KEY = generateKeyPairSync('ec', { namedCurve: 'P-384', ...PEM_KEYS });
 const ED25519_KEY = generateKeyPairSync('ed25519', PEM_KEYS);
@@ -162,7 +157,6 @@ const OTHER_BUNDLE_ID = 'com.example.other';
 const APPLE_NATIVE_FORM_MESSAGE = 'config.oauth requires appleNative to be { providerId, bundleIds }';
 const BUNDLE_IDS_MESSAGE = 'config.oauth.appleNative requires bundleIds to be a list of distinct bundle ids, such as com.example.app: letters, digits and "-" in parts parted by dots';
 
-// The lengths of provider_tokens.client_id, which a bundle id fits as well, and of provider_tokens.refresh_token.
 const CLIENT_ID_MAX_LENGTH = 255;
 const REFRESH_TOKEN_MAX_LENGTH = 1024;
 
@@ -190,12 +184,10 @@ function withSigningRecord(overrides) {
   return withProviders({ ...SIGNING_RECORD, ...overrides });
 }
 
-// Over the record of Apple of the config with the key of the tests, by default.
 function withAppleNative(appleNative, oauthConfig = createTestConfig({ env: APPLE_KEY_ENV }).oauth) {
   return { ...oauthConfig, appleNative };
 }
 
-// Over the native section of the config, or in its place whole.
 function withNative(native, { isWhole = false } = {}) {
   return {
     ...createTestConfig().oauth,
@@ -231,7 +223,6 @@ function openContext(sections = {}) {
   return { config, sink, run };
 }
 
-// The authorization the app makes, the consent at the mock and the code it gives, ready to be exchanged.
 function prepareExchange(mock, consent = {}) {
   const { url, verifier } = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
   const { code } = mock.authorize(url, consent);
@@ -245,7 +236,6 @@ function exchangeThrough(mock, run, { consent, record = mock.record } = {}) {
   return run(() => exchangeCode(record, exchange));
 }
 
-// A flow whose code the token endpoint answers with the fields given, beside an id_token with the nonce of that flow.
 function prepareAnswered(mock, fields) {
   const { url, verifier } = createAuthorization(mock.record, { redirectUri: REDIRECT_URI });
   const idToken = mock.createIdToken({}, { nonce: toCodeChallenge(verifier) });
@@ -254,7 +244,6 @@ function prepareAnswered(mock, fields) {
   return { code, verifier, redirectUri: REDIRECT_URI };
 }
 
-// The code the sheet of Sign in with Apple gave an app, and its exchange: "issuedTo" names another app the code is for.
 function exchangeAppThrough(mock, run, { claims, clientId = BUNDLE_ID, issuedTo = clientId } = {}) {
   const code = mock.issueAppCode({ clientId: issuedTo, claims });
 
@@ -271,7 +260,6 @@ function readJwt(token) {
   return { header, claims };
 }
 
-// What the record of the mock of Apple signs for a client while the timers of the test stand at NOW.
 function toSecretClaims(mock, clientId) {
   return {
     iss: APPLE_SIGNING.teamId,
@@ -299,7 +287,6 @@ function assertInvalidAnswer(error, check, label = check) {
   return cause;
 }
 
-// The error a call throws, for a test that looks at more of it than assert.throws() compares.
 function errorOf(fn) {
   try {
     fn();
@@ -1755,7 +1742,7 @@ describe('revokeGrant', () => {
 });
 
 describe('readProviderProfile: the subject', () => {
-  const PROVIDER = createOauthConfig({}).providers[0];
+  const PROVIDER = findProvider(createOauthConfig({}), 'google');
 
   function readSubject(sub) {
     return readProviderProfile(PROVIDER, { sub }).subject;
@@ -1783,14 +1770,14 @@ describe('readProviderProfile: the subject', () => {
   });
 
   test('reads the subject from the claim the record names: Telegram keys its identity by "id", not by "sub"', () => {
-    const telegram = createOauthConfig({}).providers[1];
+    const telegram = findProvider(createOauthConfig({}), 'telegram');
 
     assert.equal(readProviderProfile(telegram, { id: 777000, sub: 'opaque-subject' }).subject, '777000');
   });
 });
 
 describe('readProviderProfile: the rest of it', () => {
-  const PROVIDER = createOauthConfig({}).providers[0];
+  const PROVIDER = findProvider(createOauthConfig({}), 'google');
   const SUBJECT = { sub: 'subject-4' };
   const PICTURE_HOST = 'lh3.googleusercontent.com';
   const PICTURE_ORIGIN = `https://${PICTURE_HOST}`;
@@ -1832,7 +1819,6 @@ describe('readProviderProfile: the rest of it', () => {
     assert.equal(readProfile({ given_name: 'Anna', name: 'Borys' }).firstName, 'Anna');
   });
 
-  // The hosts of the record are checked by the fetch, at the address and at each redirect.
   test('reads the address of the picture over https, or over http to a host of this machine, up to the 2048 characters of a URL', () => {
     const path = '/a/';
     const longest = `${PICTURE_ORIGIN}${path}${'a'.repeat(URL_MAX_LENGTH - PICTURE_ORIGIN.length - path.length)}`;
@@ -1874,7 +1860,7 @@ describe('readProviderProfile: the rest of it', () => {
   });
 
   test('reads no email from a provider whose record names none, and keeps the claims as they came', () => {
-    const telegram = createOauthConfig({}).providers[1];
+    const telegram = findProvider(createOauthConfig({}), 'telegram');
     const claims = {
       id: 777000,
       email: 'anna@example.com',

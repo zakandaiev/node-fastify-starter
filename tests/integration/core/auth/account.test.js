@@ -81,7 +81,6 @@ const WELCOME = NOTIFICATION_TYPE.USER_WELCOME;
 const LINKED = NOTIFICATION_TYPE.USER_IDENTITY_LINKED;
 const NOTIFICATION_STATUSES = Object.freeze({ [WEB]: OUTBOX_STATUS.SENT, [EMAIL]: OUTBOX_STATUS.PENDING, [CHAT]: OUTBOX_STATUS.PENDING });
 
-// The flows only write the rows of their notifications: nothing listens on this port, and nothing has to.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
@@ -95,7 +94,6 @@ const LINK_CHAT_SQL = `
   WHERE id = :id
 `;
 
-// An address of its own for each test: the rows of the file stay for the tests after it.
 const ADMIN = Object.freeze({
   FIRST: 'first@admin.test',
   KNOWN: 'known@admin.test',
@@ -119,7 +117,6 @@ const ADMIN = Object.freeze({
 });
 const ADMIN_ENV = Object.freeze({ APP_ADMIN_EMAILS: Object.values(ADMIN).join(', ') });
 
-// What a manager's PATCH writes: the address and its confirmation by the manager, with no identity that brings it.
 const PLANT_SQL = 'UPDATE users SET email = :email, email_verified_at = :emailVerifiedAt WHERE id = :id';
 
 const RACE_MESSAGE = 'A sign-in is run again: another one has written the same identity or email first';
@@ -139,7 +136,6 @@ const REPLACEMENT_CHARACTER = String.fromCharCode(0xFFFD);
 const AWAY_SLUG = 'admin-away';
 const UNKNOWN_PROVIDER = 'github';
 
-// The provider that issues a grant with its sign-in, to the site by its Services ID and to an app by its bundle id.
 const APPLE = 'apple';
 const SITE_CLIENT = 'com.example.web';
 const APP_CLIENT = 'com.example.app';
@@ -151,21 +147,19 @@ const GRANT_SIGNATURE = Object.freeze({
   LINK: 'linkProvider({ userId, providerId, profile, grant, request })',
 });
 
-// Pictures on the hosts of the records: a new identity that brings one sets the task of its copy, which no test drains.
 const GOOGLE_PICTURE = 'https://lh3.googleusercontent.com/a/photo.png';
 const TELEGRAM_PICTURE = 'https://t.me/i/userpic/320/photo.jpg';
 const FULFILLED = 'fulfilled';
 const REJECTED = 'rejected';
 
-// The state of a session that waits for a lock another session holds on a whole table, of either kind.
 const TABLE_WAIT_STATE = 'Waiting for table%';
 
 const USER_SQL = 'SELECT id, email, email_verified_at, first_name, last_name, status FROM users WHERE id = :id';
 const USERS_OF_EMAIL_SQL = 'SELECT id FROM users WHERE email = :email';
 const STATUS_SQL = 'UPDATE users SET status = :status WHERE id = :id';
 
-// The lock of lockUsers(), as the server lists it while it waits. The keeper takes "?" placeholders.
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
+// The keeper takes "?" placeholders.
 const MOVE_EMAIL_SQL = 'UPDATE users SET email = ? WHERE id = ?';
 const DELETE_USER_SQL = 'DELETE FROM users WHERE id = ?';
 const DELETE_IDENTITY_SQL = 'DELETE FROM user_identities WHERE provider = ? AND provider_user_id = ?';
@@ -174,7 +168,6 @@ const COMMIT_SQL = 'COMMIT';
 
 // An address another sign-in has written and not committed: the fill of the email waits for it.
 const HOLD_EMAIL_SQL = 'INSERT INTO users (email) VALUES (?)';
-// The fill of the email, as the server lists it while it waits.
 const FILL_EMAIL_MARK = 'SET `email` = ';
 
 const IDENTITY_COLUMNS = 'user_id, provider, provider_user_id, email, is_email_verified, profile, last_login_at';
@@ -182,7 +175,6 @@ const IDENTITIES_OF_USER_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities 
 const IDENTITIES_SQL = `SELECT ${IDENTITY_COLUMNS} FROM user_identities WHERE provider = :provider AND provider_user_id = :subject`;
 const LINKED_IDENTITY_SQL = 'SELECT id, last_login_at FROM user_identities WHERE provider = :provider AND provider_user_id = :subject';
 
-// The email row of a notification first: the rows are ordered by channel.
 const NOTIFICATIONS_SQL = 'SELECT channel, type, payload, dedup_key, status FROM notifications WHERE user_id = :userId ORDER BY channel, id';
 
 // By the subject, a UUIDv7 of the test that a later profile makes greater, and not by a moment of the clock of the database.
@@ -194,12 +186,9 @@ const TOKENS_OF_USER_SQL = `
   ORDER BY i.provider_user_id, t.client_id
 `;
 
-// The statement of createSession() that waits while the keeper holds the table: the notifications are written by then.
 const SESSION_INSERT_MARK = 'INSERT INTO sessions';
 const QUERY_INTERRUPTED = 1317;
 
-// What a sign-in on its way has written, read from another session before its transaction ends. The keeper takes "?"
-// placeholders.
 const DIRTY_READS_SQL = 'SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED';
 const UNCOMMITTED_CHANNELS_SQL = 'SELECT n.channel FROM notifications n JOIN users u ON u.id = n.user_id WHERE u.email = ? ORDER BY n.channel';
 
@@ -277,7 +266,6 @@ function signInWithGrant(profile, grant) {
   }));
 }
 
-// The sign-in of a native app ends in a code for its deep link, not in a session.
 function signInNativelyWithGrant(profile, grant) {
   return runInApp(fastify, () => signInForNativeApp({
     providerId: APPLE,
@@ -338,8 +326,6 @@ function readNotifications(userId) {
   return testDb.readRows(NOTIFICATIONS_SQL, { userId });
 }
 
-// The rows of one notification as readNotifications() gives them: the web row is written sent, the email row waits for
-// a worker.
 function notificationRowsOf(type, { payload, dedupKey, channels = [WEB] }) {
   return channels.toSorted().map((channel) => ({
     channel,
@@ -354,8 +340,6 @@ function welcomeRowsOf(userId, firstName, channels) {
   return notificationRowsOf(WELCOME, { payload: { firstName }, dedupKey: `welcome:${userId}`, channels });
 }
 
-// The provider by its name, the address of the request and the moment of the link, which the identity keeps as the time
-// of its last sign-in until the next one.
 function linkedRowsOf(identity, providerId, channels) {
   return notificationRowsOf(LINKED, {
     payload: { providerName: PROVIDER_NAMES[providerId], ip: TEST_REQUEST.ip, linkedAt: identity.last_login_at.toISOString() },
@@ -409,7 +393,6 @@ async function readGrants(userId) {
   return (await readAudit(testDb, userId)).filter((record) => record.action === AUDIT_ACTION.USER_GROUP_GRANT);
 }
 
-// The admin group and one record of its grant, however many sign-ins came after it, and tokens of full access.
 async function assertAdmin(userId, issuedList = []) {
   assert.deepEqual(await readMemberships(userId), [{ slug: GROUP_SLUG.ADMIN, granted_by: null }]);
   assert.deepEqual(await readGrants(userId), [grantRecordOf(userId)]);
@@ -435,7 +418,6 @@ async function countTableWaits() {
   return total;
 }
 
-// Every write of the table waits until all the calls wait for it: each has read the table before any of them writes.
 async function runSideBySide(t, table, calls) {
   const keeper = await testDb.openKeeper(t);
 
@@ -461,7 +443,6 @@ function readUserIds(outcomes) {
   return unique(outcomes.map((outcome) => outcome.value?.userId));
 }
 
-// The keeper holds the table of sessions: the sign-in has written all the rest by the time it waits for it.
 async function waitForSessionInsert(running) {
   const sessionId = await Promise.race([findSessionId(testDb, SESSION_INSERT_MARK), running]);
 
@@ -470,7 +451,6 @@ async function waitForSessionInsert(running) {
   return sessionId;
 }
 
-// The sign-in waits for the row of its user, which the keeper holds and changes meanwhile.
 async function signInAroundChange(t, keeper, { userId, signIn, change: [sql, values] }) {
   await keeper.holdRow(TABLE.USERS, userId);
 
@@ -857,7 +837,6 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       await assertAdmin(userId, [issued]);
     });
 
-    // A manager confirms the address they set; listed later, it would hand full access to the account they set it on.
     test('grants nothing to a listed address that no provider has confirmed on an identity of the user, and refuses a merge into it with CONTACT_TAKEN that writes nothing', async () => {
       const profile = profileOf({ email: 'planter@example.com', isEmailVerified: true });
       const planted = await signInByProvider(fastify, GOOGLE, profile);
@@ -928,8 +907,6 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       await assertAdmin(issued.userId, [issued]);
     });
 
-    // A read of a table whose version is not there yet caches nothing: the bump starts the version first. The row behind
-    // the back is written by a statement that moves no version, and the cached read does not learn of it.
     test('moves the version of user_groups with the grant: a cached read of the members of the admin group, which a write behind its back does not reach, shows the new admin at once', async () => {
       const behindId = await insertUser(testDb);
 
@@ -1403,8 +1380,6 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
     const wakes = { messages: [], unsubscribe: null };
     let mailApp = null;
 
-    // The wakes published since the last read, ended by a mark of its own: a wake that has not come before the mark was
-    // never published.
     async function takeWakes() {
       const mark = uuidv7();
 

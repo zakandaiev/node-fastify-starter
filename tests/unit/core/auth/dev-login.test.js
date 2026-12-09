@@ -8,7 +8,6 @@ const EMAIL = 'anna@example.com';
 
 const DEV_ONLY_MESSAGE = 'signInForDev({ email, client, request }) signs in by an email alone: it runs in dev mode only, APP_MODE=dev';
 
-// The database of these apps is down: a call that reached a statement would fail with its error instead.
 describe('signInForDev: a call it refuses before any statement', () => {
   test('is any call outside dev mode', async (t) => {
     const fastify = await buildDownApp(t);

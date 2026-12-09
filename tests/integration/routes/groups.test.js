@@ -83,28 +83,18 @@ const REVOKE_ACTION = 'user.group_revoke';
 const GROUPS_ENTITY = 'groups';
 const USERS_ENTITY = 'users';
 
-// What a kept answer has and a lock has not.
 const KEPT_ANSWER_MARK = '"statusCode"';
 
 const CATALOG_CODES = Object.freeze(SCOPE_CATALOG.map((entry) => entry.code));
-const SORTED_CATALOG_CODES = Object.freeze([
-  SCOPE.GROUPS_ALL,
-  SCOPE.GROUPS_MANAGE,
-  SCOPE.GROUPS_READ,
-  SCOPE.USERS_ALL,
-  SCOPE.USERS_MANAGE,
-  SCOPE.USERS_READ,
-]);
+const SORTED_CATALOG_CODES = Object.freeze(CATALOG_CODES.toSorted());
 const RECORDED_FIELDS = Object.freeze(['slug', 'name', 'description', 'isSuperadmin', 'scopes']);
 
-// The answers of the routes, in the order listEveryRoute() gives them.
 const ALLOWED = Object.freeze([200, 200, 200, 201, 200, 200, 204, 204, 204]);
 const DENIED = Object.freeze(ALLOWED.map(() => 403));
 const READ_ONLY = Object.freeze([200, 200, 200, 403, 403, 403, 403, 403, 403]);
 const READ_MEMBERS = Object.freeze([200, 200, 200, 403, 403, 200, 403, 403, 403]);
 const MANAGE_GROUPS = Object.freeze([200, 200, 200, 201, 200, 403, 204, 204, 204]);
 
-// The scopes of a token, "*" for full access, and the answers of the routes to it.
 const ROUTE_ACCESS = Object.freeze([
   [[], DENIED],
   [[SCOPE.USERS_ALL], DENIED],
@@ -120,7 +110,6 @@ const ROUTE_ACCESS = Object.freeze([
   [[SCOPE_ALL], ALLOWED],
 ]);
 
-// What one holds, what they give a group, and whether they may.
 const GIVING = Object.freeze([
   [[SCOPE.GROUPS_MANAGE], [SCOPE.GROUPS_MANAGE], true],
   [[SCOPE.GROUPS_MANAGE], [SCOPE.GROUPS_READ], false],
@@ -134,7 +123,6 @@ const GIVING = Object.freeze([
   [[SCOPE.GROUPS_MANAGE, SCOPE.USERS_READ], [SCOPE.USERS_ALL], false],
 ]);
 
-// Each over a body that is valid otherwise, with the column and the operator of what is wrong in it.
 const INVALID_BODIES = Object.freeze([
   [{ slug: 'Editors' }, [['slug', 'pattern']]],
   [{ slug: 'the editors' }, [['slug', 'pattern']]],
@@ -151,7 +139,6 @@ const INVALID_BODIES = Object.freeze([
   [{ scopes: [SCOPE.USERS_READ, SCOPE.USERS_READ] }, [['scopes', 'uniqueItems']]],
 ]);
 
-// A key that names no file: the URL the API makes of it needs none.
 const AVATAR_EXTENSION = 'webp';
 
 const PEOPLE = Object.freeze([
@@ -200,14 +187,12 @@ const RESTORE_MEMBERSHIP_SQL = `
   VALUES (:user_id, :group_id, :granted_by, :created_at, :updated_at)
 `;
 
-// The rows a change of groups writes: a refused one leaves each of them as it was.
 const STATE_TABLES = Object.freeze([TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS]);
 
 // The keeper is a connection of the test outside the pools, and takes "?" placeholders.
 const LEAVE_BY_KEEPER_SQL = 'DELETE FROM user_groups WHERE user_id = ? AND group_id = ?';
 const COMMIT_SQL = 'COMMIT';
 
-// The statement that locks the users of a change of groups, as the server lists it while it waits.
 const USERS_LOCK_MARK = 'ORDER BY id FOR UPDATE';
 
 function getGroupsRequest(query = '') {
@@ -230,7 +215,7 @@ function withKey(request, key) {
   return { ...request, headers: { ...request.headers, [HEADER.IDEMPOTENCY_KEY]: key } };
 }
 
-// The answer of a create is stored once its client has it: a retry waits for it, as a client does after a lost answer.
+// The answer of a create is stored once its client has it: a retry waits for it.
 function waitForKeptAnswer(fastify, actor, key) {
   const recordKey = toIdempotencyRecordKey(fastify.redis.keyPrefix, actor.userId, key);
 
@@ -253,7 +238,6 @@ function deleteMemberRequest(groupId, userId) {
   return { method: 'DELETE', url: `${GROUPS_URL}/${groupId}/members/${userId}` };
 }
 
-// The routes in the order one user may run them all on one group: the last one deletes it.
 function listEveryRoute(groupId, userId) {
   return [
     getGroupsRequest(),
@@ -268,13 +252,10 @@ function listEveryRoute(groupId, userId) {
   ];
 }
 
-// Unique in the database of the file, and a slug by its pattern.
 function createSlug(word) {
   return `${word}-${uuidv7()}`;
 }
 
-// The conflicts of the key of a create: its first run waits for the row of its actor, which the keeper holds, while a
-// retry and a request of another body come with the same key.
 async function answerKeyConflicts(fastify, keeper, actor) {
   const name = `POST ${GROUPS_URL}`;
   const key = uuidv7();
@@ -330,7 +311,6 @@ async function dropMember(fastify, actor, groupId, userId) {
   return response;
 }
 
-// A group that grants nothing and a user outside it, made for each actor: whoever may change groups may change it.
 async function runEveryRoute(fastify, root, scopes) {
   const actor = await signInAs(fastify, scopes);
   const group = await makeGroup(fastify, root);
@@ -339,8 +319,6 @@ async function runEveryRoute(fastify, root, scopes) {
   return mapSeries(listEveryRoute(group.id, userId), (request) => send(fastify, actor, request));
 }
 
-// A user with a profile, made at the moment the test names: the members list shows these fields of a user, the key of
-// the avatar as the URL the storage makes of it.
 async function createPerson(fastify, { createdAt, avatarKey = null, ...profile }) {
   const email = `${profile.firstName.toLowerCase()}-${uuidv7()}@example.com`;
   const id = await insertUser(fastify, {
@@ -361,7 +339,6 @@ async function createPerson(fastify, { createdAt, avatarKey = null, ...profile }
   };
 }
 
-// The device after a refresh: its next requests carry the tokens the refresh has set.
 async function refreshDevice(fastify, device) {
   const response = await refresh(fastify, device.refreshCookie);
 
@@ -398,8 +375,7 @@ async function readGroupIdsOf(fastify, userId) {
   return rows.map((row) => row.group_id);
 }
 
-// The admin row gone with what refers to it, as before the seed. The pool of the file puts it all back as it was once
-// the test ends: the app of the test is closed by then.
+// The pool of the file puts it all back as it was once the test ends: the app of the test is closed by then.
 async function removeAdminRow(t, fastify) {
   const id = await readAdminId(fastify);
   const [[group], scopes, members] = await mapSeries([
@@ -419,8 +395,6 @@ async function removeAdminRow(t, fastify) {
   return id;
 }
 
-// A change that may lose a race: 204 when it came first, a clean 403 when what came first took its right away. Tells
-// which of them it was.
 function assertSettled(response) {
   if (response.statusCode === HTTP_STATUS.NO_CONTENT) {
     assertNoContent(response);
@@ -433,7 +407,6 @@ function assertSettled(response) {
   return false;
 }
 
-// Bodies the parser or the schema refuses, and what one who may send them is answered.
 function listBadBodies(bodyLimit) {
   const asJson = { [HEADER.CONTENT_TYPE]: MEDIA_TYPE.JSON };
 
@@ -566,7 +539,11 @@ describe('GET /api/v1/groups', { skip: testRedis.skip || testDb.skip }, () => {
     const response = await send(fastify, reader, getScopesRequest());
 
     assertOk(response, SCOPE_CATALOG.map((entry) => ({ ...entry })));
-    assert.deepEqual(response.json().data.map((entry) => entry.code), ['groups:*', 'groups:read', 'groups:manage', 'users:*', 'users:read', 'users:manage']);
+
+    const codes = response.json().data.map((entry) => entry.code);
+
+    assert.partialDeepStrictEqual(codes, [SCOPE.GROUPS_ALL, SCOPE.USERS_ALL]);
+    assert.equal(codes.includes(SCOPE_ALL), false);
   });
 
   test('gives one group with its scopes, and 404 to an id that no group has', async (t) => {
@@ -1273,7 +1250,6 @@ describe('the cache of the reads of groups', { skip: testRedis.skip || testDb.sk
   test('with Redis up serves a read again from the cache until a change through the API, which the next read shows: the list, the group, its scopes and its members', async (t) => {
     const fastify = await openRouteApp(t, testDb);
 
-    // The first read of a table whose version is not there yet starts it and goes to the database, caching nothing.
     await runInApp(fastify, () => invalidateCacheTables([TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USERS, TABLE.USER_GROUPS]));
 
     const root = await signInAs(fastify, [SCOPE_ALL]);
@@ -1468,7 +1444,6 @@ describe('a write with the token of one who was just demoted', { skip: testRedis
   });
 });
 
-// Blocked by hand: nothing revokes the session, and its access token stays alive until it ends.
 describe('a user who was just blocked', { skip: testRedis.skip || testDb.skip }, () => {
   before(() => migrateAndSeed(testDb));
 

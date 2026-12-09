@@ -305,7 +305,6 @@ describe('maskSensitiveDeep', () => {
     assert.equal(masked.password, HIDDEN);
   });
 
-  // Every level holds the next one several times: walked as a tree, the lattice has LATTICE_WIDTH ** 11 paths.
   test('visits a container once, however many paths lead to it', () => {
     const levels = Array.from({ length: MAX_DEPTH - 1 });
     const lattice = levels.reduce((next) => Array.from({ length: LATTICE_WIDTH }, () => next), ['leaf']);

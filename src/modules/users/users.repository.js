@@ -5,8 +5,6 @@ import { TABLE } from '#enums/table.js';
 import * as userSchema from '#schemas/entity/user.js';
 import { camelToSnakeKey } from '#utils/case.js';
 
-// A row holds the key of the avatar and the API its URL, which the storage makes of the key at each read: the address
-// of the app may change, the key does not.
 const AVATAR_URL_FIELD = 'avatarUrl';
 export const AVATAR_KEY_FIELD = 'avatarKey';
 
@@ -22,7 +20,6 @@ export const USER_FIELDS = Object.freeze(Object.keys(userSchema.properties));
 const USER_ROW_FIELDS = Object.freeze(toRowFields(USER_FIELDS));
 const USER_COLUMNS = toColumns(USER_FIELDS);
 
-// A row of a list of users, here and among the members of a group.
 export const USER_LIST_FIELDS = Object.freeze(['id', 'email', 'firstName', 'lastName', 'avatarUrl', 'status', 'createdAt']);
 export const USER_LIST_COLUMNS = toColumns(USER_LIST_FIELDS);
 
@@ -48,7 +45,6 @@ function toUser(row) {
   };
 }
 
-// A page of rows read with USER_LIST_COLUMNS, as the API gives it.
 export function toUserList(result) {
   return { ...result, data: result.data.map((row) => toUser(row)) };
 }
@@ -70,7 +66,6 @@ export async function findUser(id) {
   return toUser(query.fetch());
 }
 
-// The fields of a row, avatarKey in place of avatarUrl.
 export async function updateUserFields(id, fields) {
   const [updated = null] = await updateReturning(TABLE.USERS, fields, { where: { id }, returning: USER_ROW_FIELDS });
 

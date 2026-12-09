@@ -17,6 +17,7 @@ import {
   createAlertReceiver,
   readBlock,
   readTitles,
+  waitForWindowsEnd,
 } from '#root/tests/helper/alert.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
@@ -61,15 +62,11 @@ const { up } = bindMigrator(testDb);
 const PROVIDER_ID = 'apple';
 const TYPE = TASK_TYPE.PROVIDER_TOKEN_REVOKE;
 
-// The other client a grant of Apple goes to: an app of the team, by its bundle id.
 const BUNDLE_ID = 'com.example.app';
 
-// Google of the repository names no revocationUrl, and GitHub is no provider of the config.
 const PLAIN_PROVIDER_ID = 'google';
 const UNKNOWN_PROVIDER_ID = 'github';
 
-// The record of Apple on the mock with its key and without the client id of the site, and with neither, as env leaves
-// it off.
 const SITE_OFF = Object.freeze({ clientId: null });
 const KEYLESS = Object.freeze({
   clientId: null,
@@ -127,16 +124,13 @@ const LEFT_SQL = `
     (SELECT COUNT(*) FROM provider_tokens WHERE id IN (:tokenIds)) AS tokens
 `;
 
-// The providers of the repository, with the record of Apple on the mock in place of the one of the config.
 const { providers: REPOSITORY_PROVIDERS } = createTestConfig().oauth;
 
-// A drain claims every task that is due: each test reads its own alone.
 if (!testDb.skip) {
   before(() => up());
   beforeEach(() => testDb.readRows(`DELETE FROM ${TABLE.TASKS}`));
 }
 
-// Redis keys of its own for each app: the dedupe of an alert of one test holds nothing back in the next.
 async function openApp(t, { receiver, fields } = {}) {
   const mock = await createAppleMockProvider(t, fields);
   const { fastify, sink } = await openLoggedApp(t, testDb, {
@@ -178,7 +172,6 @@ function sortByKey(tasks) {
   return tasks.toSorted((first, second) => (first.dedup_key < second.dedup_key ? -1 : 1));
 }
 
-// The task the deletion sets for a row of provider_tokens, waiting for its first attempt.
 function revocationTaskOf(token) {
   return {
     type: TYPE,
@@ -196,7 +189,6 @@ function payloadOf(clientId, secret, providerId = PROVIDER_ID) {
   return { providerId, clientId, secret };
 }
 
-// The task as a worker hands it over at its first attempt.
 function claimedRowOf(payload) {
   return {
     id: uuidv7(),
@@ -216,7 +208,6 @@ function refusalOf(error, status = HTTP_STATUS.BAD_REQUEST) {
   return { status, body: { error, error_description: REFUSAL_DESCRIPTION } };
 }
 
-// The rejection as revokeGrant() gives it: UPSTREAM_ERROR, for the status of the answer and its OAuth error.
 function describeRefusal(error) {
   const upstreamError = findUpstreamError(error);
 
@@ -241,8 +232,6 @@ function readRefusedBlocks(receiver) {
     .map((request) => pick(readBlock(request.body, 'Error'), REFUSED_FIELDS));
 }
 
-// The token is the secret of the task, and the words of a refusal are the provider's: neither goes to a line of the log
-// or to an alert.
 function assertUntold(token, { sink, receiver }) {
   const told = JSON.stringify([sink.lines, receiver?.requests ?? []]);
 
@@ -355,7 +344,6 @@ describe('runRevocationTask', { skip: testRedis.skip || testDb.skip }, () => {
     const { fastify, sink, mock } = await openApp(t, { receiver });
     const token = mock.issueRefreshToken();
 
-    // The mock refuses the token of the site revoked as the app with invalid_grant of its own; null leaves its answer be.
     const refusals = [
       [claimedRowOf(payloadOf(BUNDLE_ID, token)), null],
       [claimedRowOf(payloadOf(BUNDLE_ID, token)), null],
@@ -414,9 +402,14 @@ describe('runRevocationTask', { skip: testRedis.skip || testDb.skip }, () => {
     const { fastify, sink, mock } = await openApp(t, { receiver, fields: KEYLESS });
     const token = randomToken();
     const rows = [PROVIDER_ID, PLAIN_PROVIDER_ID, UNKNOWN_PROVIDER_ID].map((providerId) => claimedRowOf(payloadOf(APPLE_SERVICES_ID, token, providerId)));
-    const errors = await mapSeries(rows, (row) => rejectionOf(revoke(fastify, row)));
+    const errors = await mapSeries(rows, async (row) => {
+      const error = await rejectionOf(revoke(fastify, row));
 
-    await settleAlerts(fastify.redis);
+      await settleAlerts(fastify.redis);
+      await waitForWindowsEnd(testRedis.admin, fastify.config.redis.keyPrefix);
+
+      return error;
+    });
 
     assert.deepEqual(errors.map((error) => [error.constructor, error.message]), rows.map(() => [Error, OFF_MESSAGE]));
     assert.deepEqual(mock.requests, []);

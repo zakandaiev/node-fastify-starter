@@ -27,7 +27,6 @@ const MULTI_SCAN = Object.freeze({
   channels: 3,
 });
 
-// The bytes of the coefficients a decode keeps per pixel, by the sampling factors of each component.
 const SAMPLING_COSTS = Object.freeze({
   '1x1 1x1 1x1': 6,
   '2x2 2x2 2x2': 6,
@@ -39,7 +38,6 @@ const SAMPLING_COSTS = Object.freeze({
   '1x1 1x1 1x1 1x1': 8,
 });
 
-// The header of a scan of one component over the whole spectrum, and data with a stuffed 0xFF00 and a restart marker.
 const SOS = Object.freeze([MARKER_PREFIX, SOS_CODE, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
 const SCAN_DATA = Object.freeze([0x12, 0x34, MARKER_PREFIX, 0x00, 0x56, MARKER_PREFIX, 0xD0, 0x78]);
 const FAKE_SOS = Object.freeze([MARKER_PREFIX, SOS_CODE, 0x00, 0x02]);
@@ -76,7 +74,6 @@ function toScans(count) {
   return repeat([...FILL, ...SOS, ...SCAN_DATA], count);
 }
 
-// Not a picture: the markers of one, around scans that hold no image.
 function craftJpeg({ scans = SCANS, fakeScans = 0, tail = Buffer.alloc(0) } = {}) {
   const exif = toSegment(APP1, Buffer.concat([EXIF_PREFIX, repeat(FAKE_SOS, fakeScans)]));
 
@@ -95,7 +92,6 @@ function toUInt16(value) {
   return [...bytes];
 }
 
-// "2x1 1x1 1x1": the horizontal and the vertical sampling factor of each component.
 function readSampling(text) {
   return text.split(' ').map((pair) => pair.split('x').map(Number));
 }
@@ -114,8 +110,6 @@ function withFrame(payload) {
   return Buffer.concat([Buffer.from(SOI), toSegment(SOF0_CODE, payload), Buffer.from(EOI)]);
 }
 
-// The header of a picture whose components each come in a scan of their own: libjpeg then keeps every coefficient of
-// the frame until the last scan. Its scans hold no image.
 function craftFrame(sampling, { before = Buffer.alloc(0) } = {}) {
   const components = readSampling(sampling);
   const scans = components.map((factors, index) => Buffer.concat([toScanHeader(index + 1), Buffer.from(SCAN_DATA)]));

@@ -19,7 +19,6 @@ const ADDRESS_REGEXP = /<([^>]*)>/;
 const POSITIVE_REPLY_REGEXP = /^[23]/;
 const TLS_READY_REGEXP = /^220[ -]/;
 
-// The steps a test may answer by a rule of its own: a command by its verb, and MESSAGE for the end of the data.
 export const SMTP_STEP = Object.freeze({
   EHLO: 'EHLO',
   HELO: 'HELO',
@@ -91,8 +90,6 @@ function write(session, reply) {
   session.socket.write(`${reply}${CRLF}`);
 }
 
-// A rule of the test is a reply line, or a function of the argument and the session that gives one, or null for
-// the default.
 function readRule(session, step, argument, fallback) {
   const rule = session.server.replies[step];
   const reply = typeof rule === 'function'
@@ -217,7 +214,6 @@ const HANDLERS = Object.freeze({
   },
 });
 
-// True once the socket is handed over to TLS.
 function readLine(session, line) {
   if (session.mode === MODE.DATA) {
     readDataLine(session, line);
@@ -285,10 +281,6 @@ function serve(server, socket, { isSecure, isGreeted = false }) {
   }
 }
 
-// An SMTP server on the loopback that answers each command by the rule the test gives for its step, or as a server that
-// takes every message, and records the commands, the logins and the messages it took. "certificate" is { key, cert }
-// of createCertificate(): offered through STARTTLS, or spoken from the first byte with isImplicitTls, as on port 465.
-// isAuthOffered offers AUTH PLAIN. A message is { from, to, data }, its data the text as it came, unstuffed.
 export async function createSmtpServer(t, {
   certificate = null,
   isImplicitTls = false,
@@ -327,7 +319,6 @@ export async function createSmtpServer(t, {
   };
 }
 
-// The value of a header of a message as it came, its folded lines joined, or null without one.
 export function readMessageHeader(data, name) {
   const head = data.slice(0, data.indexOf(HEADER_END)).replace(FOLDED_LINE_REGEXP, ARGUMENT_SEPARATOR);
   const prefix = `${name.toLowerCase()}:`;

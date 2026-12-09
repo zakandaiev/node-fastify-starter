@@ -6,8 +6,7 @@ import assert from 'node:assert/strict';
 
 const REQUEST_ID_VERSION = 7;
 
-// What helmet and cors put on every answer of a route and of the 404 handler: a test of one answer reads past them. A
-// refusal of the parser of Node (handleClientError) comes before any hook and carries none of them.
+// A refusal of the parser of Node (handleClientError) comes before any hook and carries none of these headers.
 export const SECURITY_HEADERS = Object.freeze([
   'content-security-policy',
   'cross-origin-opener-policy',
@@ -30,7 +29,6 @@ export function buildTestApp(overrides) {
   return buildApp({ config: createTestConfig(overrides) });
 }
 
-// Every response of the app carries the id the server gave the request: reading it is also the check of that.
 export function readRequestId(response) {
   const requestId = response.headers[HEADER.REQUEST_ID];
 

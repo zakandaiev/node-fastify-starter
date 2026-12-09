@@ -148,7 +148,6 @@ function readWord(sql, start) {
     : null;
 }
 
-// Whitespace, operators, numbers and variables are not tokens: at least one character is passed over.
 function readSkipped(sql, start) {
   const match = matchAt(SKIPPED_REGEXP, sql, start);
 
@@ -181,12 +180,10 @@ export function isSymbol(token, symbol) {
   return token?.type === TOKEN_TYPE.SYMBOL && token.value === symbol;
 }
 
-// "words" are keywords in upper case: a quoted name is no keyword, whatever it spells.
 export function isWord(token, words) {
   return token?.type === TOKEN_TYPE.WORD && words.includes(token.upper);
 }
 
-// Every token is { type, value, start, end, depth }; a word also has "upper", a placeholder "name".
 // A parenthesis carries the depth of the level it sits on, what it encloses is one level deeper.
 export function tokenizeSql(sql) {
   if (!isString(sql)) {
@@ -227,8 +224,7 @@ export function tokenizeSql(sql) {
   return tokens;
 }
 
-// The statements of a text, each as its tokens without the comments and the semicolon. Every semicolon ends
-// one, also inside a block: BEGIN ... END reads as the statements it holds. What has no token is no statement.
+// Every semicolon ends a statement, also inside a block: BEGIN ... END reads as the statements it holds.
 export function readStatements(sql) {
   const statements = [[]];
 

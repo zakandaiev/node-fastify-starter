@@ -23,13 +23,11 @@ const FOREIGN_HOST = 'localhost';
 const FROM = 'noreply@app.test';
 const FROM_DOMAIN = 'app.test';
 const RECIPIENT = 'anna@example.com';
-// The address a list parser finds at the end of a stored one that holds a separator.
 const SPLIT_RECIPIENT = 'bob@example.com';
 const SMTP_USER = 'mailer';
 const SMTP_PASSWORD = 'mailer-password';
 const IMPLICIT_TLS_PORT = 465;
 
-// Far below the 20s of the app: a send that hangs fails its test in seconds.
 const SEND_TIMEOUT = '5s';
 
 const MESSAGE = Object.freeze({
@@ -249,7 +247,6 @@ describe('emailChannel.send: refusals of the server', () => {
 });
 
 describe('emailChannel.send: the recipient', () => {
-  // Each a stored address the format of an email takes, and the one mailbox it goes to.
   const SEPARATED = [
     ['anna,bob@example.com', '"anna,bob"@example.com'],
     ['anna;bob@example.com', '"anna;bob"@example.com'],

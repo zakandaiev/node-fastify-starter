@@ -8,7 +8,7 @@ import {
 } from '#schemas/common/field.js';
 import { freezeDeep } from '#utils/object.js';
 
-// What the API says of an API key: the hash of the key is no field of it, and the key itself is told once, by its creation.
+// The hash of the key is no field of it.
 export const properties = freezeDeep({
   id: uuid('API key id'),
   name: text('Name: which integration holds the key', { maxLength: 100 }),

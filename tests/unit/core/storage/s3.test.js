@@ -44,7 +44,6 @@ const AMZ_DATE_REGEXP = /^\d{8}T\d{6}Z$/;
 const SIGNATURE_REGEXP = /^[\da-f]{64}$/;
 const PRESIGN_PARAMS = Object.freeze(['X-Amz-Algorithm', 'X-Amz-Credential', 'X-Amz-Date', 'X-Amz-Expires', 'X-Amz-SignedHeaders', 'X-Amz-Signature']);
 
-// 2026-12-03T00:00:00Z starts a window of half of 7d, 3.5 days from the epoch on, and 10:00 one of half of 1h.
 const DAY_START_MS = Date.UTC(2026, 11, 3);
 const HOUR_MS = 60 * 60 * 1000;
 const TEN_O_CLOCK_MS = DAY_START_MS + 10 * HOUR_MS;
@@ -74,7 +73,7 @@ const BAD_KEYS = Object.freeze([
   Buffer.from(`${UUID}.png`),
 ]);
 
-// Keys of the store, and names S3 may hold beside them, in the order S3 lists them: by their bytes.
+// In the order S3 lists them: by their bytes.
 const KEYS = Object.freeze(Array.from({ length: 6 }, (unused, index) => `019a0000-0000-7000-8000-00000000000${index}.${index % 2 ? 'png' : 'webp'}`));
 const UPPER_TWIN = `${UUID.toUpperCase()}.png`;
 const FOREIGN_EXE = '019a0000-0000-7000-8000-000000000002.exe';
@@ -83,7 +82,6 @@ const TOKEN_PREFIX = 'page&';
 
 const LIST_PAGE_MAX_KEYS = 1000;
 const KEY_MAX_BYTES = 1024;
-// A full page of the longest keys, a byte of each escaped in XML as six, and a kilobyte for the rest of each entry.
 const LIST_PAGE_MAX_BYTES = LIST_PAGE_MAX_KEYS * (KEY_MAX_BYTES * 6 + 1024);
 const LIST_END = '</ListBucketResult>';
 const LINE_FEED = String.fromCharCode(10);
@@ -127,8 +125,8 @@ function listXml(names, { nextToken = null, isTruncated = nextToken !== null } =
   return `<?xml version="1.0" encoding="UTF-8"?>\n<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${S3.bucket}</Name><KeyCount>${names.length}</KeyCount><IsTruncated>${isTruncated}</IsTruncated>${token}${contents}</ListBucketResult>`;
 }
 
-// A bucket of these names that pages as ListObjectsV2 does: StartAfter first, then a token of its own, XML-escaped. A page
-// holds pageSize names at most, as S3 may give fewer than max-keys asks for.
+// Pages as ListObjectsV2 does: StartAfter first, then a token of its own, XML-escaped.
+// S3 may give fewer names than max-keys asks for.
 function answerListing(names, { pageSize = LIST_PAGE_MAX_KEYS } = {}) {
   const sorted = names.toSorted();
 
@@ -192,7 +190,6 @@ async function openFakeS3(t, answer, { section = {}, upload = {} } = {}) {
   };
 }
 
-// A plain Error that names the work and the reason only: a route answers 500, and an alert repeats for every key.
 function assertStorageFailure(error, message) {
   assert.equal(error.constructor, Error);
   assert.equal(error.message, message);

@@ -4,6 +4,7 @@ CREATE TABLE user_identities (
   provider VARCHAR(32) NOT NULL COMMENT 'The id of a sign-in provider of the config: the config gives the set, so there is no CHECK',
   provider_user_id VARCHAR(255) NOT NULL,
   email VARCHAR(254) NULL,
+  is_email_verified BOOLEAN NOT NULL DEFAULT FALSE COMMENT 'Whether the provider confirmed the email at the last sign-in',
   profile JSON NULL,
   last_login_at DATETIME(3) NULL,
   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),

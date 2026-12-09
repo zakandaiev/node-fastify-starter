@@ -153,7 +153,6 @@ describe('startHealthServer', () => {
   });
 });
 
-// A database that is critical and a Redis that is not, each down while its flag says so.
 function openSwitchedRegistry() {
   const isDown = { database: false, redis: false };
 
@@ -179,7 +178,6 @@ function openSwitchedRegistry() {
   return { registry, isDown };
 }
 
-// Results that never change, unlike the latency a real check tells: the answers to GET and to HEAD are the same bytes.
 const FIXED_REGISTRY = Object.freeze({
   names: [HEALTH_CHECK.REDIS],
   runAll: async () => ({

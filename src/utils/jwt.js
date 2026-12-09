@@ -14,9 +14,8 @@ export const JWT_ALGORITHM = Object.freeze({
   ES256: 'ES256',
 });
 
-// The digest and the key each one signs with: node:crypto pads an "rsa" key as PKCS#1 v1.5, which is RS256, and an
-// "rsa-pss" one as PSS, which is not. An ECDSA signature of a JWT is r and s side by side (RFC 7518), not the DER that
-// node:crypto writes by default.
+// node:crypto pads an "rsa" key as PKCS#1 v1.5, which is RS256, and an "rsa-pss" one as PSS, which is not. An ECDSA
+// signature of a JWT is r and s side by side (RFC 7518), not the DER that node:crypto writes by default.
 const SIGNERS = Object.freeze({
   [JWT_ALGORITHM.RS256]: Object.freeze({ digest: 'sha256', keyType: 'rsa', keyName: 'rsa key' }),
   [JWT_ALGORITHM.ES256]: Object.freeze({
@@ -70,8 +69,6 @@ export function isSigningKey(key, algorithm) {
   }
 }
 
-// A PEM key of env, as base64url of its text: one line, which a compose file takes as it is, where the line breaks of the
-// PEM would not survive. Null for a value that is no private key of the algorithm.
 export function decodeSigningKey(value, algorithm) {
   const bytes = decodeBase64Url(value);
   const pem = bytes === null

@@ -22,7 +22,6 @@ const FEED_METHODS = Object.freeze(['findAnchor', 'findNewest', 'pull', 'render'
 
 const RESET_DATA = '{}';
 
-// What a read of a stream that has ended gives: the stream stops at once, and the read left behind ends unheard.
 const CLOSED = Symbol('closed');
 
 // no-transform: a proxy that compresses or rewrites an answer would hold the events back.
@@ -84,7 +83,6 @@ function destroy(state) {
   return true;
 }
 
-// Into the stream, which keeps what it is given until the answer starts to read it.
 function write(state, text) {
   if (state.isClosed || state.stream.destroyed) {
     return false;
@@ -102,7 +100,6 @@ function write(state, text) {
   return true;
 }
 
-// A hint to come back later, and a code that tells the page not to come back at all, go before the end.
 function end(state, { code, retryMs } = {}) {
   if (state.isClosed) {
     return false;
@@ -158,7 +155,6 @@ function prune(state) {
   return true;
 }
 
-// A row a read sees may have been sent by an earlier one: within the overlap the reads see the same rows again.
 function lacks(state, row) {
   return state.isOpened
     && !state.isClosed
@@ -175,7 +171,6 @@ function writeReset(state, newest, retryMs) {
   }));
 }
 
-// Every row of the window from a moment on counts as sent: the page reads its list instead.
 async function markWindow(state, since) {
   const rows = await readLimited(state, () => state.feed.findRecent({ userIds: [state.userId], since }));
 
@@ -184,9 +179,8 @@ async function markWindow(state, since) {
     : rememberRows(state, rows);
 }
 
-// More than a stream sends in one go: the page reads its list again, and the stream goes on from the newest row. The
-// rows of the window a read of the limit did not reach are marked too, or they would come later as new. Nothing is
-// marked before that read has passed: one that fails leaves the rows to the next pull.
+// The rows of the window a read of the limit did not reach are marked too, or they would come later as new. Nothing
+// is marked before that read has passed: one that fails leaves the rows to the next pull.
 async function skipTo(state, rows) {
   const newestAt = Math.max(state.cursorAt, rows[0].createdAt.getTime());
   const windowRows = await readLimited(state, () => state.feed.findRecent({ userIds: [state.userId], since: new Date(newestAt - state.overlapMs) }));
@@ -252,7 +246,6 @@ function readNew(state) {
   }));
 }
 
-// Redis and the database both away: the stream stays, and sends nothing until a later pull can tell.
 async function readSessionState(state) {
   try {
     return await readLimited(state, () => isSessionAlive(state.sid));
@@ -293,8 +286,7 @@ function readRetryMs(realtime) {
   return Math.round(spread(convertStringToMs(realtime.reconnectDelay), realtime.reconnectSpread));
 }
 
-// A stream of a page that has just opened starts at the moment of the database: what the page has read is marked sent,
-// and the id of the newest row lets a browser that reconnects before the first event replay what it missed.
+// The id of the newest row lets a browser that reconnects before the first event replay what it missed.
 async function startFresh(state, { nowAt, lastEventId }) {
   const newest = await readLimited(state, () => state.feed.findNewest({ userId: state.userId }));
 
@@ -321,7 +313,6 @@ async function startFresh(state, { nowAt, lastEventId }) {
   return 0;
 }
 
-// An id of the user's own feed replays what came after it; any other, or one the feed no longer has, is a reset.
 async function openFeed(state, lastEventId) {
   const cursorId = isUuid(lastEventId)
     ? lastEventId
@@ -348,7 +339,6 @@ async function openFeed(state, lastEventId) {
     : send(state, rows);
 }
 
-// A response that ends, or a client that leaves, also one that left before the stream was opened.
 function watchClose(state) {
   finished(state.raw, () => markClosed(state));
   state.stream.on('error', (err) => state.context.log.debug({ err }, STREAM_FAILED_MESSAGE));
@@ -403,9 +393,8 @@ function toConnection(state) {
   };
 }
 
-// A stream of server-sent events of one feed of the signed-in user. It reads what is due before its head goes out, so a
-// failure of the database is answered with an error, which a browser does not retry by itself. Its route has
-// compress: false and exposeHeadRoute: false; the handler returns what this gives.
+// The head goes out after the first pull: a failure of the database is an error answer then, which EventSource does
+// not retry by itself. Its route has compress: false and exposeHeadRoute: false; its handler returns what this gives.
 export async function openEventStream(request, reply, { feed, serialize } = {}) {
   assertOptions(request, feed, serialize);
 

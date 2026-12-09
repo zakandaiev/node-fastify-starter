@@ -14,8 +14,8 @@ export const absPath = Object.freeze({
   public: nodePath.join(ROOT, 'public'),
 });
 
-// Under the working directory, where .env is read from: a process started elsewhere, such as a worker a test spawns,
-// keeps its files apart, and the storage cleanup of one database never meets the files of another.
+// The working directory, not ROOT: the storage cleanup of one database must never meet the files of another, such as
+// those of a worker a test spawns elsewhere.
 export const workPath = Object.freeze({
   upload: nodePath.resolve('upload'),
 });

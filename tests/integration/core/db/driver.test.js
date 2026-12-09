@@ -17,13 +17,12 @@ import { omit } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 
-// A statement that must fail and waits instead is a test that never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 5000;
 
 const CLOCK_TOLERANCE_MS = 5000;
 const SECRET = 'john@example.com';
 
-// A timer may fire a little before its time by the other clock, and an answer that is due comes well within this.
+// A timer may fire a little before its time by the other clock.
 const TIMER_SLACK_MS = 5;
 const PROMPT_MS = 2500;
 
@@ -34,7 +33,6 @@ const CLOSE_TIMEOUT = '1s';
 const ABORTED_MESSAGE = 'The connection was closed with a statement in flight';
 const OUTLASTING_MARK = 'outlasts_the_close';
 
-// Far longer than a test may run, and a nap a kill sent after its function had settled would cut short.
 const KILLED_MARK = 'awaits_the_signal';
 const KILLED_SQL = `SELECT SLEEP(60) AS ${KILLED_MARK}`;
 const NAP_SQL = 'SELECT SLEEP(0.2) AS slept';
@@ -740,7 +738,6 @@ describe('db: service', { skip: testDb.skip }, () => {
 });
 
 describe('db: deadlines', { skip: testDb.skip }, () => {
-  // Through a relay the test can freeze: the connection is open and its session set, then the server goes silent.
   async function openSilenced(t, sections) {
     const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
     const pool = testDb.open({ ...sections, env: proxy.databaseEnv }, t);

@@ -15,7 +15,6 @@ import {
 import { stdout } from 'node:process';
 
 stdout.write(JSON.stringify({
-  // The control of the experiment: local midnight differs from zone to zone, so it shows that TZ took effect here.
   localMidnight: new Date(2026, 2, 8).toISOString(),
   results: {
     dateOnly: toDate('2026-03-08'),

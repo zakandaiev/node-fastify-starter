@@ -87,15 +87,12 @@ const TTL_SLACK_MS = 5000;
 
 const CLOCK_LAG_MS = convertStringToMs('5m');
 
-// Below the deadline of a channel of alerts: an answer that waited for one would take that long.
 const PROMPT_MS = 5000;
 
-// A call that must settle and does not is a test that never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 10000;
 
 const AUDIT_SQL = 'SELECT actor_id, action, entity_type, entity_id, meta, ip, request_id FROM audit_logs WHERE entity_id = :sid';
 
-// An hour back in every date of the row: what a rotation moves is then told from what it keeps.
 const AGE_SQL = `
   UPDATE sessions
   SET
@@ -110,7 +107,6 @@ const AGE_SQL = `
 const START_SQL = 'UPDATE sessions SET started_at = :startedAt WHERE id = :sid';
 const JUST_OVER_SQL = 'UPDATE sessions SET expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 SECOND WHERE id = :sid';
 
-// What the server has opened and committed for the session that asks.
 const TRANSACTIONS_SQL = `
   SELECT variable_name AS name, CAST(variable_value AS UNSIGNED) AS total
   FROM information_schema.session_status
@@ -171,7 +167,6 @@ function isSignedWith(token, secret) {
   return hmac(`${header}.${payload}`, secret, { encoding: BASE64URL }) === signature;
 }
 
-// Issued by nobody: a session that lives takes it for a token that has been replaced.
 function signToken(fastify, { userId, sid }, { expiresIn = TOKEN_SECONDS, ...claims } = {}) {
   return fastify.jwt.refresh.sign({
     tokenType: TOKEN_TYPE.REFRESH,
@@ -417,7 +412,6 @@ describe('refreshSession: the longest life of a session', { skip: testDb.skip },
   const OLD_AGE_MS = convertStringToMs('89d');
   const LAST_MINUTE_AGE_MS = MAX_AGE_MS - convertStringToMs('1m');
 
-  // Not a whole second: the lifetimes are counted from the second it is in.
   const ODD_MS = 437;
 
   function toSeconds(ms) {
@@ -845,8 +839,6 @@ describe('refreshSession: side by side', { skip: testDb.skip }, () => {
     });
   });
 
-  // With one connection open and the next to be made, the second refresh would come to its read when the first has
-  // rotated the row already, and be taken for a theft.
   async function raceOnColdPool(t, fastify) {
     const { sid, issued } = await signIn(fastify);
     const pool = testDb.open({}, t);
@@ -1040,10 +1032,8 @@ describe('refreshSession: Redis', { skip: testDb.skip || testRedis.skip }, () =>
   const DOWN = Object.freeze({ env: REDIS_DOWN_ENV });
   const IMPATIENT = Object.freeze({ commandTimeout: '0.2s' });
 
-  // No command gives up before the test lets Redis answer.
   const PATIENT = Object.freeze({ commandTimeout: '10s', socketTimeout: '10s' });
 
-  // The version of a table in the cache goes to another Redis, which nobody waits for.
   const CACHE_DOWN_ENV = Object.freeze({ APP_CACHE_REDIS_HOST: REDIS_DOWN_ENV.APP_REDIS_HOST, APP_CACHE_REDIS_PORT: REDIS_DOWN_ENV.APP_REDIS_PORT });
 
   const MARK_COMMANDS = Object.freeze(['multi', 'set', 'expire', 'exec']);

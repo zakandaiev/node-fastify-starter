@@ -25,19 +25,17 @@ const UNREADABLE_MESSAGE = 'A wake of the streams cannot be read';
 const HANDLER_FAILED_MESSAGE = 'A Redis message handler failed';
 const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
 
-// What another process, or an older version of this one, might put on the channel instead of the id of a user.
 const UNREADABLE_WAKES = Object.freeze(['not-a-user-id', JSON.stringify({ userId: uuidv7() })]);
 
 const TICK = '0.05s';
 const APP_CLOSE_TIMEOUT = createTestConfig().app.closeTimeout;
 
-// Enough streams that one hint for all of them would not pass for chance.
 const STREAM_COUNT = 4;
 
 const SHORT_STREAM_CLOSE_TIMEOUT = '0.2s';
 const SHORT_STREAM_CLOSE_MS = convertStringToMs(SHORT_STREAM_CLOSE_TIMEOUT);
 
-// A timer may fire a little before its time by the clock of performance.now(); a close it ends comes this late at most.
+// A timer may fire a little before its time by the clock of performance.now().
 const EARLY_MS = 20;
 const LATE_MS = 1500;
 
@@ -45,8 +43,6 @@ function toSubscribed(channel, count) {
   return `*3${CRLF}${toRespBulk(SUBSCRIBE)}${toRespBulk(channel)}:${count}${CRLF}`;
 }
 
-// The fake of the tests answers commands and pushes nothing of its own: this one confirms every subscription, and passes
-// right after it, once, what a test has put on a channel.
 function createBusResponder(messages) {
   function takeMessages(channel) {
     const texts = messages.get(channel) ?? [];
@@ -67,8 +63,6 @@ function createBusResponder(messages) {
   };
 }
 
-// The app on a Redis of the bus above, its database down. Its Redis stays down until connectAppRedis(), as in the tests
-// of every app: the entrypoint connects.
 async function buildBusApp(t, sections = {}) {
   const sink = createLogSink();
   const messages = new Map();
@@ -91,7 +85,6 @@ function findCommand(fake, name, channel) {
   return fake.commands.find(([command, ...channels]) => command.toLowerCase() === name && channels.includes(channel));
 }
 
-// The catch-up reads a feed of every stream: this one finds nothing, and records who looked and in what context.
 function createLookingFeed(calls) {
   return {
     findRecent({ userIds }) {
@@ -102,7 +95,6 @@ function createLookingFeed(calls) {
   };
 }
 
-// Where the close of the app stands when the hub ends a stream.
 function recordEnd(fastify, calls, options) {
   calls.ends.push(options);
   calls.endStates.push({
@@ -114,8 +106,6 @@ function recordEnd(fastify, calls, options) {
   return true;
 }
 
-// What the hub knows of a stream, recording what the hub asks of it. One that does not close on end() holds the close
-// of the hub until the hub destroys it.
 function createStream(fastify, { userId = uuidv7(), sid = uuidv7(), isClosedOnEnd = true } = {}) {
   const closed = Promise.withResolvers();
   const calls = {
@@ -278,7 +268,6 @@ describe('realtime plugin', () => {
 });
 
 describe('realtime plugin: the close of the app', () => {
-  // The server still listens in preClose, and Redis is still up: server.close() and the onClose hooks come after it.
   test('ends every stream in preClose, before server.close() waits for its connection, each with a hint of its own to come back within reconnectDelay and closeReconnectWindow, and leaves the channel of the wakes', async (t) => {
     const { fastify, fake } = await buildBusApp(t);
     const wakeChannel = fastify.redis.toChannel(REALTIME_WAKE_CHANNEL);

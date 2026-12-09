@@ -43,8 +43,6 @@ export default async function useNotificationRoutes(fastify) {
   const fcm = readProviderSettings(fastify.config, findNotificationProvider(NOTIFICATION_PROVIDER.FCM));
   const webPush = readProviderSettings(fastify.config, findNotificationProvider(NOTIFICATION_PROVIDER.WEBPUSH));
 
-  // A device registers with the provider that gave it its token: without the settings of a provider its routes are the
-  // 404 of an unknown path. The removal stays, whatever the server sends through.
   if (fcm !== null) {
     fastify.put(`${PUSH_PATH}/${NOTIFICATION_PROVIDER.FCM}`, { schema: putPushFcmSchema, security: OWN }, putPushFcm);
   }

@@ -40,7 +40,6 @@ const PNG = await createImage(PNG_WIDTH, PNG_HEIGHT).png().toBuffer();
 
 const AVATAR_KEY_SQL = 'SELECT avatar_key FROM users WHERE id = :id';
 
-// An app whose storage is a bucket of the test's own: what the test stores is all the bucket holds.
 async function openS3App(t) {
   const bucket = await testBucket.createBucket(t);
   const s3 = toMinioSettings(bucket);

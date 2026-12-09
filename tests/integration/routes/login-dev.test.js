@@ -80,8 +80,6 @@ async function openApp(t, { receiver } = {}) {
   return fastify;
 }
 
-// The dev proxy of a frontend on this machine: it keeps the Host, adds the address of its client to X-Forwarded-For
-// and passes the answer back as it came.
 async function createLocalProxy(t, appPort) {
   const sockets = new Set();
   const server = http.createServer((request, response) => {
@@ -117,7 +115,6 @@ async function createLocalProxy(t, appPort) {
   return `http://${LOOPBACK}:${server.address().port}`;
 }
 
-// A real socket on both legs: the app reads the address of the proxy from it, not from a header.
 async function openProxiedApp(t, options) {
   const fastify = await openApp(t, options);
 

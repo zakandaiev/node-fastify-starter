@@ -24,7 +24,6 @@ const QUERY_MARK = '?';
 const PAIR_SEPARATOR = '&';
 const VALUE_SEPARATOR = '=';
 
-// Only the path of it is ever written: any http address would do.
 const URL_PATH_BASE = 'http://path.invalid';
 
 // The alphabet alone: decodeBase64Url() also checks that a text is the one spelling of its bytes.
@@ -100,7 +99,6 @@ export function encodeUrlComponent(text, { isStrict = false } = {}) {
     : encoded;
 }
 
-// null for a broken escape, which decodeURIComponent() throws on.
 export function decodeUrlComponent(text) {
   if (!isString(text)) {
     return null;
@@ -131,7 +129,6 @@ export function encodeFormValue(text) {
   return new URLSearchParams([['', text]]).toString().slice(1);
 }
 
-// A value of a query as a form reads it: + is a space.
 export function decodeFormValue(text) {
   return isString(text)
     ? decodeUrlComponent(text.replace(PLUS_REGEXP, SPACE))
@@ -145,8 +142,7 @@ function writeEmptyValue(pair) {
 }
 
 // URLSearchParams of Node looks for the "=" of a pair past its "&": a body of many pairs without one would take
-// quadratic time, and a limiter keyed by the body reads it before it counts. Such a pair gets its empty value written
-// out, and an empty pair, which URLSearchParams skips, goes.
+// quadratic time, and a limiter keyed by the body reads it before it counts.
 function toLinearForm(text) {
   const body = text.startsWith(QUERY_MARK)
     ? text.slice(QUERY_MARK.length)
@@ -156,8 +152,8 @@ function toLinearForm(text) {
   return `${QUERY_MARK}${pairs.join(PAIR_SEPARATOR)}`;
 }
 
-// A body of application/x-www-form-urlencoded as Fastify gives a query: an object without a prototype, so "__proto__" is
-// one more name, and a name given twice holds the list of its values.
+// As Fastify gives a query: an object without a prototype, so "__proto__" is one more name, and a name given twice holds
+// the list of its values.
 export function parseFormText(text) {
   if (!isString(text)) {
     throw new TypeError('parseFormText(text) requires the text of a form body');

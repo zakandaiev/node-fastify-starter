@@ -98,7 +98,6 @@ function watchUnhandledRejections(t) {
   return onUnhandledRejection;
 }
 
-// What a process that has nothing but this deadline prints before it exits by itself.
 async function printTimeout(ms, options) {
   const { stdout } = await promisify(execFile)(execPath, ['--input-type=module', '--eval', `
     import { withTimeout } from '#utils/async.js';
@@ -990,7 +989,6 @@ describe('mapSeries', SUITE, () => {
   });
 });
 
-// A batch that does what the list says, one entry for each call, and the last entry again once the list has run out.
 function batchesOf(t, done) {
   return t.mock.fn(async ({ batch }) => done[Math.min(batch, done.length - 1)]);
 }

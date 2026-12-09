@@ -77,7 +77,6 @@ export function mapValues(object, toValue) {
   }, Object.create(null));
 }
 
-// Without a prototype, as mapValues() gives it. Two keys that map to one take the value of the later.
 export function mapKeys(object, toKey) {
   if (!isObject(object) || !isFunction(toKey)) {
     throw new TypeError('mapKeys(object, toKey) requires a plain object and a function');

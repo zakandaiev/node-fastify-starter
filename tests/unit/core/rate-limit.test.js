@@ -82,7 +82,6 @@ function signToken(claims, secret) {
   return `${input}.${hmac(input, secret, SIGNATURE)}`;
 }
 
-// A token as the app signs it, unless a test gives it another secret or an end in the past.
 function forge(kind, userId, { secret = kind.secret, isExpired = false } = {}) {
   const now = toUnixSeconds(nowUtc());
   const issuedAt = isExpired

@@ -9,7 +9,6 @@ import fastifyStatic from '@fastify/static';
 import fp from 'fastify-plugin';
 import nodePath from 'node:path';
 
-// Another driver serves its files from an address of its own.
 const SERVED_DRIVER = STORAGE_DRIVER.LOCAL;
 
 const PUBLIC_PREFIX = '/';

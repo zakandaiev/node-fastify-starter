@@ -63,7 +63,6 @@ function compareKeys(left, right) {
     : 0;
 }
 
-// A sorted copy, ascending: numbers by their value, texts by their code units, equal keys in the order they came.
 export function sortBy(items, key) {
   assertArray(items, 'sortBy');
 

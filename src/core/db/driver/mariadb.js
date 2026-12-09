@@ -81,9 +81,8 @@ const NAME_QUOTE = '`';
 // and would wipe the whole sql_mode, strict mode included. That mode goes out too: it reads a bound '' as NULL.
 const SQL_MODE_SQL = `sql_mode = REPLACE(REPLACE(@@sql_mode, '${UNESCAPED_SQL_MODE}', ','), '${EMPTY_AS_NULL_SQL_MODE}', ',')`;
 
-// What every session is set to before its first statement, whatever the server gave it. The values are escaped
-// on the client for this charset and with backslashes, the text of an error is read in English, and an aggregate
-// (GROUP_CONCAT, JSON_ARRAYAGG) longer than group_concat_max_len is cut without an error.
+// The values are escaped on the client for this charset and with backslashes, the text of an error is read in English,
+// and an aggregate (GROUP_CONCAT, JSON_ARRAYAGG) longer than group_concat_max_len is cut without an error.
 export const SESSION_SQL = [
   `SET NAMES ${CHARSET}`,
   `time_zone = '${SESSION_TIME_ZONE}'`,
@@ -93,8 +92,7 @@ export const SESSION_SQL = [
   'group_concat_max_len = @@max_allowed_packet',
 ].join(', ');
 
-// The connections of the pools that have their session set: a wrapper of the pool is new on every hand-out,
-// the connection under it is the same.
+// A wrapper of the pool is new on every hand-out, the connection under it is the same.
 const sessions = new WeakSet();
 
 const SERVER_SQL = 'SELECT VERSION() AS version, @@session.time_zone AS timeZone, @@session.sql_mode AS sqlMode';
@@ -121,14 +119,14 @@ const SCRIPT_SAVEPOINT = 'script_start';
 const SAVEPOINT_SQL = `SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 const UNDO_SQL = `ROLLBACK TO SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 
-// Stops the statement a session runs and leaves the session. The server answers that statement with "Query execution was
-// interrupted" and runs no statement of its text after it, unless the statement takes the kill for its answer:
-// GET_LOCK() ends with NULL, DO SLEEP() with no error, and the text goes on.
+// The server answers a killed statement with "Query execution was interrupted" and runs no statement of its text after
+// it, unless the statement takes the kill for its answer: GET_LOCK() ends with NULL, DO SLEEP() with no error, and the
+// text goes on.
 const KILL_SQL = 'KILL QUERY :id';
 
 // MariaDB keeps as JSON more than JSON.parse reads ("1.", "[1e]", "\d" in a string). Thrown in the row parser of
 // mysql2, the error would leave the rest of the result set to a connection with no statement to read it, and the
-// connection would be lost. run() fails the statement after its last row; a script drops its rows unread.
+// connection would be lost.
 function readJson(field, next, onUnreadable) {
   try {
     return next();
@@ -161,7 +159,6 @@ function castField(field, next, onUnreadableJson) {
 }
 
 // Without verifyIdentity mysql2 takes any certificate the CA has signed, and with the system bundle any public site.
-// It gives TLS no name for an IP address, and Node then checks the certificate against "localhost".
 function toSslOptions(config) {
   if (!isNonEmptyString(config.caFile)) {
     return false;
@@ -200,8 +197,7 @@ function toConnectionOptions(config) {
   };
 }
 
-// mysql2 never queues: the gate in withConnection() asks for no more connections than the pool has,
-// so who waits and how many is counted here, not read from the insides of the pool.
+// mysql2 never queues: the gate in withConnection() asks for no more connections than the pool has.
 function toPoolOptions(connectionOptions, config) {
   return {
     ...connectionOptions,
@@ -245,8 +241,6 @@ function buildPoolSessionSql(config) {
   return `${SESSION_SQL}, innodb_lock_wait_timeout = ${seconds}, lock_wait_timeout = ${seconds}`;
 }
 
-// Sent to a connection once, before it is handed out for the first time. A session that could not be set
-// is closed, and what the server answered is the error of the caller that asked for the connection.
 export async function initSession(connection, sql = SESSION_SQL) {
   if (sessions.has(connection.connection)) {
     return false;
@@ -308,7 +302,6 @@ async function run(connection, text) {
   return result;
 }
 
-// A pool this app has closed itself gives no connection either, and that is no failure of the database.
 async function connect(state) {
   try {
     return await state.pool.getConnection();
@@ -317,9 +310,8 @@ async function connect(state) {
   }
 }
 
-// A connection that comes out after the signal has aborted has had nothing sent: it goes back unused. One that is out
-// is cut by an abort, during the session statement too: a server that greets and then goes silent leaves that one
-// unanswered as well. The statement in flight then fails as a lost connection.
+// A connection that is out is cut by an abort, during the session statement too: a server that greets and then goes
+// silent leaves that one unanswered as well.
 async function runOnConnection(state, fn, signal) {
   const connection = await connect(state);
 
@@ -351,8 +343,7 @@ function readQueueLength(state) {
   return Math.max(0, state.gate.pendingCount - state.abandonedCount);
 }
 
-// The caller of a waiter whose signal aborts in the queue is answered at once, and its turn opens no connection. A turn
-// that has begun is waited for: an abort cuts its connection, or gives one still opening back as soon as it is open.
+// A turn that has begun is waited for: an abort cuts its connection, or gives back one still opening once it is open.
 async function waitForTurn(state, fn, signal) {
   const { promise: whenAborted, reject } = Promise.withResolvers();
 
@@ -401,13 +392,11 @@ async function withConnection(state, fn, { signal } = {}) {
     : state.gate(() => runOnConnection(state, fn));
 }
 
-// The text protocol has no parameters: every value is written into the statement here, escaped, at the place
-// the lexer found for it. mysql2 gets a finished text and no values, so its own formatter has nothing to replace.
+// mysql2 gets a finished text and no values, so its own formatter has nothing to replace.
 function prepare(state, sql, binding) {
   return Object.freeze({ text: bindSql(sql, binding, { render: state.escape }).sql });
 }
 
-// A statement that returns rows affects as many as it returns: that holds for INSERT ... RETURNING too.
 // mysql2 keeps one value for two columns of one name while "fields" lists both. The statement has run by then:
 // a write with RETURNING outside a transaction stays.
 function toRowsResult(rows, fields) {
@@ -477,8 +466,8 @@ function destroy(connection) {
   connection.destroy();
 }
 
-// For a connection whose statement may never be answered. destroy() alone says goodbye and waits for the answer: the
-// statement in flight would stay pending, and with it close() of the pool.
+// destroy() alone says goodbye and waits for the answer: the statement in flight would stay pending, and with it
+// close() of the pool.
 function abort(connection) {
   connection.destroy();
   connection.connection.stream.destroy(new Error(ABORTED_MESSAGE));
@@ -507,9 +496,8 @@ async function verify(state) {
   }
 }
 
-// The 503 a busy server is answered with belongs to a request: what runs a script is told the error itself. A session
-// the server drops while it stands idle is told by an "error" event, which ends the process when nobody listens.
-// mysql2 takes the first one by a listener it happens to leave behind: this does not rely on it.
+// A session the server drops while it stands idle is told by an "error" event, which ends the process when nobody
+// listens. mysql2 takes the first one by a listener it happens to leave behind: this does not rely on it.
 async function connectAlone(options) {
   try {
     const connection = await createConnection(options);
@@ -523,8 +511,7 @@ async function connectAlone(options) {
 }
 
 // On the server, never by a cut socket: the server goes on with a statement whose client is gone. Through a connection
-// of its own, with no database, which a dropped one would refuse: one of the pool may be the caller's only one. Never
-// rejects: a statement it could not stop runs on.
+// of its own, with no database, which a dropped one would refuse: one of the pool may be the caller's only one.
 async function killStatement(state, connection) {
   try {
     const killer = await connectAlone({ ...state.connectionOptions, database: undefined });
@@ -541,8 +528,7 @@ async function killStatement(state, connection) {
   }
 }
 
-// An abort while fn runs kills the statement fn has sent, and fn settles as the server answers it. The kill is waited
-// for: one that arrives while the session runs its next statement would stop that one.
+// The kill is waited for: one that arrives while the session runs its next statement would stop that one.
 async function runKillable(state, connection, fn, { signal } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('runKillable(connection, fn) requires a function');
@@ -567,7 +553,6 @@ async function runKillable(state, connection, fn, { signal } = {}) {
   }
 }
 
-// A connection outside the pool, with its options and its session, and the server checked the same way.
 // end() never rejects, also on a connection that is lost.
 async function openScriptConnection(state, database) {
   const connection = await connectAlone({ ...state.connectionOptions, database, multipleStatements: true });
@@ -592,9 +577,7 @@ async function readScriptState(state, connection) {
   return scriptState;
 }
 
-// The server answers a failed script with the error of one statement and no word about which one it was:
-// the statements it has started since the script began tell the number. A script that has reset the status of
-// its session shows fewer bytes received than the script alone holds: no number is told then, not a wrong one.
+// The server answers a failed script with the error of one statement and no word about which one it was.
 async function readFailedStatement(state, connection, { start, text }) {
   try {
     const { questionCount, receivedByteCount } = await readScriptState(state, connection);
@@ -637,8 +620,6 @@ async function toScriptError(state, connection, error, script) {
   return Object.assign(dbError, compact({ statementNumber, isRolledBack }));
 }
 
-// One transaction around the script: a file of plain writes is applied whole or not at all, and is not committed
-// row by row. DDL commits on its own, and so may the script: the COMMIT at the end then has nothing to do.
 async function runScript(state, session, text, { signal } = {}) {
   if (!isNonEmptyString(text)) {
     throw new TypeError('script.run(text) requires the text of the script');
@@ -693,7 +674,6 @@ function readOneStatement(sql) {
   return sql.slice(0, tokens[end].start);
 }
 
-// As in connectAlone(): the 503 belongs to a request, what runs a script is told the error itself.
 async function queryScript(state, session, sql, binding) {
   const prepared = prepare(state, readOneStatement(sql), binding);
 
@@ -704,7 +684,6 @@ async function queryScript(state, session, sql, binding) {
   }
 }
 
-// For a text of several statements, which the pool refuses: a connection of its own, open while fn runs.
 // One script per connection: a script leaves what it has set in its session (the checks of foreign keys, the
 // sql_mode, variables). The database is named by the caller every time: a script must never land in one by default.
 async function withScript(state, options, fn) {
@@ -732,8 +711,8 @@ async function ping(state, { signal } = {}) {
   return true;
 }
 
-// The sockets of the connections the pool has opened, for close(): mysql2 sends COM_QUIT and leaves the socket to the
-// server, so one the server keeps open, or one whose statement is never answered, would keep the process up.
+// mysql2 sends COM_QUIT and leaves the socket to the server, so one the server keeps open, or one whose statement is
+// never answered, would keep the process up.
 function trackSockets(pool) {
   const sockets = new Set();
 
@@ -778,8 +757,6 @@ function cutSockets(state, cause) {
   return new DbError(`${CLOSE_TIMEOUT_MESSAGE}: ${count} of its connections were cut`, { code: CLOSE_TIMEOUT_CODE, cause });
 }
 
-// Past the deadline whatever is still open is cut, and the close fails: it was no clean stop. Once it has settled, no
-// socket of the pool keeps the process up.
 async function close(state) {
   if (state.isClosed) {
     return false;
@@ -809,8 +786,7 @@ function getStats(state) {
   };
 }
 
-// A name goes into the statement as text, so it is checked letter by letter: it comes from the code,
-// and a key of a request body that got here by mistake must not become SQL.
+// Checked letter by letter, not escaped: a key of a request body that got here by mistake must not become SQL.
 function quoteName(name) {
   if (!isIdentifier(name)) {
     throw new TypeError('A name of a table or a column must be 1 to 64 letters, digits and underscores and must not start with a digit');

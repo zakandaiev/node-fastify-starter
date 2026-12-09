@@ -18,7 +18,6 @@ const READ_TIMEOUT_MS = 7000;
 
 const PENDING = Symbol('pending');
 
-// A read that a regression never gives up fails its test at this, instead of holding the run for ever.
 const HANG_TIMEOUT_MS = 5000;
 
 const UNAVAILABLE = Object.freeze({

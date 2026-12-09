@@ -24,13 +24,11 @@ function readTexts(locale) {
   return TEXTS[resolveLocale(locale)];
 }
 
-// The address the code confirms is the one the email goes to: notify() takes it as to.email.
 export default Object.freeze({
   isAddressable: true,
 
   example: Object.freeze({ secret: Object.freeze({ code: '012345' }), ttlMinutes: 10 }),
 
-  // A payload without its code, such as a row past its final status, has nothing to send.
   email(payload, locale) {
     const code = payload?.secret?.code;
 

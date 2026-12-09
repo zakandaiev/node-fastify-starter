@@ -82,20 +82,17 @@ const EMAIL_URL = `${ME_URL}/email`;
 const CODE_URL = `${EMAIL_URL}/code`;
 const EMAIL_OPERATIONS = Object.freeze([`GET ${CODE_URL}`, `POST ${CODE_URL}`, `PUT ${EMAIL_URL}`]);
 
-// No worker runs in these tests: a message stays in its row, and nothing listens on this port, nor has to.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
   APP_SMTP_FROM: 'noreply@app.test',
 });
 
-// The dedup key sendVerificationCode() of src/core/verification/index.js gives the message of a code: this, then its id.
 const CODE_KEY_PREFIX = 'verification-code:';
 
 const CODE_REGEXP = new RegExp(`^[0-9]{${VERIFICATION_CODE_LENGTH}}$`);
 const DIGITS = 10;
 
-// A code of the right form for a request that never reaches a live code.
 const ANY_CODE = '012345';
 
 // inject() comes from loopback, an internal request no limiter counts: the client is named in X-Forwarded-For.
@@ -107,10 +104,8 @@ const CLOCK_TOLERANCE_SECONDS = 5;
 
 const MINUTE_MS = convertStringToMs('1m');
 
-// Far past the cooldown and far within the day the caps count.
 const AGE_SECONDS = convertStringToSeconds('1h');
 
-// What the hashes of a code sent before the test hold: no code is typed against it.
 const PAST_HASH = sha256('a code of the past');
 
 const VERIFIED_AT = '2026-02-01T00:00:00.000Z';
@@ -123,10 +118,8 @@ const PROVIDER_ID = 'google';
 const ISSUED_FIELDS = Object.freeze(['expiresIn', 'resendIn']);
 const STATE_FIELDS = Object.freeze(['attemptsLeft', 'delivery', 'expiresIn', 'resendIn']);
 
-// The fields of a user that a change of the email writes, in the order a record of the change names them.
 const EMAIL_FIELDS = Object.freeze(['email', 'emailVerifiedAt', 'emailUndeliverableAt']);
 
-// What the email of a code may have become, and what GET tells of it.
 const DELIVERIES = Object.freeze([
   [OUTBOX_STATUS.PENDING, DELIVERY_STATE.PENDING],
   [OUTBOX_STATUS.PROCESSING, DELIVERY_STATE.PENDING],
@@ -135,7 +128,6 @@ const DELIVERIES = Object.freeze([
   [OUTBOX_STATUS.CANCELLED, DELIVERY_STATE.UNDELIVERABLE],
 ]);
 
-// The address a change leaves, and whether its holder is told of the change by email.
 const PREVIOUS_ADDRESSES = Object.freeze([
   [{ verifiedAt: VERIFIED_AT }, true],
   [{}, false],
@@ -167,7 +159,6 @@ const PAST_CODE_SQL = `
 `;
 const EXPIRE_CODES_SQL = 'UPDATE verification_codes SET expires_at = CURRENT_TIMESTAMP(3) - INTERVAL :ageSeconds SECOND WHERE user_id = :userId';
 
-// The rows the routes write: a refused request leaves each of them as it was.
 const STATE_SQL = Object.freeze([
   'SELECT * FROM users ORDER BY id',
   'SELECT * FROM audit_logs ORDER BY id',
@@ -253,7 +244,6 @@ async function readLiveCode(fastify, userId) {
   return live;
 }
 
-// No answer carries the code: it is read from its message, which no worker has sent.
 async function readSentCode(fastify, userId) {
   const live = await readLiveCode(fastify, userId);
   const [message] = await readAppRows(fastify, MESSAGE_SQL, { dedupKey: toMessageKey(live.id) });
@@ -269,7 +259,6 @@ async function sendCode(fastify, device, email) {
   return { response, code: await readSentCode(fastify, device.userId) };
 }
 
-// A code of the right form that is not the one sent: its last digit moved by one.
 function toWrongCode(code) {
   return `${code.slice(0, -1)}${(Number(code.at(-1)) + 1) % DIGITS}`;
 }
@@ -319,7 +308,6 @@ function assertIssued(response, config) {
   return data;
 }
 
-// Of a code sent a moment ago: one sent earlier has less of its cooldown and of its life left.
 function assertCodeState(response, config, { attemptsLeft = config.verification.maxAttempts, delivery = DELIVERY_STATE.PENDING } = {}) {
   const data = readData(response);
 
@@ -355,7 +343,6 @@ async function confirmAddress(fastify, device, address = toAddress('new')) {
   return readData(await send(fastify, device, putEmailRequest(address, code)));
 }
 
-// In the order of the channels, as readMessages() gives them.
 function describeChangeMessages(user, previous, isToldByEmail, isToldInChat = false) {
   const change = { email: user.email, ip: LOOPBACK, changedAt: user.emailVerifiedAt };
   const email = { channel: NOTIFICATION_CHANNEL.EMAIL, status: OUTBOX_STATUS.PENDING, payload: { ...change, secret: { recipient: previous } } };
@@ -701,7 +688,6 @@ describe('PUT /api/v1/users/me/email', { skip: SKIP }, () => {
     assertExpired(await send(fastify, device, putEmailRequest(toAddress('other'), code)));
     assert.deepEqual(await readEmailState(fastify), stateBefore);
 
-    // A write of the test goes past the cache of the users, which the app bumps on its own writes alone.
     await markUndeliverable(fastify, device.userId);
     await runInApp(fastify, () => invalidateCacheTables([TABLE.USERS]));
 

@@ -4,7 +4,12 @@ import { absPath } from '#config/path.js';
 import { SCHEMA_LIMITS } from '#config/schema.js';
 import { STORAGE_DRIVER } from '#enums/storage-driver.js';
 import packageData from '#root/package.json' with { type: 'json' };
-import { createTestConfig, createTestEnv, PROCESS_UPLOAD_ROOT } from '#root/tests/helper/config.js';
+import {
+  createTestConfig,
+  createTestEnv,
+  PROCESS_UPLOAD_ROOT,
+  SITE_TEST_ENV,
+} from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
 import { UUID_LENGTH, uuidVersion } from '#utils/id.js';
 import assert from 'node:assert/strict';
@@ -51,6 +56,31 @@ describe('createConfig', () => {
     assert.equal(dev.app.isDev, true);
     assert.equal(dev.logger.isPretty, true);
     assert.equal(dev.app.url, 'http://127.0.0.1:4173');
+  });
+
+  test('puts the site on the address of the app without APP_SITE_HOST, and the markers on no domain', () => {
+    [
+      createConfig(createTestEnv({ APP_PROTOCOL: 'https', APP_HOST: 'example.com' })),
+      createConfig(createTestEnv({ APP_PROTOCOL: 'http', APP_HOST: '127.0.0.1:4173' })),
+    ].forEach(({ app }) => {
+      assert.deepEqual([app.siteHost, app.siteUrl, app.markerDomain], [app.host, app.url, null]);
+    });
+  });
+
+  test('puts the site on APP_SITE_HOST with the scheme of APP_PROTOCOL, and the markers on the domain it shares with APP_HOST, whatever the case and the port', () => {
+    const { app } = createTestConfig({ env: SITE_TEST_ENV });
+
+    assert.deepEqual(
+      [app.host, app.url, app.siteHost, app.siteUrl, app.markerDomain],
+      ['app.test', 'https://app.test', 'www.app.test', 'https://www.app.test', 'app.test'],
+    );
+    assert.equal(createTestConfig({ env: { APP_SITE_HOST: 'WWW.App.Test:8443' } }).app.markerDomain, 'app.test');
+  });
+
+  test('puts the markers on no domain for a site on another port of the host of the app: ports do not part cookies', () => {
+    const { app } = createConfig(createTestEnv({ APP_PROTOCOL: 'http', APP_HOST: 'localhost:4173', APP_SITE_HOST: 'localhost:5173' }));
+
+    assert.deepEqual([app.siteHost, app.siteUrl, app.markerDomain], ['localhost:5173', 'http://localhost:5173', null]);
   });
 
   test('listens on loopback by default', () => {

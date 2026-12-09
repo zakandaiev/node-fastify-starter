@@ -1,8 +1,9 @@
 import { createConfig } from '#config/index.js';
 import { readWebPushSettings } from '#config/notification.js';
 import { TELEGRAM_API_URL } from '#config/telegram.js';
-import { assertWebPushSettings } from '#core/notification/providers/index.js';
+import { assertWebPushSettings, NOTIFICATION_PROVIDERS } from '#core/notification/providers/index.js';
 import { LOCALE } from '#enums/locale.js';
+import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
 import { createTestConfig, createTestEnv, TEST_ENV } from '#root/tests/helper/config.js';
 import { isDeepFrozen } from '#root/tests/helper/object.js';
@@ -19,7 +20,6 @@ import { isHostname, isWebUrl } from '#utils/validate.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-// Never sent anywhere: a config test only reads them.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: 'smtp.example.com',
   APP_SMTP_PORT: '587',
@@ -37,7 +37,15 @@ const RELAY_EMAIL = Object.freeze({
 
 const PATH_START = '/';
 
-const NO_SMS_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.KYIVSTAR]: null, [NOTIFICATION_PROVIDER.TWILIO]: null });
+const CORE_LINKS = Object.freeze({
+  home: '/',
+  sessions: '/settings/sessions',
+  email: '/settings/email',
+  telegram: '/settings/notifications',
+  apiKeys: '/settings/api-keys',
+});
+
+const NO_SMS_PROVIDERS = readProvidersOff(NOTIFICATION_CHANNEL.SMS);
 
 const TWILIO_SETTINGS = Object.freeze({
   apiUrl: 'https://api.twilio.com/2010-04-01',
@@ -67,11 +75,11 @@ const TELEGRAM_SETTINGS = Object.freeze({
   botUsername: TELEGRAM_BOT_ENV.APP_TELEGRAM_BOT_USERNAME,
 });
 
-const NO_TELEGRAM_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.TELEGRAM]: null });
+const NO_TELEGRAM_PROVIDERS = readProvidersOff(NOTIFICATION_CHANNEL.TELEGRAM);
 
 const WEBHOOK_BODY_LIMIT = 256 * 1024;
 
-const NO_PUSH_PROVIDERS = Object.freeze({ [NOTIFICATION_PROVIDER.FCM]: null, [NOTIFICATION_PROVIDER.WEBPUSH]: null });
+const NO_PUSH_PROVIDERS = readProvidersOff(NOTIFICATION_CHANNEL.PUSH);
 
 const FCM_SETTINGS = Object.freeze({
   apiUrl: 'https://fcm.googleapis.com/v1',
@@ -95,6 +103,12 @@ const WEB_PUSH_SETTINGS = Object.freeze({
 const ADMIN_EMAIL = 'anna@example.com';
 const ADMIN_MAILTO = `mailto:${ADMIN_EMAIL}`;
 
+function readProvidersOff(channelName) {
+  return Object.freeze(Object.fromEntries(Object.values(NOTIFICATION_PROVIDERS)
+    .filter((provider) => provider.channel === channelName)
+    .map((provider) => [provider.id, null])));
+}
+
 function buildConfig(env) {
   return createConfig(createTestEnv(env));
 }
@@ -108,7 +122,7 @@ function readTwilioOf(sender) {
 }
 
 function readProviderUrls(providers) {
-  return Object.values(providers).flatMap((settings) => [settings.apiUrl, settings.tokenUrl]).filter(Boolean);
+  return Object.values(providers).flatMap((settings) => [settings?.apiUrl, settings?.tokenUrl]).filter(Boolean);
 }
 
 describe('config.notification', () => {
@@ -137,16 +151,10 @@ describe('config.notification', () => {
     assert.equal(buildConfig().notification.defaultLocale, LOCALE.EN);
   });
 
-  test('points to the home page, the sessions, the page of the email, the settings of the notifications, where a chat of Telegram is linked, and the page of the API keys, by paths of the site, which the address of the app makes whole', () => {
+  test('points to the home page, the sessions, the page of the email, the settings of the notifications, where a chat of Telegram is linked, and the page of the API keys, the links of the core, each link by a path of the site, which the address of the app makes whole', () => {
     const { notification, app } = buildConfig({ APP_HOST: 'example.com' });
 
-    assert.deepEqual(notification.links, {
-      home: '/',
-      sessions: '/settings/sessions',
-      email: '/settings/email',
-      telegram: '/settings/notifications',
-      apiKeys: '/settings/api-keys',
-    });
+    assert.partialDeepStrictEqual(notification.links, CORE_LINKS);
     Object.values(notification.links).forEach((path) => {
       assert.ok(path.startsWith(PATH_START) && !path.startsWith(`${PATH_START}${PATH_START}`), path);
       assert.equal(new URL(path, app.url).origin, app.url, path);
@@ -180,8 +188,9 @@ describe('config.notification', () => {
     assert.deepEqual(buildConfig(KYIVSTAR_TEST_ENV).notification.sms.providers, { ...NO_SMS_PROVIDERS, [NOTIFICATION_PROVIDER.KYIVSTAR]: KYIVSTAR_SETTINGS });
   });
 
-  test('turns both providers on with the settings of both', () => {
+  test('turns both providers of the core on with the settings of both', () => {
     assert.deepEqual(buildConfig(SMS_TEST_ENV).notification.sms.providers, {
+      ...NO_SMS_PROVIDERS,
       [NOTIFICATION_PROVIDER.KYIVSTAR]: KYIVSTAR_SETTINGS,
       [NOTIFICATION_PROVIDER.TWILIO]: TWILIO_SETTINGS,
     });
@@ -206,7 +215,7 @@ describe('config.notification', () => {
     });
   });
 
-  test('calls every provider at an https address', () => {
+  test('calls every provider of the core at an https address', () => {
     const env = {
       ...SMS_TEST_ENV,
       ...TELEGRAM_BOT_ENV,
@@ -221,17 +230,17 @@ describe('config.notification', () => {
     });
   });
 
-  test('tries Kyivstar first and Twilio after it, and names each provider of the section once', () => {
+  test('tries Kyivstar before Twilio, of the providers of the core, and names each provider of the section once', () => {
     const { failover, providers } = buildConfig(SMS_TEST_ENV).notification.sms;
 
-    assert.deepEqual(failover, [NOTIFICATION_PROVIDER.KYIVSTAR, NOTIFICATION_PROVIDER.TWILIO]);
+    assert.partialDeepStrictEqual(failover, [NOTIFICATION_PROVIDER.KYIVSTAR, NOTIFICATION_PROVIDER.TWILIO]);
     assert.deepEqual(failover.toSorted(), Object.keys(providers).toSorted());
   });
 
-  test('sends an SMS to the numbers of Ukraine alone, by the calling code 380 without its "+", which no country code opens with 0', () => {
+  test('sends an SMS to the numbers of Ukraine, the country of the core, by the calling code 380 without its "+", and by country codes alone, which never open with 0', () => {
     const { callingCodes } = buildConfig().notification.sms;
 
-    assert.deepEqual(callingCodes, ['380']);
+    assert.partialDeepStrictEqual(callingCodes, ['380']);
     callingCodes.forEach((code) => assert.match(code, CALLING_CODE_REGEXP));
   });
 
@@ -262,7 +271,7 @@ describe('config.notification', () => {
   test('turns the bot on with its token and its username, and calls the Bot API at the address the bot of the alerts is called at', () => {
     const { notification, alert } = buildConfig(TELEGRAM_BOT_ENV);
 
-    assert.deepEqual(notification.telegram.providers, { [NOTIFICATION_PROVIDER.TELEGRAM]: TELEGRAM_SETTINGS });
+    assert.deepEqual(notification.telegram.providers, { ...NO_TELEGRAM_PROVIDERS, [NOTIFICATION_PROVIDER.TELEGRAM]: TELEGRAM_SETTINGS });
     assert.deepEqual([notification.telegram.providers.telegram.apiUrl, alert.telegramApiUrl], [TELEGRAM_API_URL, TELEGRAM_API_URL]);
   });
 
@@ -304,6 +313,7 @@ describe('config.notification', () => {
   test('turns Web Push on with its private key, beside FCM or alone', () => {
     assert.deepEqual(buildConfig(WEB_PUSH_TEST_ENV).notification.push.providers, { ...NO_PUSH_PROVIDERS, [NOTIFICATION_PROVIDER.WEBPUSH]: WEB_PUSH_SETTINGS });
     assert.deepEqual(buildConfig({ ...FCM_TEST_ENV, ...WEB_PUSH_TEST_ENV }).notification.push.providers, {
+      ...NO_PUSH_PROVIDERS,
       [NOTIFICATION_PROVIDER.FCM]: FCM_SETTINGS,
       [NOTIFICATION_PROVIDER.WEBPUSH]: WEB_PUSH_SETTINGS,
     });

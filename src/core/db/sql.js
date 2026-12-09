@@ -207,7 +207,6 @@ function findClause(clauses, names, afterIndex = -1) {
   return clauses.find((clause) => names.includes(clause.name) && clause.index > afterIndex);
 }
 
-// A query in parentheses, one led by WITH and one made of several queries: a clause of their own cannot be added.
 function isQueryExpression({ tokens, clauses }) {
   return isSymbol(tokens[0], SYMBOL.OPEN)
     || isWord(tokens[0], [WITH_WORD])
@@ -395,8 +394,7 @@ function findEnclosingParentheses(tokens, start, step) {
   return found;
 }
 
-// From the outside in, each level with the tokens of its own depth between its parentheses: a subquery and
-// a branch beside the query hold tokens of that depth too.
+// Between the parentheses of each level only: a subquery and a branch beside the query hold tokens of its depth too.
 function readEnclosingLevels(tokens, start) {
   const opens = findEnclosingParentheses(tokens, start, BACKWARD);
   const closes = findEnclosingParentheses(tokens, start, FORWARD);
@@ -413,9 +411,8 @@ function readEnclosingLevels(tokens, start) {
   return levels;
 }
 
-// From the outside in, the levels around the query up to the first that holds a set operation, with their clauses:
-// a branch of a set operation fares alike inside a derived table and outside one. None for a statement that holds
-// a set operation itself.
+// From the outside in, up to the first level that holds a set operation: a branch of a set operation fares alike
+// inside a derived table and outside one.
 function readOuterLevels({ tokens, clauses, queryStart }) {
   if (hasClause(clauses, [CLAUSE.SET_OPERATION]) || tokens[queryStart] === undefined) {
     return [];
@@ -533,7 +530,6 @@ function isApart(left, right) {
   return [left.at(-1), right[0]].some((char) => char === undefined || BLANKS.includes(char));
 }
 
-// Pieces written side by side must not glue into one word: "ORDER BY (a)LIMIT 1" has no blank between them.
 function joinSql(left, right) {
   return isApart(left, right)
     ? `${left}${right}`
@@ -544,7 +540,6 @@ function spliceSql(sql, start, end, text) {
   return joinSql(joinSql(sql.slice(0, start), text), sql.slice(end));
 }
 
-// Right in front of a keyword nothing can swallow the text; at the end it goes ahead of a trailing comment.
 function insertClause(statement, boundary, text) {
   const position = boundary
     ? statement.tokens[boundary.index].start
@@ -666,8 +661,6 @@ export function namesResultColumns(text) {
   return namesOnlyResults(sql, tokens);
 }
 
-// The columns of an ORDER BY with their directions, or null when it orders by more than bare names: by a qualified
-// or a quoted name, an expression, a position, COLLATE or with a comment.
 export function readOrderKeys(orderBy) {
   const { sql, tokens } = readText(orderBy, 'readOrderKeys(orderBy)', { name: 'orderBy', subject: 'orderBy' });
 
@@ -682,8 +675,6 @@ export function readOrderKeys(orderBy) {
     : keys;
 }
 
-// The rows of a query expression, a grouping, a window and a query without FROM exist only once the statement
-// has run: a filter on them goes outside, into the WHERE of a derived table.
 export function requiresDerivedTable(sql) {
   const statement = readSelect(sql, 'requiresDerivedTable(sql)');
 

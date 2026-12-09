@@ -35,8 +35,6 @@ const MEMORY_TTL_MS = 2000;
 
 const SHORT_READ_TIMEOUT = Object.freeze({ readTimeout: '0.2s' });
 
-// Ten times the readTimeout above and far below the one of the config: the checks were let go by the deadline of the
-// touch. A held answer that a regression never lets go of fails its test at HANG_TIMEOUT_MS instead of holding the run.
 const LET_GO_MS = 2000;
 const HANG_TIMEOUT_MS = 5000;
 
@@ -73,7 +71,7 @@ function openProcess({ apiKey, prefix, auth } = {}) {
   };
 }
 
-// The clock the memory of the keys goes by. Timers go by their own.
+// Timers do not go by this clock.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 
@@ -82,8 +80,6 @@ function mockClock(t) {
   return clock;
 }
 
-// The check is held at a statement of the kind while the key is revoked: a request then is refused at once, and so are
-// the check that read the row before the commit and a request past registryMemoryTtl, once that check comes back.
 async function assertRevokedDuringCheck(t, { kind, isTouchDue = false, revoke }) {
   const clock = mockClock(t);
   const process = openProcess();

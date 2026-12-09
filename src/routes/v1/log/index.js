@@ -5,7 +5,6 @@ import {
   readReportMax,
 } from './controller.js';
 
-// A quota of its own: a page in a loop of errors must not take the quota its user needs for everything else.
 export default async function useLogRoutes(fastify) {
   const { report } = fastify.config.rateLimit.routes;
 

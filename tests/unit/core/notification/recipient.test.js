@@ -17,6 +17,7 @@ import {
 import { NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
 import { NOTIFICATION_TYPE } from '#enums/notification-type.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
+import { hasCode } from '#root/tests/helper/notification.js';
 import { FCM_TEST_ENV } from '#root/tests/helper/push.js';
 import { SMS_TEST_ENV } from '#root/tests/helper/sms.js';
 import * as userSchema from '#schemas/entity/user.js';
@@ -39,8 +40,6 @@ const ADDRESS = 'anna@example.com';
 const TYPED_ADDRESS = ' Anna@Example.COM ';
 const OTHER_ADDRESS = 'bob@example.com';
 
-// A number of the country of config.notification.sms.callingCodes, as stored and as typed, and one of a country the list
-// leaves out.
 const PHONE = '+380671234567';
 const TYPED_PHONE = '+380 (67) 123-45-67';
 const FOREIGN_PHONE = '+447700900123';
@@ -61,7 +60,6 @@ const USER = freezeDeep({
   isPushMuted: false,
 });
 
-// Every flag a user has is set: the inbox is muted by none of them.
 const ALL_MUTED = freezeDeep({
   ...USER,
   isEmailMuted: true,
@@ -74,7 +72,18 @@ const UNCONFIRMED = freezeDeep({ ...USER, emailVerifiedAt: null, phoneVerifiedAt
 
 const WELCOME = NOTIFICATION_TEMPLATES[NOTIFICATION_TYPE.USER_WELCOME];
 
-// The devices a channel that keeps its recipients apart from the user finds, as push finds its subscriptions.
+const NEVER_SILENCED = Object.freeze([
+  NOTIFICATION_TYPE.USER_IDENTITY_LINKED,
+  NOTIFICATION_TYPE.USER_VERIFY_EMAIL,
+  NOTIFICATION_TYPE.USER_EMAIL_CHANGED,
+  NOTIFICATION_TYPE.USER_EMAIL_UNDELIVERABLE,
+  NOTIFICATION_TYPE.USER_VERIFY_PHONE,
+  NOTIFICATION_TYPE.USER_TELEGRAM_LINKED,
+  NOTIFICATION_TYPE.USER_TELEGRAM_UNLINKED,
+  NOTIFICATION_TYPE.USER_TELEGRAM_UNDELIVERABLE,
+  NOTIFICATION_TYPE.USER_API_KEY_CREATED,
+]);
+
 const DEVICES = freezeDeep([{ id: '01930000-0000-7000-8000-000000000001', provider: 'fcm' }]);
 
 function runIn(config, fn) {
@@ -166,10 +175,20 @@ describe('isMutedFor()', () => {
   });
 
   test('lets user.welcome alone of the types of the core be silenced: a security notice, a code and a notice of the inbox go to a muted channel all the same', () => {
-    const silenced = Object.keys(NOTIFICATION_TEMPLATES)
+    const types = Object.keys(NOTIFICATION_TEMPLATES);
+    const silenced = types
       .filter((type) => [emailChannel, smsChannel, telegramChannel, pushChannel].some((channel) => isMutedFor(NOTIFICATION_TEMPLATES[type], channel, ALL_MUTED)));
 
-    assert.deepEqual(silenced, [NOTIFICATION_TYPE.USER_WELCOME]);
+    assert.deepEqual(silenced, types.filter((type) => NOTIFICATION_TEMPLATES[type].isMutable === true));
+    assert.equal(silenced.includes(NOTIFICATION_TYPE.USER_WELCOME), true);
+    assert.deepEqual(NEVER_SILENCED.filter((type) => silenced.includes(type)), []);
+  });
+
+  test('lets no template whose message is a code be silenced', () => {
+    const codes = Object.entries(NOTIFICATION_TEMPLATES).filter(([, template]) => hasCode(template.example));
+
+    assert.notDeepEqual(codes, []);
+    codes.forEach(([type, template]) => assert.notEqual(template.isMutable, true, type));
   });
 
   test('takes only isMutable: true of a template, and holds for no template', () => {

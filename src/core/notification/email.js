@@ -87,14 +87,14 @@ const SIGNATURE_DELIMITER = '-- ';
 function readFooter(locale) {
   const { app } = getContext().config;
 
-  return FOOTERS[resolveLocale(locale)](app.host);
+  return FOOTERS[resolveLocale(locale)](app.siteHost);
 }
 
 function isShown(value) {
   return value !== null && value !== undefined && toString(value) !== '';
 }
 
-// A fact without a value is left out: a payload written before its field existed lacks it.
+// A payload written before its field existed lacks it, so a fact may have no value.
 function readFacts(rows) {
   if (!isArray(rows)) {
     throw new TypeError('renderEmailFacts(rows) requires an array of { label, value }');
@@ -224,8 +224,6 @@ function readRenderer(block) {
   return BLOCK_RENDERERS[type];
 }
 
-// Both parts come from the same blocks, so they cannot drift apart: the plain text is written for a reader, not stripped
-// from the HTML, and a button reads "label: url" there.
 export function composeEmail(title, blocks, { locale } = {}) {
   if (!isArray(blocks)) {
     throw new TypeError('composeEmail(title, blocks, options) requires an array of blocks');

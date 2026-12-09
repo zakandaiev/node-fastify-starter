@@ -86,7 +86,6 @@ function serializeScalar(value) {
   throw new TypeError(`objectHash(value) cannot serialize ${Object.prototype.toString.call(value)}: only plain objects, arrays, dates, buffers and primitives except symbols`);
 }
 
-// Sorted keys: the hash of an object does not depend on the order it was built in. A hole of an array reads as undefined.
 function toEntries(container) {
   if (isArray(container)) {
     return Array.from(container, (item) => ['', item]);

@@ -28,7 +28,6 @@ const FIRST_TEAM = Object.freeze({
   'seed/0001_first_team.up.sql': 'INSERT INTO teams (id) VALUES (1);\n',
 });
 
-// Fails in its second statement, after the first has made a table: the row of the file stays marked.
 const BROKEN = Object.freeze({
   '0003_broken.up.sql': 'CREATE TABLE halves (id INT PRIMARY KEY);\nCREATE TABLE halves (id INT);\n',
 });

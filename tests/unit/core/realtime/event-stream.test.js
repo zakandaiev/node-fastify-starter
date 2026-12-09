@@ -38,7 +38,6 @@ const REVOKING_URL = '/api/v1/stream-test/revoking';
 
 const OWN = Object.freeze({ auth: true });
 
-// A stream is all the route answers: its 200 is a text of its own media type, with no envelope.
 const STREAM_SCHEMA = createSchema({ properties: {} })
   .response(HTTP_STATUS.OK, { mediaType: MEDIA_TYPE.EVENT_STREAM })
   .defaultResponses()
@@ -53,22 +52,18 @@ const BAD_ID = 'not-a-uuid';
 const RESET_DATA = '{}';
 const CLOSE_BLOCK = freezeDeep({ comments: [], event: REALTIME_EVENT.CLOSE, data: JSON.stringify({ code: ERROR_CODE.SESSION_REVOKED }) });
 
-// How far back a read of a stream looks from its cursor, with the config of the tests: the rows of a test are placed by it.
 const OVERLAP_MS = readReplayOverlapMs(createTestConfig());
 
-// The rows of a burst are made this far apart, and a row of a test comes this long before a moment it must precede.
 const STEP_MS = 1000;
 
 const REPLAY_MAX_ROWS = 3;
 const BURST_ROWS = 8;
 
-// A buffer that a few rows of a large title overflow, and one row of a short title does not.
 const MAX_BUFFERED_BYTES = 4096;
 const FILLER = 'x';
 const LARGE_TITLE = FILLER.repeat(MAX_BUFFERED_BYTES / 2);
 const LARGE_ROWS = 3;
 
-// An event the stream may hold alone, and not beside the retry hint an open writes before it.
 const FILLING_BYTES = MAX_BUFFERED_BYTES - 1;
 
 // Two events of one and a half high-water marks a stream has by default fill 75% of a buffer of four, and each passes
@@ -82,19 +77,14 @@ const WIDE_ROWS = 2;
 const TICK = '0.05s';
 const BEATS = 2;
 
-// A read by windowMs is a look of the catch-up: it is recorded apart from a read of a stream by "since".
 const LOOK = 'look';
 const FAULT_MESSAGE = 'A read of the feed failed';
 
-// Looks of the catch-up one after another at an even pace, and a row behind the window of a stream by half of it: a look
-// an interval after the last one that went through still reaches the row.
 const LOOKS = Object.freeze({ catchUpInterval: '0.2s', catchUpSpread: 0 });
 const BEHIND_WINDOW_MS = convertStringToMs(LOOKS.catchUpInterval) / 2;
 
-// A session the registry has found alive is asked again at the next check: a mark the test changes is read there.
 const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.001s' });
 
-// Below the close of the app, far above what a close that waits for nothing takes.
 const STREAM_CLOSE_TIMEOUT = '4s';
 
 const CLOSE_EXPIRED_MESSAGE = 'The close cut the connections that had not ended in time';
@@ -122,8 +112,6 @@ function listRows(rows, userId, since) {
     .toSorted(compareNewestFirst);
 }
 
-// Every read is recorded by name. A read of a name that "faults" counts throws once recorded, as many times as it counts:
-// Infinity until the test sets it back to 0.
 function recordRead({ calls, faults }, name) {
   calls.push(name);
 
@@ -136,8 +124,6 @@ function recordRead({ calls, faults }, name) {
   return true;
 }
 
-// The rows a test writes, read as the inbox reads its own: those of one user, the newest first, by the moment each was
-// made by the clock of the database.
 function createFeed(rows, reads, readNow) {
   return Object.freeze({
     event: REALTIME_EVENT.NOTIFICATION,
@@ -177,7 +163,6 @@ function createFeed(rows, reads, readNow) {
   });
 }
 
-// The clock of the database may run behind that of the process by lagMs.
 function createStubFeed({ lagMs = 0 } = {}) {
   const rows = [];
   const calls = [];
@@ -222,8 +207,6 @@ function declareStream(fastify, feed, { url = STREAM_URL, preHandler } = {}) {
   }, (request, reply) => openEventStream(request, reply, { feed, serialize }));
 }
 
-// Redis says every session is alive unless "marks" says otherwise, and the database is down: nothing but the stub feed
-// is read.
 async function openFeedApp(t, { lagMs, level = 'warn', ...sections } = {}) {
   const sink = createLogSink();
   const fastify = await buildOpenApp(t, { ...sections, logger: { level, stream: sink.stream } });
@@ -238,7 +221,6 @@ function createDevice(userId = uuidv7()) {
   return { userId, sid: uuidv7() };
 }
 
-// A mark of the fake Redis that counts the checks of the session that read it, and that a test changes on the way.
 function createCountedMark(sid) {
   const mark = { value: ALIVE_MARK, readCount: 0, marks: {} };
 
@@ -324,17 +306,14 @@ function resetOf(id) {
   };
 }
 
-// The block of a row as the stream writes it.
 function formatEvent(row) {
   return formatServerEvent({ id: row.id, event: REALTIME_EVENT.NOTIFICATION, data: serialize(toItem(row)) });
 }
 
-// A title of single-byte letters that makes the block of its row this many bytes: every id is as long as another.
 function makeTitleOfBytes(bytes) {
   return FILLER.repeat(bytes - Buffer.byteLength(formatEvent({ id: uuidv7(), title: '' })));
 }
 
-// As many rows as a stream sends in one go, woken together: each comes as an event of its own.
 async function sendBatch({ fastify, stub, reader }, userId) {
   const rows = Array.from({ length: REPLAY_MAX_ROWS }, () => stub.add(userId));
 
@@ -344,14 +323,12 @@ async function sendBatch({ fastify, stub, reader }, userId) {
   return rows;
 }
 
-// The hint of an open: reconnectDelay moved by up to reconnectSpread of itself either way.
 function readOpenRetryRange({ reconnectDelay, reconnectSpread }) {
   const delayMs = convertStringToMs(reconnectDelay);
 
   return [Math.round(delayMs * (1 - reconnectSpread)), Math.round(delayMs * (1 + reconnectSpread))];
 }
 
-// The hint of a close: reconnectDelay and up to closeReconnectWindow on top.
 function readCloseRetryRange({ reconnectDelay, closeReconnectWindow }) {
   const delayMs = convertStringToMs(reconnectDelay);
 
@@ -364,7 +341,6 @@ function assertRetry(block, [min, max]) {
   assert.ok(Number.isInteger(retryMs) && retryMs >= min && retryMs <= max, `the retry hint ${block.retry} is not within ${min}..${max} ms`);
 }
 
-// Every slot of the limiter of the hub taken until the test lets go: a read of a stream waits in its queue meanwhile.
 function holdLimiter(t, fastify) {
   const held = Promise.withResolvers();
 
@@ -446,8 +422,6 @@ describe('openEventStream: what a stream sends', () => {
     assert.deepEqual(reader.events(), [eventOf(later)]);
   });
 
-  // By the clock of the process, the window would start an overlap later: a row the page has read would come again, and
-  // one committed late would be skipped.
   test('a fresh connect places its window by the moment of the database, behind that of the process: a row the page has read does not come, and one committed after the open but made before it does', async (t) => {
     const { fastify, stub } = await openFeedApp(t, { lagMs: OVERLAP_MS });
     const device = createDevice();
@@ -738,7 +712,6 @@ describe('openEventStream: the session', () => {
 
     fastify.realtime.wake(device.userId);
     await waitFor(() => mark.readCount > readCount, 'the check of the pull');
-    // The pulls of a stream run one at a time: the check of the next one means the one before has ended.
     fastify.realtime.wake(device.userId);
     await waitFor(() => mark.readCount > readCount + 1, 'the check of the next pull');
 
@@ -780,8 +753,6 @@ describe('openEventStream: the session', () => {
 });
 
 describe('openEventStream: the catch-up', () => {
-  // A look that fails leaves the next one to look back from where the last one that went through began: the window of
-  // that one reaches past the window of a stream opened meanwhile.
   test('a row behind the window of a stream, though inside that of a look of the catch-up, is none the stream lacks: the look pulls nothing and writes no line of rows found', async (t) => {
     const { fastify, stub, sink } = await openFeedApp(t, { level: 'info', realtime: LOOKS });
     const device = createDevice();
@@ -798,7 +769,6 @@ describe('openEventStream: the catch-up', () => {
     const lookCount = countLooks(stub);
 
     stub.faults[LOOK] = 0;
-    // The looks run one at a time: the second one from here begins once the first, which has seen the stream, has ended.
     await waitFor(() => countLooks(stub) >= lookCount + 2, 'a look over the stream to end');
 
     assert.deepEqual(findLogLines(sink, CAUGHT_UP_MESSAGE), []);

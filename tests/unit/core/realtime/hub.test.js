@@ -27,7 +27,6 @@ const CONNECTION_METHODS = Object.freeze(['pull', 'beat', 'lacks', 'end', 'destr
 const MEMBER_REFUSED = 'A member of the hub requires a context, a closed promise and the methods beat, end, destroy, and no feed: a stream opens with hub.open()';
 const MEMBER_METHODS = Object.freeze(['beat', 'end', 'destroy']);
 
-// A delay that a Retry-After gives in whole seconds, rounded up, and caps that a few connections fill.
 const RECONNECT_DELAY = '2.5s';
 const RETRY_AFTER = '3';
 const SMALL_CAPS = Object.freeze({ maxConnections: 3, maxConnectionsPerUser: 2, reconnectDelay: RECONNECT_DELAY });
@@ -35,12 +34,10 @@ const SMALL_CAPS = Object.freeze({ maxConnections: 3, maxConnectionsPerUser: 2, 
 const REQUEST_ID = 'request-1';
 const OTHER_REQUEST_ID = 'request-2';
 
-// Timers that fire within a test: a beat or a look every 10 ms, the look on the dot.
 const FAST_BEAT = Object.freeze({ heartbeatInterval: '0.01s' });
 const FAST_LOOK = Object.freeze({ catchUpInterval: '0.01s', catchUpSpread: 0 });
 const HEARTBEAT_MS = convertStringToMs(FAST_BEAT.heartbeatInterval);
 
-// A look that never comes within a test: its timer stays pending until the close clears it.
 const LATE_LOOK = Object.freeze({ catchUpInterval: '1h', catchUpSpread: 0 });
 const LATE_LOOK_MS = convertStringToMs(LATE_LOOK.catchUpInterval);
 
@@ -48,22 +45,16 @@ const SHORT_CLOSE = Object.freeze({ closeTimeout: '0.05s' });
 
 const CLOCK_START_MS = 1_000_000;
 
-// The moments of three looks after start(): the first fails, the second goes through, the third follows the second.
 const FIRST_LOOK_AT_MS = 1000;
 const SECOND_LOOK_AT_MS = 3000;
 const THIRD_LOOK_AT_MS = 4000;
 
-// Thirty hints out of thousands of milliseconds: all of them equal would take a broken spread.
 const CLOSED_STREAM_COUNT = 30;
 
 const NEVER = new Promise(() => {});
 
-// The close of the hub waits for a connection that has left it until its closed settles: one a test takes out, or whose
-// end fails, has closed already, as a stream whose answer has ended.
 const SETTLED = Promise.resolve(true);
 
-// A hub as the plugin makes it, with a log the test reads. Its streams are opened in the context of a request by
-// default, whose lines carry the id of that request; the hub is started in the context of the app.
 function openHub(t, realtime = {}) {
   const sink = createLogSink();
   const config = createTestConfig({ realtime, logger: { level: 'debug', stream: sink.stream } });
@@ -86,8 +77,6 @@ function createFeed(t, findRecent = async () => []) {
   return { event: 'notification', findRecent: t.mock.fn(findRecent) };
 }
 
-// A stream as the hub sees it: what the hub calls is a spy, and an end or a cut closes it at once, as one whose
-// client reads. A test that holds the close gives a promise of its own.
 function createConnection(t, scope, {
   userId = uuidv7(),
   sid = uuidv7(),
@@ -136,7 +125,6 @@ function countCalls(connections, name) {
   return connections.map((connection) => connection[name].mock.callCount());
 }
 
-// Calls that each wait for the test to let them go, in the order they came.
 function createGates() {
   const gates = [];
 
@@ -157,7 +145,7 @@ function createGates() {
   return { enter, release };
 }
 
-// The clock the window of a look goes by. Timers go by their own.
+// Timers do not go by this clock.
 function mockClock(t) {
   const clock = { now: CLOCK_START_MS };
 
@@ -176,8 +164,6 @@ async function recordWhenSettled(events, name, promise) {
   return true;
 }
 
-// A member as the hub sees it, a socket: a connection with no feed. Its pull and lacks stay spies that a wake or a
-// catch-up must never call, and its closed never rejects, as the hub requires of a member.
 function createMember(t, scope, options) {
   const { feed, ...member } = createConnection(t, scope, options);
 
@@ -200,7 +186,6 @@ function countMemberCalls(member) {
   return MEMBER_METHODS.map((name) => member[name].mock.callCount());
 }
 
-// The refusals of the caps as a client gets them: the cap of a user tells when to come back, that of the process not.
 function isUserFull(error) {
   assertAppError(error, { code: ERROR_CODE.RATE_LIMIT_ERROR, statusCode: 429 });
   assert.deepEqual(error.headers, { [HEADER.RETRY_AFTER]: RETRY_AFTER });

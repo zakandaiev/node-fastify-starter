@@ -15,11 +15,9 @@ import addFormats from 'ajv-formats';
 
 const TEXT_PARTS = Object.freeze(['querystring', 'params', 'headers']);
 
-// A form sends every field as text, as a query string does.
 const FORM_MEDIA_TYPES = Object.freeze([MEDIA_TYPE.FORM_DATA, MEDIA_TYPE.FORM_URLENCODED]);
 
-// The options of the compiler of Fastify, with every error of a request instead of the first one:
-// the error formatter caps the list.
+// The options of the compiler of Fastify, plus allErrors: the error formatter caps the list.
 const TEXT_AJV_OPTIONS = Object.freeze({
   coerceTypes: 'array',
   useDefaults: true,
@@ -28,16 +26,15 @@ const TEXT_AJV_OPTIONS = Object.freeze({
   allErrors: true,
 });
 
-// JSON brings its own types. Coerced, null would become "" and false, and a number would pass for a string
-// and be compared to a text column as a number.
+// Coerced, null would become "" and false, and a number would pass for a string and be compared to a text column
+// as a number.
 const JSON_AJV_OPTIONS = Object.freeze({ ...TEXT_AJV_OPTIONS, coerceTypes: false });
 
 function isInternationalPhone(value) {
   return isPhone(value, { isInternational: true });
 }
 
-// The keywords and the formats every schema of the app may use: a route that brings a validator compiler
-// of its own has to give them to its instance of AJV.
+// A route that brings a validator compiler of its own has to give these to its instance of AJV.
 export function useSchemaKeywords(ajv) {
   if (!isFunction(ajv?.addKeyword) || !isFunction(ajv?.addFormat)) {
     throw new TypeError('useSchemaKeywords(ajv) requires an instance of AJV');
@@ -59,8 +56,7 @@ export function useSchemaKeywords(ajv) {
 }
 
 // The onRoute hook sees a route schema, not what its $ref points to, and a part that carries the $id of a shared
-// schema is compiled as that shared schema: so the shared ones get the gate and the guard here. Without
-// a length limit a shared schema is left ungated, not refused: it may serve a response only.
+// schema is compiled as that shared schema: so the shared ones get the gate and the guard here.
 function prepareSharedSchema(schema) {
   return addFiniteGuards(gateExpensiveKeywords(schema, { isStrict: false }));
 }
@@ -81,7 +77,6 @@ function isTextPart(httpPart, contentType) {
     : TEXT_PARTS.includes(httpPart);
 }
 
-// The factory Fastify calls with the shared schemas (fastify.addSchema) of a scope.
 export function buildValidator(externalSchemas = {}) {
   if (!isObject(externalSchemas)) {
     throw new TypeError('buildValidator(externalSchemas) requires the shared schemas of a scope as an object');

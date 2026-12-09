@@ -34,7 +34,6 @@ const PASSED_MESSAGE = 'Health check passed again';
 const SHORT_TIMEOUT = '0.3s';
 const SHORT_TIMEOUT_MS = 300;
 
-// No run of these tests comes near it.
 const PATIENT_TIMEOUT = '10s';
 
 const SLOW_MS = 60;
@@ -46,7 +45,6 @@ const TIMER_SLACK_MS = 400;
 // What a check of a real service waits on, a socket, keeps the process up: a check of the tests keeps it up by a timer.
 const KEEP_ALIVE_MS = 1000;
 
-// The text of a failure as a driver gives it: an address the answer of a probe must never carry.
 const FAILURE_TEXT = 'connect ECONNREFUSED 10.0.0.5:3306';
 
 const MEMORY_SECTION = 'memory';
@@ -68,8 +66,6 @@ function toCheck(name, check, { isCritical = false } = {}) {
   return { name, isCritical, check };
 }
 
-// A check whose every run waits until the test ends it: pass() and fail(error) end the last one. It keeps the signal
-// of each run, and every run left is passed after the test.
 function createDeferredCheck(t, name, { isCritical = false } = {}) {
   const runs = [];
 
@@ -99,7 +95,6 @@ function createDeferredCheck(t, name, { isCritical = false } = {}) {
   };
 }
 
-// A check that fails while "error" holds an error, and passes otherwise.
 function createSwitchedCheck(name, { isCritical = false } = {}) {
   const state = { error: null };
 
@@ -374,7 +369,6 @@ describe('isHealthPassing', () => {
   });
 });
 
-// The clients of a process, as the plugins and the worker make them, on the given env; connected when asked.
 async function openClients(t, env, { isConnected = false } = {}) {
   const opened = openLog();
   const config = createTestConfig({ env, redis: FAST_RECONNECT, logger: opened.config.logger });

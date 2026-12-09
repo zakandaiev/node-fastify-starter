@@ -15,10 +15,9 @@ import fp from 'fastify-plugin';
 const HANDLER_FAILED_MESSAGE = 'A socket failed to open';
 const SOCKET_ERROR_MESSAGE = 'A socket closed on an error';
 
-// Node gives a request to the listeners of "upgrade" by this test. By default any Upgrade header goes there, and ws
-// answers an h2c GET or a POST with its own raw 400 or 405; once the close has taken the listener away, nothing would.
-// Behind an answer still under way on its connection, the plugin could not take the socket and nobody would answer:
-// such an upgrade is served as a plain request, after that answer.
+// By default Node hands any Upgrade header to the "upgrade" listeners: ws answers an h2c GET or a POST with its own raw
+// 400 or 405, and once the close has taken the listener away, nothing would. Behind an answer still under way on its
+// connection the plugin could not take the socket: such an upgrade is served as a plain request, after that answer.
 function shouldUpgrade(request) {
   // eslint-disable-next-line no-underscore-dangle -- Node shows the response in flight of a socket in no other way
   return isWebSocketUpgrade(request) && this.listenerCount('upgrade') > 0 && !request.socket._httpMessage;

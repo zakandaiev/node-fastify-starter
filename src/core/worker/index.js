@@ -24,8 +24,6 @@ const DRAINED_MESSAGE = 'Outbox rows processed';
 const DRAIN_FAILED_MESSAGE = 'A drain of the worker failed: the next wake or poll tries again';
 const CACHE_RETRY_FAILED_MESSAGE = 'The failed bumps of the cache could not be retried: the next retry tries again';
 
-// For the entrypoint as well, before it connects: a setting nobody can read, or a task type without its handler, must
-// stop the worker at its start.
 export function assertWorkerConfig(config, { taskHandlers = TASK_HANDLERS } = {}) {
   if (!isObject(config?.worker) || !isObject(config?.notification) || !isObject(config?.db)) {
     throw new TypeError('assertWorkerConfig(config) requires the result of createConfig()');
@@ -99,9 +97,8 @@ async function runDrain(state, { queue, drain }) {
   }
 }
 
-// One round at a time, so a drain never runs beside itself. A wake that comes during a round gives one more round:
-// rows committed after the claim of this one would wait for the poll otherwise. Each round is a promise of its own,
-// not a link of a chain that grows for as long as wakes keep coming.
+// A wake that comes during a round gives one more round: rows committed after the claim of this one would wait for the
+// poll otherwise. Each round is a promise of its own, not a link of a chain that grows for as long as wakes keep coming.
 function startRound(state) {
   if (state.isStopped) {
     return false;
@@ -136,8 +133,6 @@ function finishRound(state) {
   return true;
 }
 
-// A drain takes one claim: a claim that came back full gives one more round at once, so the rest of its queue goes
-// after the other queue has had its turn, not after the poll.
 async function runRound(state) {
   const fullness = await mapSeries(state.drains, (entry) => runDrain(state, entry));
 
@@ -185,8 +180,7 @@ function createTimers(context) {
   ];
 }
 
-// The rows of a claim that were not tried yet go back at once, not when the lease ends: the drain sees the abort before
-// its next row. What is under way ends first, so nothing starts alerts once the clients close behind the stop.
+// What is under way ends first, so nothing starts alerts once the clients close behind the stop.
 async function stopOnce(state) {
   state.isStopped = true;
   state.controller.abort();
@@ -223,7 +217,6 @@ function start(context, options) {
     stopping: null,
   };
 
-  // A wake is lost while Redis is down: the poll picks its rows up.
   state.unsubscribe = context.redis
     ? context.redis.subscribe(WAKE_CHANNEL, () => startRound(state))
     : null;
@@ -233,8 +226,6 @@ function start(context, options) {
   return Object.freeze({ stop: () => stop(state) });
 }
 
-// The loop of the outbox: a round of the drains at the start, on every wake and after each poll interval, and the timer
-// of the failed bumps of the cache. Everything runs in the context it is given.
 export function startWorker(context, { taskHandlers = TASK_HANDLERS } = {}) {
   if (!isObject(context) || !isObject(context.config) || !context.db) {
     throw new TypeError('startWorker(context, { taskHandlers }) requires the context of the worker, with its database');

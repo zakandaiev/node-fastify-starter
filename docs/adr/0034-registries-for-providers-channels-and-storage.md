@@ -18,7 +18,8 @@ these must not change the code that uses them.
 - A provider or a channel is on when its settings are there, and several may be on at once; the `web` channel of
   notifications always is. The storage is the driver `config.upload.storage.driver` names (`local`, or `s3` once a
   bucket is set).
-- What a module adds takes the same shape: `NOTIFICATION_TEMPLATES`, `TASK_HANDLERS`, `JOB_HANDLERS`, `HEALTH_CHECK`.
+- What a module adds takes the same shape: `NOTIFICATION_TEMPLATES`, `TASK_HANDLERS`, `JOB_HANDLERS` (a module's
+  handlers join them in `src/modules/handlers.js`), `HEALTH_CHECK`.
 
 ## Consequences
 

@@ -172,7 +172,6 @@ describe('uuidv7', () => {
     assertAscending(ids);
     assert.equal(new Set(ids).size, ids.length);
     assert.equal(uuidTimestamp(ids[0]), start);
-    // A millisecond holds 2049 to 4096 ids, so 20000 of them take 5 to 10 milliseconds.
     assert.ok(ahead >= 4 && ahead <= 9, `20000 ids took ${ahead + 1} milliseconds`);
     assert.equal(reseeds.length, ahead);
     assert.ok(new Set(reseeds).size > 1, `every overflow restarted the counter from ${reseeds[0]}`);
@@ -192,7 +191,6 @@ describe('uuidv7', () => {
 
   test('keeps counting at a timestamp that ran ahead until the clock passes it', (t) => {
     const start = mockClock(t);
-    // One id more than a millisecond can hold, and too few to fill the next one as well.
     const last = generate(COUNTER_MAX + 2).at(-1);
 
     assert.equal(uuidTimestamp(last), start + 1);

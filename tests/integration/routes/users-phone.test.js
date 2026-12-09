@@ -80,13 +80,11 @@ const PHONE_URL = `${ME_URL}/phone`;
 const CODE_URL = `${PHONE_URL}/code`;
 const PHONE_OPERATIONS = Object.freeze([`DELETE ${PHONE_URL}`, `GET ${CODE_URL}`, `POST ${CODE_URL}`, `PUT ${PHONE_URL}`]);
 
-// The dedup key sendVerificationCode() of src/core/verification/index.js gives the message of a code: this, then its id.
 const CODE_KEY_PREFIX = 'verification-code:';
 
 const CODE_REGEXP = new RegExp(`^[0-9]{${VERIFICATION_CODE_LENGTH}}$`);
 const DIGITS = 10;
 
-// A code of the right form for a request that never reaches a live code.
 const ANY_CODE = '012345';
 
 // inject() comes from loopback, an internal request no limiter counts: the client is named in X-Forwarded-For.
@@ -98,11 +96,8 @@ const CLOCK_TOLERANCE_SECONDS = 5;
 
 const MINUTE_MS = convertStringToMs('1m');
 
-// Far past the cooldown and far within the day the caps count.
 const AGE_SECONDS = convertStringToSeconds('1h');
 
-// A mobile number of the country of config.notification.sms.callingCodes, of its own for each test, and one of the
-// United States, a country the list leaves out unless a test names it.
 const INTERNATIONAL_PREFIX = '+';
 const TRUNK_PREFIX = '0';
 const COUNTRY_CODE = '380';
@@ -112,7 +107,6 @@ const FOREIGN_CALLING_CODE = '1';
 const FOREIGN_NUMBER = '+12025550123';
 const TYPED_FOREIGN_NUMBER = '+1 (202) 555-0123';
 
-// How people write a number: " +380 (67) 123-45-67 ".
 const NUMBER_PARTS_REGEXP = /^(\+\d{3})(\d{2})(\d{3})(\d{2})(\d{2})$/;
 const TYPED_NUMBER = ' $1 ($2) $3-$4-$5 ';
 
@@ -124,7 +118,6 @@ const STATE_FIELDS = Object.freeze(['attemptsLeft', 'delivery', 'expiresIn', 're
 const PHONE_FIELDS = Object.freeze(['phone', 'phoneVerifiedAt']);
 const NO_PHONE = Object.freeze({ phone: null, phoneVerifiedAt: null });
 
-// What the SMS of a code may have become, the reports of its provider among it, and what GET tells of it.
 const DELIVERIES = Object.freeze([
   [{ status: OUTBOX_STATUS.PENDING, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.PENDING],
   [{ status: OUTBOX_STATUS.PROCESSING, isDelivered: false, isUndelivered: false }, DELIVERY_STATE.PENDING],
@@ -142,7 +135,6 @@ const LIVE_CODE_SQL = `
 `;
 const CODES_SQL = 'SELECT used_at FROM verification_codes WHERE user_id = :userId ORDER BY created_at, id';
 
-// The codes the other tests of this file have sent count toward the cap of all users: a test sets it one above them.
 const PHONE_CODES_COUNT_SQL = 'SELECT COUNT(*) AS count FROM verification_codes WHERE contact_type = :contactType';
 
 const DAY_SECONDS = convertStringToSeconds('1d');
@@ -160,7 +152,6 @@ const HOLDERS_SQL = 'SELECT id FROM users WHERE phone = :phone ORDER BY id';
 const AGE_CODES_SQL = 'UPDATE verification_codes SET created_at = created_at - INTERVAL :ageSeconds SECOND WHERE user_id = :userId';
 const EXPIRE_CODES_SQL = 'UPDATE verification_codes SET expires_at = CURRENT_TIMESTAMP(3) - INTERVAL :ageSeconds SECOND WHERE user_id = :userId';
 
-// The rows the routes write: a refused request leaves each of them as it was.
 const STATE_SQL = Object.freeze([
   'SELECT * FROM users ORDER BY id',
   'SELECT * FROM audit_logs ORDER BY id',
@@ -168,7 +159,6 @@ const STATE_SQL = Object.freeze([
   'SELECT * FROM verification_codes ORDER BY id',
 ]);
 
-// The SMS channel on, its providers at a receiver of the test: no worker runs here, so a code stays in its row.
 async function openPhoneApp(t, { sms, ...sections } = {}) {
   const receiver = await createSmsReceiver(t);
 
@@ -229,7 +219,6 @@ async function readMessageState(fastify, codeId) {
   return { status: row.status, lastError: row.last_error, hasSecret: Object.hasOwn(row.payload, 'secret') };
 }
 
-// No answer carries the code: it is read from its SMS, which no worker has sent.
 async function readSentCode(fastify, userId) {
   const live = await readLiveCode(fastify, userId);
   const [message] = await readAppRows(fastify, MESSAGE_SQL, { dedupKey: toMessageKey(live.id) });
@@ -245,7 +234,6 @@ async function sendCode(fastify, device, phone) {
   return { response, code: await readSentCode(fastify, device.userId) };
 }
 
-// A code of the right form that is not the one sent: its last digit moved by one.
 function toWrongCode(code) {
   return `${code.slice(0, -1)}${(Number(code.at(-1)) + 1) % DIGITS}`;
 }
@@ -299,7 +287,6 @@ function assertIssued(response, config) {
   return data;
 }
 
-// Of a code sent a moment ago: one sent earlier has less of its cooldown and of its life left.
 function assertCodeState(response, config, { attemptsLeft = config.verification.maxAttempts, delivery = DELIVERY_STATE.PENDING } = {}) {
   const data = readData(response);
 

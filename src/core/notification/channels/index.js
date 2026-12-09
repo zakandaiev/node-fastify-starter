@@ -6,9 +6,6 @@ import { webChannel } from '#core/notification/channels/web.js';
 import { NOTIFICATION_CHANNEL } from '#enums/notification-channel.js';
 import { isFunction, isString } from '#utils/type.js';
 
-// A channel without isSendable() sends to every address it reads; one without markRefused() keeps no undeliverable mark
-// of its contact, and one without markDelivered() clears none by a delivery; isAddressNamed lets the notice of a mark name
-// the refused address. Another channel is one more record here.
 export const NOTIFICATION_CHANNELS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: webChannel,
   [NOTIFICATION_CHANNEL.EMAIL]: emailChannel,

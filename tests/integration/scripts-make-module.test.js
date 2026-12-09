@@ -9,8 +9,7 @@ const skip = reportSkip('integration tests on the local services', await getServ
 
 const MAKE_MODULE = 'scripts/make-module.js';
 
-// A name no project is likely to give a module of its own: the copy is of the project as it is. Two words: a template that
-// takes one form of the name for another shows.
+// A name no project is likely to give a module of its own: the copy is of the project as it is.
 const MODULE = 'scaffold-samples';
 
 const GENERATED_TESTS = Object.freeze([
@@ -19,17 +18,23 @@ const GENERATED_TESTS = Object.freeze([
   'tests/integration/modules/scaffold-samples.test.js',
 ]);
 
-// The list the module joins without a patch: it holds TABLE and TABLE_DEPENDENTS to the tables and the foreign keys.
-const TABLE_TEST = 'tests/integration/enums/table.test.js';
+const STARTER_TESTS = Object.freeze([
+  'tests/unit/enums/table.test.js',
+  'tests/integration/enums/table.test.js',
+  'tests/integration/migrations.test.js',
+  'tests/integration/schemas/entity.test.js',
+  'tests/integration/core/cache.test.js',
+  'tests/integration/core/db/helper-cache.test.js',
+  'tests/integration/core/db/query-cache.test.js',
+]);
 
 const WRITTEN_LINE_REGEXP = /^✅ Module (?:created|changed): (.+)$/gm;
 const SUCCESS_LINE_REGEXP = /^🎉 Module succeeded: /m;
 const SCRIPT_EXTENSION = '.js';
 const TEST_FILE_SUFFIX = '.test.js';
-const WRITTEN_COUNT = 18;
+const WRITTEN_COUNT = 11;
 
-// Two files at a time: each makes a database and migrates it, and many at once would stop the relay of the database port
-// on Windows.
+// Each file makes a database and migrates it: many at once would stop the relay of the database port on Windows.
 const NESTED_CONCURRENCY = 2;
 const NESTED_TEST_TIMEOUT_MS = 120_000;
 const NESTED_RUN_TIMEOUT_MS = 240_000;
@@ -44,7 +49,7 @@ function readSummary(stdout, name) {
 }
 
 describe('make:module in a copy of the project', { skip }, () => {
-  test('makes a module that lint passes and whose tests pass, together with the tests of each list it joins and of TABLE: a template that falls behind what they check fails here', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  test('makes a module that lint passes and whose tests pass, together with the tests of the starter that read what a new table joins: a template that falls behind what they check, or such a test that a new table breaks, fails here', { timeout: TEST_TIMEOUT_MS }, async (t) => {
     const root = await createProjectCopy(t, formatServiceTestEnvFile());
     const made = await runNode(MAKE_MODULE, { root, cwd: root, args: [MODULE] });
     const written = [...made.stdout.matchAll(WRITTEN_LINE_REGEXP)].map(([, path]) => path);
@@ -58,7 +63,7 @@ describe('make:module in a copy of the project', { skip }, () => {
 
     assert.deepEqual(describeMessages(lintResults), []);
 
-    const testFiles = [...written.filter((path) => path.endsWith(TEST_FILE_SUFFIX)), TABLE_TEST];
+    const testFiles = [...written.filter((path) => path.endsWith(TEST_FILE_SUFFIX)), ...STARTER_TESTS];
     const run = await runNodeTests(testFiles, {
       cwd: root,
       timeoutMs: NESTED_RUN_TIMEOUT_MS,

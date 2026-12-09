@@ -66,7 +66,6 @@ function getJwt() {
   return jwt;
 }
 
-// Anything but an error of the token is a bug of this code, and is not answered as a token nobody can use.
 function checkIn(space, token) {
   try {
     return { claims: space.verify(token), isForeign: false };
@@ -99,7 +98,6 @@ function hasSubject(claims, type) {
   return claims?.tokenType === type && isUuid(claims.sub) && isUuid(claims.sid);
 }
 
-// Null for whatever is not a live access token of this app: total for any text a client sends.
 export function verifyAccessToken(token) {
   const claims = readClaims(TOKEN_TYPE.ACCESS, token);
 
@@ -116,9 +114,8 @@ export function verifyRefreshToken(token) {
     : null;
 }
 
-// The one place a request gives its access token, for the guard and for the limiter. A Bearer header is the token of
-// its request, also when nobody can use it: the cookie is not read then. A header of another scheme is not for us,
-// such as the Basic one of a proxy before a stage.
+// A Bearer header is the token of its request, also when nobody can use it: the cookie is not read then. A header of
+// another scheme is not for us, such as the Basic one of a proxy before a stage.
 export function readAccessToken(request) {
   const authorization = request.headers[HEADER.AUTHORIZATION];
 
@@ -127,8 +124,6 @@ export function readAccessToken(request) {
     : readCookie(request.headers[HEADER.COOKIE], COOKIE.ACCESS_TOKEN);
 }
 
-// The cookie alone, never a header: the refresh route of a native app takes its token from the body, and no other route
-// takes one from there.
 export function readRefreshToken(request) {
   return readCookie(request.headers[HEADER.COOKIE], COOKIE.REFRESH_TOKEN);
 }
@@ -140,7 +135,6 @@ function readTtls(startedAt, issuedAt) {
   return { accessTtl: Math.min(accessTtl, ownRefreshTtl), refreshTtl: ownRefreshTtl };
 }
 
-// Less than a second left of the longest life a session may have: a token of it would be born dead.
 export function isAtMaxAge(startedAt) {
   return readTtls(startedAt, toUnixSeconds(nowUtc())).refreshTtl < TTL_MIN;
 }

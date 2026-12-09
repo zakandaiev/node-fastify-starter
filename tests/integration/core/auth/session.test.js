@@ -55,7 +55,6 @@ const testRedis = await createTestRedis();
 const testDb = await createTestDb();
 const { up } = bindMigrator(testDb);
 
-// One connection that is not of the app: what it reads is what is committed.
 const observer = testDb.skip
   ? null
   : testDb.open({ db: { connectionLimit: 1 } });
@@ -65,10 +64,8 @@ const CONNECTION_LIMIT = 4;
 // The server counts the wait for a lock in whole seconds.
 const LOCK_WAIT = Object.freeze({ lockWaitTimeout: '1s' });
 
-// No command gives up before the test lets Redis answer.
 const PATIENT = Object.freeze({ commandTimeout: '10s', socketTimeout: '10s' });
 
-// Not the client of the sign-ins: a refresh then changes every column it may.
 const REQUEST = Object.freeze({ headers: Object.freeze({ [HEADER.USER_AGENT]: 'session-refresh-agent' }), ip: '198.51.100.23' });
 
 const USER_AGENT_COLUMN_LENGTH = 255;
@@ -80,7 +77,6 @@ const FAR_AWAY = parseStrictUtc('2099-01-01T00:00:00.000Z');
 
 const TTL_SLACK_SECONDS = 5;
 
-// A refresh that runs beside the end of its session either comes first or is refused.
 const ROTATED = 'rotated';
 const REFRESH_OUTCOMES = Object.freeze([ROTATED, ERROR_CODE.AUTHENTICATION_ERROR, ERROR_CODE.SESSION_REVOKED]);
 
@@ -90,7 +86,6 @@ const SIGN_INS_AT_ONCE = 5;
 const NEW_USERS_AT_ONCE = 4;
 const ROUNDS = 5;
 
-// A call that must settle and does not is a test that never ends: the limit turns it into a failure.
 const HANG_TIMEOUT_MS = 10_000;
 
 const READ_COMMITTED = Object.freeze({ isolation: ISOLATION_LEVEL.READ_COMMITTED });
@@ -171,7 +166,6 @@ function listIds(rows) {
   return rows.map((row) => row.id).toSorted();
 }
 
-// By the rows alone: an expired session that nobody has ended is "live" here.
 async function readSids(userId) {
   const rows = await readUserRows(userId);
 
@@ -209,7 +203,6 @@ function insertIdle(userId, days, year) {
   return mapSeries(days, (day) => insertSession(userId, { rotatedAt: dayOf(day, year) }));
 }
 
-// As many sessions as the limit allows, the longest idle first. That one has been made by a sign-in, with its mark.
 async function fillUp(fastify, userId) {
   const { sid: first } = await signIn(fastify, { userId });
 
@@ -290,15 +283,12 @@ async function settle(promise) {
   return outcome;
 }
 
-// Resolves once a statement with this text in it waits for a row of another transaction. A call that has ended before
-// fails the test with what it has ended with.
 async function catchAtRow(running, text) {
   const caught = await Promise.race([settle(running), waitForBlockedSessions(observer, text, 1)]);
 
   assert.ok(Array.isArray(caught), `The call did not wait for a row: ${inspect(caught)}`);
 }
 
-// A sign-in on its way: it holds the row of its user, and has made no session until it is told to go on.
 async function startSignIn(t, fastify, userId) {
   const locked = Promise.withResolvers();
   const released = Promise.withResolvers();
@@ -339,8 +329,6 @@ async function assertLevelRefused(fastify, call) {
   });
 }
 
-// The process refuses the session from the moment the call turns to Redis: a call that does not wait for Redis has
-// resolved by the time that shows.
 async function assertWaitsForRedis(t, end) {
   const proxy = await createTcpProxy(t, getServiceAddress('redis'));
   const slow = await openApp(t, { env: proxy.env, redis: PATIENT, auth: LONG_MEMORY });

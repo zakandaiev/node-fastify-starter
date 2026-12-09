@@ -10,9 +10,8 @@ function isAllowedOrigin(request, origin) {
     || request.routeOptions.config?.[CROSS_SITE_ORIGINS_CONFIG]?.includes(origin) === true;
 }
 
-// Every mutating request and every WebSocket upgrade, a GET any page may open with the cookies of its user, whatever
-// its path: the router matches the decoded path, and a condition on "/api" would let "/%61pi/..." through. One without
-// Origin and Referer is let through: only a browser can be made to send the cookies of its user, and it sends Origin.
+// An upgrade is a GET any page may open with the cookies of its user. Whatever the path: the router matches the decoded
+// path, and a condition on "/api" would let "/%61pi/..." through.
 async function refuseForeignOrigin(request) {
   if (!MUTATING_METHODS.includes(request.method) && !isWebSocketUpgrade(request)) {
     return false;

@@ -72,8 +72,6 @@ const TEAMS = Object.freeze({
   '0003_teams.down.sql': 'DROP TABLE teams;\n',
 });
 
-// Another migration under the number of USERS, as a second branch would have made it, and the same one under
-// a number that is free.
 const ACCOUNTS = Object.freeze({
   '0001_accounts.up.sql': 'CREATE TABLE accounts (id INT PRIMARY KEY);\n',
   '0001_accounts.down.sql': 'DROP TABLE accounts;\n',
@@ -83,7 +81,6 @@ const RENUMBERED_ACCOUNTS = Object.freeze({
   '0002_accounts.down.sql': ACCOUNTS['0001_accounts.down.sql'],
 });
 
-// Fails on its second statement, with the table of its first one already in the database.
 const BROKEN = Object.freeze({
   '0004_broken.up.sql': 'CREATE TABLE halves (id INT PRIMARY KEY);\nCREATE TABLE halves (id INT);\nCREATE TABLE wholes (id INT PRIMARY KEY);\n',
 });
@@ -93,8 +90,6 @@ const REPAIRED = Object.freeze({
 
 const LATER = Object.freeze({ '0005_later.up.sql': 'CREATE TABLE later (id INT PRIMARY KEY);\n' });
 
-// Two texts the lexer cannot read, each quoted in the refusal with a line break inside the piece: a dump opens
-// with a comment the server would run, and the only quote of the other text is never closed.
 const DUMPED = Object.freeze({
   '0002_notes.up.sql': '/*!40101 SET NAMES utf8mb4 */;\nCREATE TABLE notes (id INT PRIMARY KEY);\n',
 });
@@ -102,7 +97,6 @@ const UNCLOSED = Object.freeze({
   '0002_notes.up.sql': "CREATE TABLE notes (id INT PRIMARY KEY, body VARCHAR(100));\nINSERT INTO notes (id, body) VALUES (1, 'never closed);\nINSERT INTO notes (id, body) VALUES (2, NULL);\n",
 });
 
-// The typo stands on the third line of the second statement: the server quotes the rest of that statement.
 const MISSPELLED = Object.freeze({
   '0002_drafts.up.sql': 'CREATE TABLE drafts (id INT PRIMARY KEY);\nCREATE TABLE draft_notes (\n  id INT PRIMARY KEY,\n  body VARCHAR(100) NOT NUL,\n  draft_id INT NOT NULL\n);\n',
 });
@@ -124,8 +118,6 @@ const SET_COMMAND = 'SET';
 const VERSIONS_MOVED = 'every version moved';
 const VERSIONS_KEPT = 'no version moved';
 
-// Writes a row, then sleeps far longer than a test may run: a run caught there ends by its signal, or the test fails
-// on its limit.
 const SLEEP_MARK = 'awaits_the_signal';
 const SLEEPING = Object.freeze({
   '0002_sleeping.up.sql': `INSERT INTO users (id, email) VALUES (1, 'first@example.com');\nSELECT SLEEP(60) AS ${SLEEP_MARK};\n`,
@@ -140,7 +132,6 @@ const FAILED_TITLE = 'Migration failed';
 const WAITING_LINE = '⏳ Migration waiting: another migrator holds the lock of the database';
 const LOCK_WAITERS_SQL = "SELECT id FROM information_schema.processlist WHERE db = :database AND state = 'User lock'";
 
-// A cache Redis that is down, waited for a short while: a run waits for it as long as its connectTimeout.
 const CACHE_REDIS_DOWN = Object.freeze({
   env: { APP_CACHE_REDIS_HOST: REDIS_DOWN_ENV.APP_REDIS_HOST, APP_CACHE_REDIS_PORT: REDIS_DOWN_ENV.APP_REDIS_PORT },
   redis: { connectTimeout: '0.5s' },
@@ -149,11 +140,8 @@ const CACHE_REDIS_DOWN = Object.freeze({
 const testDb = await createTestDb();
 const testRedis = await createTestRedis();
 
-// A run that changes the database bumps the versions of its tables in Redis, and one that could not says so in a line.
 const skip = testDb.skip || testRedis.skip;
 
-// The first line of every run that goes to a database: where it is going. "env" is what the run was given
-// beside the environment of this file.
 function target(label, env = {}) {
   const {
     APP_DATABASE_USER: user,
@@ -171,14 +159,10 @@ function target(label, env = {}) {
   });
 }
 
-// What differs from run to run is taken out of a line: the moment and the duration.
 function normalize(line) {
   return line.replace(TIME_REGEXP, '<time>').replace(DURATION_REGEXP, 'N ms');
 }
 
-// The script in this process: the code it would exit with and the lines it prints. "pool" gives the config
-// the run reads, "lines" is given by a test that looks at them while the run goes on, "isExact" by one that
-// compares the moment and the duration too.
 async function migrate(args, {
   directory, pool = testDb, lines = [], isExact = false,
 } = {}) {
@@ -192,19 +176,24 @@ async function migrate(args, {
   return { code, lines };
 }
 
-// The script as npm runs it, on the migrations of the repository.
 async function migrateAsProcess(t, args, { env = {}, systemEnv } = {}) {
   const { code, stdout, stderr } = await runMigrateProcess(t, { ...testDb.env, ...env }, args, systemEnv);
 
   return { code, lines: stdout.trimEnd().split(LINE_BREAK).map((line) => normalize(line)), stderr };
 }
 
-// The two lines a run prints for each file, the duration normalized; "ids" as 0001_users.
 function describeFiles(label, ids, direction) {
   return ids.flatMap((id) => [`⏳ ${label} started: ${id}.${direction}.sql`, `✅ ${label} finished: ${id}.${direction}.sql (N ms)`]);
 }
 
-// The files a directory of migrations holds, named as writeMigrationFiles() takes them: a seed with its folder.
+function describeSeedCount(direction) {
+  const total = REPOSITORY_SEEDS.length;
+
+  return total === 1
+    ? `${total} ${direction} seed`
+    : `${total} ${direction} seeds`;
+}
+
 async function listFiles(directory) {
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
 
@@ -218,26 +207,20 @@ function toIsoTime(moment) {
   return `${moment.slice(0, -EXTRA_TIME_DIGITS)}Z`;
 }
 
-// What every run is refused with while the row of BROKEN is dirty; "upSql" is the text of its up file then.
 function describeDirty(upSql) {
   return `❌ Migration failed: ${describeDirtyRefusal({ id: '0004_broken', version: 4, checksum: sha256(upSql) })}`;
 }
 
-// A file that stops after its first statement until the gate opens: a run caught in the middle of a file,
-// with the table of that file created and its row marked.
 function createHeldFiles(gate) {
   return { '0002_held.up.sql': `CREATE TABLE held (id INT PRIMARY KEY);\n${gate.statement};\n` };
 }
 
-// The sessions whose database is the one of this file: those of its pools and, while it runs, of the script.
 async function listSessionIds() {
   const rows = await testDb.readRows('SELECT id FROM information_schema.processlist WHERE db = :database', { database: testDb.name });
 
   return rows.map((row) => row.id);
 }
 
-// Resolves once that database has no session beside the "known" ones: what a run has opened is closed. A session
-// the script forgot would keep its process from exiting.
 function waitForSessionsToLeave(known) {
   return waitFor(
     async () => (await listSessionIds()).every((id) => known.includes(id)),
@@ -249,7 +232,6 @@ function toVersionKey(prefix, table) {
   return `${prefix}${TABLE_VERSION_NAMESPACE}${table}`;
 }
 
-// The version of every table the cache keeps under the prefix, null for a table that has none.
 async function readTableVersions(prefix = testRedis.keyPrefix) {
   const values = await testRedis.admin.mget(TABLES.map((table) => toVersionKey(prefix, table)));
 
@@ -266,7 +248,6 @@ function describeVersionChange(before, after) {
     : `some versions moved: ${JSON.stringify({ before, after })}`;
 }
 
-// Each run in turn, with what it ended with and what it did to the versions of the tables, beside its arguments.
 function trackVersions(runs, options) {
   return mapSeries(runs, async (args) => {
     const before = await readTableVersions();
@@ -276,17 +257,14 @@ function trackVersions(runs, options) {
   });
 }
 
-// The line of a run whose bump of the table versions the "client" did not take, named as the script names it.
 function describeStaleCache(label, client) {
   return `⚠️ ${label} cache not invalidated: ${client} did not take the new versions of the tables: the cache serves what it held before the run until each entry's TTL ends (${testDb.config.cache.defaultTtl} unless the query set its own)`;
 }
 
-// The keys a fake Redis was asked to set, each once.
 function readSetKeys(fake) {
   return unique(fake.commands.filter(([name]) => name.toUpperCase() === SET_COMMAND).map(([, key]) => key)).toSorted();
 }
 
-// What the alerts a receiver got say: the title and the message of the error of each.
 function readAlerts(receiver) {
   return receiver.requests.map((request) => [request.body.title, readBlock(request.body, 'Error').message]);
 }
@@ -1285,7 +1263,7 @@ describe('migrate: as a process', { skip }, () => {
     });
     assert.deepEqual(seedUp, {
       code: 0,
-      lines: [target('Seed'), ...describeFiles('Seed', REPOSITORY_SEEDS, 'up'), '🎉 Seed succeeded: 1 up seed done'],
+      lines: [target('Seed'), ...describeFiles('Seed', REPOSITORY_SEEDS, 'up'), `🎉 Seed succeeded: ${describeSeedCount('up')} done`],
       stderr: '',
     });
     assert.deepEqual(verify, {
@@ -1299,7 +1277,7 @@ describe('migrate: as a process', { skip }, () => {
     });
     assert.deepEqual(seedDown, {
       code: 0,
-      lines: [target('Seed'), ...describeFiles('Seed', REPOSITORY_SEEDS, 'down'), '🎉 Seed succeeded: 1 down seed done'],
+      lines: [target('Seed'), ...describeFiles('Seed', REPOSITORY_SEEDS.toReversed(), 'down'), `🎉 Seed succeeded: ${describeSeedCount('down')} done`],
       stderr: '',
     });
     assert.deepEqual(down, {

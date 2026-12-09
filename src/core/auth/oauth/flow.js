@@ -29,13 +29,11 @@ const MODE = Object.freeze({
   NATIVE: 'native',
 });
 
-// Neither base64url nor a UUID holds a dot. A link names its session in a fourth part, a native sign-in the code
-// challenge of its app.
+// Neither base64url nor a UUID holds a dot.
 const STATE_SEPARATOR = '.';
 const LOGIN_PART_COUNT = 3;
 const BOUND_PART_COUNT = 4;
 
-// The cookie of a posted name: the state of the form it came with, and the name as JSON in base64url.
 const NAME_PART_COUNT = 2;
 const NAME_KEYS = Object.freeze(['firstName', 'lastName']);
 
@@ -69,7 +67,6 @@ function isInSection(path, section) {
     return true;
   }
 
-  // "/auth/" names the same section as "/auth".
   const ownSegments = sectionSegments.at(-1) === ''
     ? sectionSegments.slice(0, -1)
     : sectionSegments;
@@ -77,12 +74,10 @@ function isInSection(path, section) {
   return ownSegments.every((segment, index) => segments[index] === segment);
 }
 
-// After the sign-in a target inside its own pages would end the session again or come back to the sign-in.
 export function isAllowedTarget(target, config) {
   return isSafeRedirectPath(target) && !isInSection(target, config.oauth.signInSection);
 }
 
-// A native sign-in hands its code to a deep link of config.oauth.native alone, spelled exactly as it is written there.
 // Total for any value: a query its schema has refused is read too.
 export function isNativeTarget(target, config) {
   return isString(target) && config.oauth.native.redirectUris.includes(target);
@@ -114,9 +109,6 @@ function isMode({ sid, codeChallenge }) {
   return codeChallenge === null || isToken(codeChallenge);
 }
 
-// For the start of a sign-in, on the path of its callback alone: a browser sends them nowhere else. A sign-in or a link
-// without a target that is allowed clears the one of an earlier attempt, so that it does not outlive that attempt; a
-// native sign-in carries the deep link its handler has checked.
 export function setFlowCookies(reply, {
   path,
   state,
@@ -213,8 +205,6 @@ function readTarget(value, flow, config) {
     : toNativeTarget(target, config);
 }
 
-// Null without a flow that parses, and for a native one without the deep link it started with: its code would have
-// nowhere to go. A target that does not parse leaves a sign-in or a link without one.
 export function readFlowCookies(request) {
   const header = request.headers[HEADER.COOKIE];
   const flow = parseState(readCookie(header, COOKIE.OAUTH_STATE));
@@ -230,8 +220,7 @@ export function readFlowCookies(request) {
     : { ...flow, target };
 }
 
-// For the POST a provider answers with: the GET it is sent on to takes the name, the browser being the one the POST came
-// through. The state of that POST binds it: a name another page posted never reaches the flow of this browser.
+// The state of the POST binds the name: a name another page posted never reaches the flow of this browser.
 export function setPostedNameCookie(reply, { path, state, name } = {}) {
   if (!isNonEmptyString(path) || !(name === null || isObject(name))) {
     throw new TypeError('setPostedNameCookie(reply, { path, state, name }) requires the path of the callback and the name readFormName() gave');
@@ -277,7 +266,7 @@ function readPostedName(value, state) {
 }
 
 // The flow is read once: its cookies are cleared whatever comes next, a failure included, which the cookies on the reply
-// go out with. A name the provider posted for this flow comes with it, null for none.
+// go out with.
 export function takeFlowCookies(request, reply, { path } = {}) {
   if (!isNonEmptyString(path)) {
     throw new TypeError('takeFlowCookies(request, reply, { path }) requires the path of the callback the cookies were set on');
@@ -289,7 +278,6 @@ export function takeFlowCookies(request, reply, { path } = {}) {
 
   [COOKIE.OAUTH_STATE, COOKIE.OAUTH_REDIRECT].forEach((name) => reply.clearCookie(name, attributes));
 
-  // Only a provider that posts its answer sets it.
   if (nameValue !== null) {
     reply.clearCookie(COOKIE.OAUTH_USER, attributes);
   }
@@ -299,7 +287,6 @@ export function takeFlowCookies(request, reply, { path } = {}) {
     : { ...flow, postedName: readPostedName(nameValue, flow.state) };
 }
 
-// The URL writes what a Location header takes.
 function toLocation(address, params) {
   const url = new URL(address);
 
@@ -308,23 +295,20 @@ function toLocation(address, params) {
   return url.href;
 }
 
-// Joined, then parsed: a path stays on the host of the app.
-function toSiteLocation(config, path, params) {
-  return toLocation(`${config.app.url}${path}`, params);
+// Joined, then parsed: a path stays on the host it is joined to.
+function joinLocation(baseUrl, path, params) {
+  return toLocation(`${baseUrl}${path}`, params);
 }
 
-// The GET of the callback a POST of its provider is sent on to, with the fields of the form it reads: a field the form
-// left out is no parameter.
 export function toCallbackLocation(config, path, params) {
   if (!isSafeRedirectPath(path) || !isObject(params)) {
     throw new TypeError('toCallbackLocation(config, path, params) requires the path of the callback, which isSafeRedirectPath() takes, and its parameters');
   }
 
-  return toSiteLocation(config, path, compact(params));
+  // The API, not the site: the flow cookies the GET reads are on its host.
+  return joinLocation(config.app.url, path, compact(params));
 }
 
-// The failureLocation of the POST of a callback: its failure goes on to the GET as its error, where the flow cookies
-// ride and tell where the sign-in ends, at the deep link of a native one too.
 export function toFormFailureLocation(code, request) {
   return toCallbackLocation(request.server.config, request.routeOptions.url, { error: code });
 }
@@ -338,7 +322,7 @@ export function toSuccessLocation(config, { target = null, linkedProviderId = nu
     ? {}
     : { [LINKED_PARAM]: linkedProviderId };
 
-  return toSiteLocation(config, target ?? config.oauth.successPath, params);
+  return joinLocation(config.app.siteUrl, target ?? config.oauth.successPath, params);
 }
 
 export function toNativeLocation(config, { target, code } = {}) {
@@ -349,8 +333,6 @@ export function toNativeLocation(config, { target, code } = {}) {
   return toLocation(target, { [CODE_PARAM]: code });
 }
 
-// A native sign-in is told of its failure at its deep link. The callback knows one by its flow cookies, the start by a
-// deep link of the query that is allow-listed: the query may be one its schema has refused.
 function readNativeTarget(flow, request, config) {
   if (flow !== null) {
     return flow.codeChallenge === null
@@ -361,8 +343,7 @@ function readNativeTarget(flow, request, config) {
   return toNativeTarget(request.query?.redirectUri, config);
 }
 
-// A link is made by a user who is signed in: its failure is told on the page it started from. The callback knows a link
-// by its flow cookies, the start by its query, which the schema of that route alone turns into a boolean.
+// The start knows a link by its query, which the schema of that route alone turns into a boolean.
 function readLinkFlow(flow, request, config) {
   if (flow !== null) {
     return flow.sid === null
@@ -390,5 +371,5 @@ export function toFailureLocation(code, request) {
     ? config.oauth.failurePath
     : link.target ?? config.oauth.successPath;
 
-  return toSiteLocation(config, path, { [AUTH_ERROR_PARAM]: code });
+  return joinLocation(config.app.siteUrl, path, { [AUTH_ERROR_PARAM]: code });
 }

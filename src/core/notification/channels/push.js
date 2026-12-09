@@ -15,8 +15,6 @@ function listProviderIds(config) {
   return listChannelProviders(config, NOTIFICATION_CHANNEL.PUSH).map((provider) => provider.id);
 }
 
-// No contact and no readRecipient(): a device is no address of the user but a subscription of a session, which
-// findRecipient() finds at each send. No mark either: a subscription its provider refused for good is deleted.
 export const pushChannel = Object.freeze({
   name: NOTIFICATION_CHANNEL.PUSH,
   isImmediate: false,

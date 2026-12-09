@@ -8,8 +8,7 @@ import {
 import { BlockList, isIP, isIPv4 } from 'node:net';
 
 export const EMAIL_MAX_LENGTH = 254;
-// Minimal on purpose: the real filter is the delivery of a message. A label of the domain holds what a host takes, as
-// the EHLO name is made of it; it cannot hold a dot, so the match is linear.
+// A label of the domain holds what a host takes, as the EHLO name is made of it, and no dot: the match is linear.
 const EMAIL_REGEXP = /^[^\s@\p{Cc}]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
 
 // The longest address that browsers, proxies and CDNs all take.
@@ -19,6 +18,13 @@ const HTTPS_PROTOCOL = 'https:';
 const WEB_PROTOCOLS = Object.freeze(['http:', HTTPS_PROTOCOL]);
 
 const DOMAIN_SEPARATOR = '.';
+const HOST_URL_PREFIX = 'http://';
+
+// A domain of one label is a top-level one, which no two sites share.
+const SHARED_DOMAIN_MIN_LABELS = 2;
+
+// A label of RFC 1123: the cookie serializer refuses a Domain with any other, and every sign-in would answer 500.
+const DNS_LABEL_REGEXP = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const QUERY_MARK = '?';
 const FRAGMENT_MARK = '#';
 
@@ -26,8 +32,8 @@ export const REDIRECT_PATH_MAX_LENGTH = 512;
 // Browsers read "/\evil.com" as "//evil.com" and drop tabs and line breaks before that,
 // and a Location header takes printable ASCII only: Node throws ERR_INVALID_CHAR on the rest.
 const REDIRECT_PATH_REGEXP = /^\/(?!\/)[\x21-\x5b\x5d-\x7e]*$/;
-// One or two dots, each "." or "%2e" in any case: URL parsing removes such a segment, and "/.//evil.com" becomes the
-// pathname "//evil.com", which a page that redirects to its pathname sends to another host.
+// URL parsing removes a segment of one or two dots: "/.//evil.com" becomes the pathname "//evil.com", which a page that
+// redirects to its pathname sends to another host.
 const DOT_SEGMENT_REGEXP = /^(?:\.|%2e){1,2}$/i;
 const PATH_SEPARATOR = '/';
 const BACKSLASH = '\\';
@@ -60,9 +66,6 @@ const LOOPBACK_BLOCKS = Object.freeze([
   ['::1', 128],
 ]);
 
-// What cannot be a host of the public internet: "this network", private use, shared (carrier-grade NAT), loopback,
-// link-local (the cloud metadata address lives there), protocol assignments, documentation, benchmarking,
-// multicast and reserved.
 const PRIVATE_IPV4_BLOCKS = Object.freeze([
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
@@ -179,7 +182,6 @@ export function isEmail(value) {
   return email.length <= EMAIL_MAX_LENGTH && EMAIL_REGEXP.test(email);
 }
 
-// The form an email is stored and searched in, or null for what is no email.
 export function toValidEmail(value) {
   return isEmail(value)
     ? normalizeEmail(value)
@@ -209,8 +211,8 @@ export function ipInCidr(address, cidr) {
   return list.check(address, family);
 }
 
-// For a column of addresses: the ip of a request may be a text its client wrote (a proxy that passes X-Forwarded-For
-// on as it came), and one longer than the column would fail the insert.
+// The ip of a request may be a text its client wrote (a proxy that passes X-Forwarded-For on as it came): one longer
+// than its column would fail the insert.
 export function toIpAddress(value) {
   return getFamily(value) !== null && value.length <= IP_MAX_LENGTH
     ? value
@@ -228,13 +230,10 @@ export function toHostAddress(hostname) {
   return address ?? toString(hostname);
 }
 
-// A hostname of this machine for any resolver: "localhost" or a loopback address.
 export function isLoopbackHostname(hostname) {
   return hostname === LOCALHOST || isLoopbackAddress(toHostAddress(hostname));
 }
 
-// A host as the hostname of a URL writes it, in lower case and punycode: the form the host of an address is compared
-// in. No IPv6 address passes, a URL keeps it in brackets.
 export function isHostname(value) {
   if (!isNonEmptyString(value)) {
     return false;
@@ -253,11 +252,55 @@ export function isAllowedHost(hostname, allowedHosts) {
     && allowedHosts.some((host) => hostname === host || hostname.endsWith(`${DOMAIN_SEPARATOR}${host}`));
 }
 
+// A Host is a host and a port: with a userinfo, "evil.com@localhost" would parse to localhost.
+export function readHostname(host) {
+  if (!isString(host) || !URL.canParse(`${HOST_URL_PREFIX}${host}`)) {
+    return null;
+  }
+
+  const url = new URL(`${HOST_URL_PREFIX}${host}`);
+
+  return url.username === '' && url.password === ''
+    ? url.hostname
+    : null;
+}
+
+// A public suffix of two labels (co.uk, vercel.app) passes: telling it takes the Public Suffix List, which Node lacks.
+export function findSharedDomain(hostname, otherHostname) {
+  if (!isHostname(hostname) || !isHostname(otherHostname)) {
+    return null;
+  }
+
+  if (hostname === otherHostname) {
+    return hostname;
+  }
+
+  if (getFamily(hostname) !== null || getFamily(otherHostname) !== null) {
+    return null;
+  }
+
+  const labels = hostname.split(DOMAIN_SEPARATOR).toReversed();
+  const otherLabels = otherHostname.split(DOMAIN_SEPARATOR).toReversed();
+
+  if (![...labels, ...otherLabels].every((label) => DNS_LABEL_REGEXP.test(label))) {
+    return null;
+  }
+
+  const differsAt = labels.findIndex((label, index) => label !== otherLabels[index]);
+  const shared = differsAt === -1
+    ? labels
+    : labels.slice(0, differsAt);
+
+  return shared.length >= SHARED_DOMAIN_MIN_LABELS
+    ? shared.toReversed().join(DOMAIN_SEPARATOR)
+    : null;
+}
+
 export function isPrivateAddress(address) {
   return isListed(privateAddresses, address);
 }
 
-// http or https without credentials, which fetch() refuses to send. The ports fetch() blocks are not checked.
+// fetch() refuses to send an address with credentials. The ports fetch() blocks are not checked.
 export function isWebUrl(value) {
   if (!isString(value) || !URL.canParse(value)) {
     return false;
@@ -268,12 +311,10 @@ export function isWebUrl(value) {
   return WEB_PROTOCOLS.includes(url.protocol) && !url.username && !url.password;
 }
 
-// An origin as a browser writes it in Origin: the scheme, the host and a port other than the default, nothing else.
 export function isSerializedOrigin(value) {
   return isWebUrl(value) && new URL(value).origin === value;
 }
 
-// A secret or an answer trusted for where it comes from travels only over TLS: plain http is for a server on this machine.
 export function isSecureWebUrl(value) {
   if (!isWebUrl(value)) {
     return false;
@@ -284,8 +325,7 @@ export function isSecureWebUrl(value) {
   return protocol === HTTPS_PROTOCOL || isLoopbackHostname(hostname);
 }
 
-// An address other paths are joined to: a query, a fragment or a closing slash would end up inside the joined path. The
-// marks are sought in the text: an empty query or fragment leaves search and hash empty, URL reads a backslash as a
+// The marks are sought in the text: an empty query or fragment leaves search and hash empty, URL reads a backslash as a
 // slash, and it drops the spaces and controls a closing slash could hide behind.
 export function isBaseUrl(value) {
   return isWebUrl(value)
@@ -296,9 +336,9 @@ export function isBaseUrl(value) {
     && !value.endsWith(PATH_SEPARATOR);
 }
 
-// Where a native app takes back the end of its sign-in: an https app link, or a private-use scheme named by a reverse
-// domain name (RFC 8252 §7.1), which no browser or system scheme is. Only in the form URL writes it, so the app gets back
-// its own string; there an empty query or fragment keeps its mark, while search and hash read empty.
+// A private-use scheme is named by a reverse domain name (RFC 8252 §7.1), which no browser or system scheme is. Only in
+// the form URL writes it, so the app gets back its own string; there an empty query or fragment keeps its mark, while
+// search and hash read empty.
 export function isNativeRedirectUri(value) {
   if (!isString(value) || value.length > URL_MAX_LENGTH || !URL.canParse(value)) {
     return false;

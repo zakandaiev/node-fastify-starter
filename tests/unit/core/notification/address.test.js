@@ -6,7 +6,6 @@ import { describe, test } from 'node:test';
 const ADDRESS = 'anna@example.com';
 const CODE = '048213';
 
-// The field core/outbox erases at the final status of a row: an address kept anywhere else would stay for months.
 const OUTBOX_SECRET_FIELD = 'secret';
 
 describe('withRowAddress()', () => {

@@ -110,8 +110,6 @@ function takeStep(state, step) {
   return state;
 }
 
-// Which rows a locking read locks is the business of its own statement: a filter or a page of a client must not
-// decide it, and the count of a page cannot take the lock into a derived table.
 function takeReadStep(state, step, { isLockRefused = false } = {}) {
   takeStep(state, step);
 
@@ -126,7 +124,6 @@ function takeReadStep(state, step, { isLockRefused = false } = {}) {
   return state;
 }
 
-// A name TABLE does not know is bumped by no write: what is cached under it would never go stale.
 function assertTables(tables) {
   const unknown = tables.find((table) => !TABLE_NAMES.includes(table));
 
@@ -246,7 +243,6 @@ function addFilter(state, schema, payload, options) {
   return true;
 }
 
-// At the second of sort() and paginate(), before any statement: a cursor is read against the order the page walks.
 function prepareCursor(state) {
   if (!state.isCursor || state.sort === null) {
     return false;
@@ -344,7 +340,6 @@ function buildCursorSql({ isWrapped, sort, keyset }, filtered) {
   return orderAndCut(keyed, sort.orderBy, CURSOR_PAGE_SQL);
 }
 
-// The count takes the filter and not the cursor: the total is that of the whole list.
 function buildStatement(state) {
   const filtered = applyFilter(state.sql, state.filter?.condition ?? null, state.isWrapped);
   const sql = state.isCursor
@@ -360,8 +355,6 @@ function buildStatement(state) {
   };
 }
 
-// The driver refuses one name twice; two names that differ, such as first_name and firstName, meet in camelCase,
-// where a row keeps one value for both.
 function readFieldNames(fields) {
   const names = fields.map((field) => field.name);
   const camelNames = names.map((name) => snakeToCamelKey(name));
@@ -408,8 +401,6 @@ async function runRead(db, statement, options) {
   return toResult(main, count);
 }
 
-// The marks and the values in their order, not the binding: a key the statement does not use does not split
-// the key, and a value the binder refuses fails before Redis is asked.
 function toCacheKey({ sql, binding, countSql }) {
   const { sql: marked, values } = bindSql(sql, binding);
 
@@ -420,7 +411,6 @@ function hasUnboundedValues({ filter, keyset }) {
   return filter?.hasText === true || (keyset?.condition ?? null) !== null;
 }
 
-// The values of a text filter and of a cursor are an unbounded space: a read with one in effect is not cached.
 function runSelect(db, state, statement, options) {
   if (state.cache === null || hasUnboundedValues(state)) {
     return runRead(db, statement, options);
@@ -567,8 +557,6 @@ function createReaders(state) {
   };
 }
 
-// Every step is optional, comes in any order and at most once, and only before execute(): the SQL is built
-// from all of them when the query runs.
 export function createQuery(sql, binding = {}, { isTimeLimited = false, signal } = {}) {
   const state = createState(sql, binding, { isTimeLimited, signal });
   const query = {

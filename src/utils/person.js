@@ -32,7 +32,6 @@ const COMPOSABLE_RUN_REGEXP = new RegExp(`[^${CJK_COMPATIBILITY_IDEOGRAPH}]+`, '
 
 const WHITESPACE_REGEXP = /\s+/v;
 const LETTERS_REGEXP = new RegExp(LETTER, 'gv');
-// A modifier letter (ʼ, ー) cannot start a name: before the first other letter it is a decoration.
 const LEAD_LETTER = `[\\p{L}--[\\p{Lm}${INVISIBLE}]]`;
 const LEAD_LETTER_REGEXP = new RegExp(LEAD_LETTER, 'v');
 const WORD_REGEXP = new RegExp(`^(?<head>.*?)(?<core>${LEAD_LETTER}(?:.*${LETTER})?${MARK}*)(?<tail>.*)$`, 'sv');
@@ -45,8 +44,7 @@ const PRESENTATION_SELECTOR = '[\\uFE0E\\uFE0F]';
 // With the "u" flag V8 misses an end-anchored match after a class of astral code points: this regexp needs "v".
 const HEAD_STOP_REGEXP = new RegExp(`${LETTER_EMOJI}${PRESENTATION_SELECTOR}?$`, 'v');
 
-// A lone dot ends an abbreviation ("Dr."), two or more are a decoration. A sign of the script right after
-// the last letter belongs to the word: without it the name would be a different one.
+// A sign of the script right after the last letter belongs to the word: without it the name would be a different one.
 const ABBREVIATION_DOT = '\\.(?!\\.)';
 const GERESH = '\\u05F3';
 const JOINER = '\\u200C\\u200D';

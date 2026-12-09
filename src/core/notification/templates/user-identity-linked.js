@@ -41,7 +41,6 @@ const TEXTS = Object.freeze({
   }),
 });
 
-// A lock screen shows a push, and FCM and APNs read it in clear: it names no IP of the request.
 const PUSH_HIDDEN_FIELDS = Object.freeze(['ip']);
 
 function readTexts(locale) {

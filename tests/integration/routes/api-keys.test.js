@@ -62,14 +62,12 @@ const NOTIFICATIONS_URL = '/api/v1/notifications';
 const NAME = 'Nightly import';
 const UUID_V7 = 7;
 
-// The flows only write the rows of their notifications: nothing listens on this port, and nothing has to.
 const SMTP_ENV = Object.freeze({
   APP_SMTP_HOST: '127.0.0.1',
   APP_SMTP_PORT: '2525',
   APP_SMTP_FROM: 'noreply@app.test',
 });
 
-// A memory of checked keys that goes stale within a test: the next request asks the database again.
 const SHORT_MEMORY = Object.freeze({ registryMemoryTtl: '0.1s' });
 const STALE_MS = 300;
 
@@ -90,11 +88,9 @@ const GROUP_IDS_SQL = 'SELECT id FROM groups WHERE id IN (:ids)';
 const STATUS_SQL = 'SELECT status FROM users WHERE id = :id';
 const LOCK_USERS_MARK = 'FROM users WHERE id IN';
 
-// The rows a refused write of groups or of users would have changed.
 const GROUP_STATE = Object.freeze([TABLE.GROUPS, TABLE.GROUP_SCOPES, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS]);
 const USER_STATE = Object.freeze([TABLE.USERS, TABLE.USER_GROUPS, TABLE.AUDIT_LOGS]);
 
-// Reached by one key made before two creates race for the last place.
 const RACE_CAP = 2;
 
 const CHAT_ID = 777_000_123;
@@ -108,7 +104,6 @@ function postKey(fastify, device, { name = NAME, scopes } = {}) {
   return send(fastify, device, { method: 'POST', url: API_KEYS_URL, payload: { name, scopes } });
 }
 
-// The key a create gave, as the integration sends it: { bearer } as a device of the routes helper.
 async function createKey(fastify, device, options) {
   const response = await postKey(fastify, device, options);
 
@@ -149,8 +144,6 @@ async function createGroup(fastify, device, scopes) {
   return response.json().data.id;
 }
 
-// A holder of full access with a key of groups:manage, and two groups the session of the holder has made: one within the
-// key and one that grants more.
 async function openKeyOfGroups(t) {
   const fastify = await openRouteApp(t, testDb);
   const owner = await signInAs(fastify, [SCOPE_ALL]);

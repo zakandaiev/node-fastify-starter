@@ -21,7 +21,6 @@ const ADDRESS = 'anna@example.com';
 const PHONE = '+380671234567';
 const CHAT_ID = '5550001234';
 
-// What the recipient of each channel is, as the drain hands it to the mark of a refusal: push finds its devices.
 const RECIPIENTS = Object.freeze({
   [NOTIFICATION_CHANNEL.WEB]: Object.freeze({ id: 'f2a0b1c4-0000-7000-8000-000000000001' }),
   [NOTIFICATION_CHANNEL.EMAIL]: ADDRESS,

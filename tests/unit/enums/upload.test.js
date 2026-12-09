@@ -28,8 +28,8 @@ describe('FILE_CHECK', () => {
 });
 
 describe('IMAGE_PROFILE', () => {
-  test('names the profiles of config.upload.image that a route takes for an image field', () => {
-    assert.deepEqual(IMAGE_PROFILE, { AVATAR: 'avatar' });
+  test('names the profiles of config.upload.image that a route takes for an image field, the avatar of the core among them', () => {
+    assert.partialDeepStrictEqual(IMAGE_PROFILE, { AVATAR: 'avatar' });
     assert.ok(Object.isFrozen(IMAGE_PROFILE));
   });
 

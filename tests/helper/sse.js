@@ -18,7 +18,6 @@ function readField(line) {
   return [line.slice(0, index), value.startsWith(' ') ? value.slice(1) : value];
 }
 
-// One block as a browser reads it: its comments apart, data lines joined by a line break, the last id, event and retry.
 function parseBlock(block) {
   const parsed = { comments: [] };
   const data = [];
@@ -40,7 +39,6 @@ function parseBlock(block) {
     : parsed;
 }
 
-// The blocks a text holds whole, and the rest that waits for its end.
 export function parseServerEvents(text) {
   const parts = text.split(BLOCK_END_REGEXP);
   const rest = parts.pop();
@@ -95,8 +93,6 @@ function readNode(reader, body) {
   return promise;
 }
 
-// A stream of server-sent events read as it comes, from the body of fetch() or from a Node stream of inject(): what
-// has come so far, and a wait for what has to.
 export function readEventStream(body) {
   const reader = {
     text: '',
