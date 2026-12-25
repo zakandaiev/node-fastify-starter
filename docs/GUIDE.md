@@ -1419,7 +1419,8 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
   one mailbox that run at the same moment each see the count before the others, so the cap may pass by their number,
   and `typeDailyLimits` by the transactions in flight (at most the pool connections of the API processes).
 - `isEmail()` takes no quoted local part, such as `"anna maria"@example.com`; a domain takes only letters, marks,
-  digits, `-` and `_`. Delivery is the real check.
+  digits, `-` and `_`, any other character only in punycode (`xn--…`), and none that mail servers read as ASCII or
+  skip, such as a fullwidth letter. Delivery is the real check.
 - An SMS provider takes no idempotency key: a deadline after it took the message makes the retry send it again, unless
   its delivery report came first.
 - A delivery report is posted once: one lost (the app or its database down, a refused signature) leaves the state

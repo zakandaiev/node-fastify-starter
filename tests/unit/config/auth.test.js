@@ -101,6 +101,7 @@ describe('config.auth', () => {
 
     assert.deepEqual(auth.adminEmails, ['anna@example.com', `jos${PRECOMPOSED_E_ACUTE}@example.com`]);
     assert.ok(Object.isFrozen(auth.adminEmails));
+    assert.deepEqual(createConfig(createTestEnv({ APP_ADMIN_EMAILS: 'anna@xn--80aikifvh.xn--j1amh' })).auth.adminEmails, ['anna@приклад.укр']);
   });
 
   test('is one frozen section of values and of a list: a test replaces a single value of it', () => {

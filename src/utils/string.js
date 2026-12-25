@@ -6,6 +6,7 @@ import {
   toNumber,
   toString,
 } from '#utils/type.js';
+import { domainToASCII, domainToUnicode } from 'node:url';
 import { inspect } from 'node:util';
 
 const SPACE = ' ';
@@ -99,7 +100,11 @@ const BYTES_SIGNATURE = 'convertStringToBytes(value)';
 const EMAIL_INPUT_MAX_LENGTH = 320;
 const EMAIL_DOMAIN_SEPARATOR = '@';
 const MAILBOX_TAG_SEPARATOR = '+';
+const DOMAIN_LABEL_SEPARATOR = '.';
 const UNICODE_FORM = 'NFC';
+// A label holds what a host takes, as the EHLO name is made of it, and no dot: the match is linear.
+const EMAIL_DOMAIN_REGEXP = /^(?!.*\p{Default_Ignorable_Code_Point})[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
+const NOT_ASCII_REGEXP = /\P{ASCII}+/gv;
 
 export const PHONE_RAW_MAX_LENGTH = 32;
 const PHONE_MIN_DIGITS = 7;
@@ -441,6 +446,50 @@ export function convertStringToBytes(value) {
 
 // NFC goes last: lower-casing keeps canonical equivalence but not the form. "İ" becomes "i" + U+0307,
 // and a mark below the letter that follows it is then out of canonical order.
+function toLowerCaseForm(text) {
+  return text.toLowerCase().normalize(UNICODE_FORM);
+}
+
+function pickAscii(text) {
+  return text.replace(NOT_ASCII_REGEXP, '');
+}
+
+// A label typed in punycode as it reads, any other as it came: a domain may hold both.
+function decodeLabels(domain, ascii, unicode) {
+  const asciiLabels = ascii.split(DOMAIN_LABEL_SEPARATOR);
+  const unicodeLabels = unicode.split(DOMAIN_LABEL_SEPARATOR);
+
+  return domain
+    .split(DOMAIN_LABEL_SEPARATOR)
+    .map((label, index) => (label === asciiLabels[index] ? unicodeLabels[index] : label))
+    .join(DOMAIN_LABEL_SEPARATOR);
+}
+
+// nodemailer mails the domain that UTS-46 reads in this one, so the reading is what is stored, one for Unicode and
+// punycode. A character read as ASCII or skipped makes "ｅxample.com" pass for example.com and is refused; one read as
+// other letters is not: a keyboard has no other key for the Thai U+0E33 or the Armenian U+0587.
+export function normalizeEmailDomain(value) {
+  const domain = toString(value);
+
+  if (domain.length > EMAIL_INPUT_MAX_LENGTH || !EMAIL_DOMAIN_REGEXP.test(domain)) {
+    return null;
+  }
+
+  // domainToASCII() of Node 26.13 leaves some letters uncomposed, "ê" before U+0323 and Hangul before a final consonant.
+  const ascii = domainToASCII(domain.normalize(UNICODE_FORM));
+  const unicode = domainToUnicode(ascii);
+  const typed = decodeLabels(toLowerCaseForm(domain), ascii, unicode);
+
+  // Its domainToUnicode() reads "xn---80ak" as "xn--80ak", which nodemailer mails for a local part that is not ASCII.
+  if (pickAscii(typed) !== pickAscii(unicode) || domainToASCII(unicode.normalize(UNICODE_FORM)) !== ascii) {
+    return null;
+  }
+
+  return EMAIL_DOMAIN_REGEXP.test(unicode)
+    ? unicode
+    : ascii;
+}
+
 export function normalizeEmail(value) {
   const email = toString(value).trim();
 
@@ -448,7 +497,10 @@ export function normalizeEmail(value) {
     return '';
   }
 
-  return email.toLowerCase().normalize(UNICODE_FORM);
+  const domainIndex = email.lastIndexOf(EMAIL_DOMAIN_SEPARATOR) + 1;
+  const domain = email.slice(domainIndex);
+
+  return `${toLowerCaseForm(email.slice(0, domainIndex))}${normalizeEmailDomain(domain) ?? toLowerCaseForm(domain)}`;
 }
 
 export function maskEmail(value) {
@@ -471,6 +523,17 @@ export function toMailbox(value) {
   return tagIndex > 0 && tagIndex < domainIndex
     ? `${email.slice(0, tagIndex)}${email.slice(domainIndex)}`
     : email;
+}
+
+// '' for a refused domain: domainToASCII() alone would give the domain it passes for.
+export function toPunycodeEmail(value) {
+  const email = normalizeEmail(value);
+  const domainIndex = email.lastIndexOf(EMAIL_DOMAIN_SEPARATOR) + 1;
+  const domain = normalizeEmailDomain(email.slice(domainIndex));
+
+  return domain === null
+    ? ''
+    : `${email.slice(0, domainIndex)}${domainToASCII(domain)}`;
 }
 
 function readPhoneDigits(raw) {

@@ -14,9 +14,11 @@ import {
   mask,
   maskEmail,
   normalizeEmail,
+  normalizeEmailDomain,
   normalizePhone,
   stripHtml,
   toMailbox,
+  toPunycodeEmail,
   toTrimmedText,
   truncate,
 } from '#utils/string.js';
@@ -1057,7 +1059,7 @@ describe('normalizeEmail', () => {
     assert.equal(normalizeEmail('JOSE\u{301}@EXAMPLE.COM'), 'jos\u{E9}@example.com');
   });
 
-  test('merges canonical equivalents only: a full-width letter and a ligature stay what they are', () => {
+  test('merges canonical equivalents only in the local part: a full-width letter and a ligature stay what they are', () => {
     assert.equal(normalizeEmail('\u{FF21}nna@example.com'), '\u{FF41}nna@example.com');
     assert.equal(normalizeEmail('\u{FB01}x@example.com'), '\u{FB01}x@example.com');
   });
@@ -1080,9 +1082,15 @@ describe('normalizeEmail', () => {
     assert.equal(normalizeEmail('\u{130}\u{325}@example.com'), normalizeEmail('i\u{325}\u{307}@example.com'));
   });
 
-  test('does not validate: whatever is not an address is normalized the same way', () => {
+  test('writes a domain as normalizeEmailDomain() does: its punycode in Unicode', () => {
+    assert.equal(normalizeEmail('Anna@XN--80AIKIFVH.XN--J1AMH'), 'anna@приклад.укр');
+    assert.equal(normalizeEmail('ΑΝΝΑΣ@ΚΟΣ1.gr'), 'αννας@κοσ1.gr');
+  });
+
+  test('does not validate: whatever is not an address is normalized the same way, and a domain that reads as another one never becomes it', () => {
     assert.equal(normalizeEmail('Not An Email'), 'not an email');
     assert.equal(normalizeEmail(5), '5');
+    assert.equal(normalizeEmail('Victim@\u{FF25}xample.COM'), 'victim@\u{FF45}xample.com');
   });
 
   test('normalizes a value of 320 characters, the ceiling: a local part of 64, "@" and a domain of 255', () => {
@@ -1099,6 +1107,112 @@ describe('normalizeEmail', () => {
     assert.equal(result, '');
     assert.equal(normalizeEmail(`${'a'.repeat(309)}@example.com`), '');
     assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
+  });
+});
+
+describe('normalizeEmailDomain', () => {
+  test('gives the Unicode of a domain for its Unicode and for its punycode, in any letter case and normalization form', () => {
+    ['приклад.укр', 'Приклад.УКР', 'xn--80aikifvh.xn--j1amh', 'Xn--80AIKIFVH.xn--J1AMH'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), 'приклад.укр', domain);
+    });
+
+    assert.equal(normalizeEmailDomain('e\u{301}cole.example'), '\u{E9}cole.example');
+    assert.equal(normalizeEmailDomain('xn--cole-9oa.example'), '\u{E9}cole.example');
+  });
+
+  test('composes what domainToASCII() leaves apart: a Vietnamese letter typed in two keys, a Hangul syllable before its final consonant', () => {
+    assert.equal(normalizeEmailDomain('vi\u{EA}\u{323}t.example'), 'vi\u{1EC7}t.example');
+    assert.equal(normalizeEmailDomain('\u{D558}\u{11AB}\u{AD6C}\u{11A8}.example'), '\u{D55C}\u{AD6D}.example');
+  });
+
+  test('takes a domain of which one label is in Unicode and another in punycode', () => {
+    ['приклад.xn--j1amh', 'xn--80aikifvh.укр', 'Приклад.XN--J1AMH'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), 'приклад.укр', domain);
+    });
+
+    assert.equal(normalizeEmailDomain('mail.xn--80aikifvh.укр'), 'mail.приклад.укр');
+  });
+
+  test('gives a domain of ASCII in lower case, with the underscores and the hyphens a host may hold', () => {
+    assert.equal(normalizeEmailDomain('Mail_Relay.Example.COM'), 'mail_relay.example.com');
+    assert.equal(normalizeEmailDomain('ab--cd.example.com'), 'ab--cd.example.com');
+    assert.equal(normalizeEmailDomain('192.0.2.1'), '192.0.2.1');
+  });
+
+  test('writes the letters as UTS-46 does, not as toLowerCase(): a final sigma, Cherokee, and the letters of a keyboard that it writes as two', () => {
+    assert.equal(normalizeEmailDomain('ΚΟΣ1.gr'), 'κοσ1.gr');
+    assert.equal(normalizeEmailDomain('κος1.gr'), 'κος1.gr');
+    assert.equal(normalizeEmailDomain('\u{13A0}\u{13C2}.COM'), '\u{13A0}\u{13C2}.com');
+    assert.equal(normalizeEmailDomain('\u{AB70}\u{AB92}.com'), '\u{13A0}\u{13C2}.com');
+    assert.equal(normalizeEmailDomain('\u{E01}\u{E33}.ไทย'), '\u{E01}\u{E4D}\u{E32}.ไทย');
+    assert.equal(normalizeEmailDomain('\u{587}.հայ'), '\u{565}\u{582}.հայ');
+    assert.equal(normalizeEmailDomain('\u{130}stanbul.example'), 'i\u{307}stanbul.example');
+    assert.equal(normalizeEmailDomain('\u{212A}iev.example'), 'kiev.example');
+  });
+
+  test('keeps the punycode of a domain whose Unicode it does not take: an emoji, a zero-width non-joiner, a middle dot', () => {
+    ['xn--qei.example', 'xn--mgba3gch31f060k.example', 'xn--parallel-koa.example'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), domain);
+    });
+
+    assert.equal(normalizeEmailDomain('\u{2764}.example'), null);
+  });
+
+  test('gives null for punycode whose Unicode has another punycode or none: nodemailer mails that Unicode for a local part that is not ASCII', () => {
+    ['xn---80aikifvh.xn--j1amh', 'xn--80aikifvh.xn---j1amh', 'xn--80aikifvh.xn--a'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), null, domain);
+    });
+  });
+
+  test('never writes a domain outside NFC for its punycode: gives null, or the punycode where Node does not decode it', () => {
+    const punycode = 'xn--vit-gma95z.example';
+
+    assert.ok([null, punycode].includes(normalizeEmailDomain(punycode)));
+  });
+
+  test('gives null for a domain that reads as another one: a character read as ASCII, one that is skipped, a short form of an IPv4 address', () => {
+    [
+      '\u{FF45}xample.com',
+      'example.co\u{1D5C6}',
+      '\u{FB01}eld.com',
+      'a\u{B2}.com',
+      '\u{2170}.com',
+      'exam\u{34F}ple.com',
+      'exam\u{FE0F}ple.com',
+      'exam\u{E0100}ple.com',
+      'приклад\u{FE0F}.укр',
+      '127.1',
+      '1.0',
+      '0x7f.0.0.1',
+    ].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), null, JSON.stringify(domain));
+    });
+  });
+
+  test('gives null for what is no domain of an email: a single label, an empty one, another character, a label that mixes the directions of writing', () => {
+    ['', 'localhost', '.example.com', 'example.com.', 'example..com', 'exam ple.com', 'mail+news.example.com', '[127.0.0.1]', 'relay\u{5D0}.test', 'example.123', null, undefined].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), null, JSON.stringify(domain));
+    });
+  });
+
+  test('gives a result that it gives back as it is', () => {
+    ['ПРИКЛАД.УКР', 'ΚΟΣ1.gr', '\u{AB70}.com', '\u{E01}\u{E33}.ไทย', 'xn--qei.example', 'vi\u{EA}\u{323}t.example', '\u{130}stanbul.example'].forEach((domain) => {
+      const normalized = normalizeEmailDomain(domain);
+
+      assert.notEqual(normalized, null, domain);
+      assert.equal(normalizeEmailDomain(normalized), normalized, domain);
+    });
+  });
+
+  test('gives null for a value above 320 characters without normalizing it: NFC of a hostile string is quadratic', () => {
+    const hostile = `a${'\u{301}'.repeat(HOSTILE_REPEATS / 2)}${'\u{323}'.repeat(HOSTILE_REPEATS / 2)}.com`;
+    const { result, elapsedMs } = measure(() => normalizeEmailDomain(hostile));
+    const longest = `${'a'.repeat(316)}.com`;
+
+    assert.equal(result, null);
+    assert.ok(elapsedMs < TIME_LIMIT_MS, `took ${elapsedMs} ms`);
+    assert.equal(normalizeEmailDomain(longest), longest);
+    assert.equal(normalizeEmailDomain(`a${longest}`), null);
   });
 });
 
@@ -1149,6 +1263,7 @@ describe('toMailbox', () => {
     assert.equal(toMailbox('  Anna+News@Example.COM '), 'anna@example.com');
     assert.equal(toMailbox('Jose\u{301}+promo@example.com'), 'jos\u{E9}@example.com');
     assert.equal(toMailbox('ANNA@EXAMPLE.COM'), toMailbox('anna+promo@example.com'));
+    assert.equal(toMailbox('anna+news@xn--80aikifvh.xn--j1amh'), 'anna@приклад.укр');
   });
 
   test('keeps a local part that begins with "+": it has no tag', () => {
@@ -1171,6 +1286,21 @@ describe('toMailbox', () => {
     assert.equal(toMailbox(''), '');
     assert.equal(toMailbox(null), '');
     assert.equal(toMailbox(`${'a'.repeat(309)}+news@example.com`), '');
+  });
+});
+
+describe('toPunycodeEmail', () => {
+  test('gives the normal form of an address with its domain in punycode', () => {
+    assert.equal(toPunycodeEmail(' Anna@ПРИКЛАД.укр '), 'anna@xn--80aikifvh.xn--j1amh');
+    assert.equal(toPunycodeEmail('anna@xn--80aikifvh.xn--j1amh'), 'anna@xn--80aikifvh.xn--j1amh');
+    assert.equal(toPunycodeEmail('Anna+News@Example.COM'), 'anna+news@example.com');
+    assert.equal(toPunycodeEmail('anna@xn--qei.example'), 'anna@xn--qei.example');
+  });
+
+  test('gives an empty string for a refused domain, never the domain it passes for', () => {
+    ['victim@\u{FF45}xample.com', 'victim@exam\u{FE0F}ple.com', 'anna@relay\u{5D0}.test', 'anna'].forEach((email) => {
+      assert.equal(toPunycodeEmail(email), '', email);
+    });
   });
 });
 

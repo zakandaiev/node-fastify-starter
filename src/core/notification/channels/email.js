@@ -84,9 +84,7 @@ const SENDER_ADDRESS_DETAILS = Object.freeze([7, 8]);
 const NAMED_ADDRESS_REGEXP = /<([^<>\s]+@[^<>\s]+)>/g;
 
 function readEhloName(from) {
-  const domain = from.slice(from.lastIndexOf(ADDRESS_SEPARATOR) + 1);
-
-  return domainToASCII(domain) || domain;
+  return domainToASCII(from.slice(from.lastIndexOf(ADDRESS_SEPARATOR) + 1));
 }
 
 export function createEmailTransportOptions(settings, config) {

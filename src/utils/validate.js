@@ -1,4 +1,9 @@
-import { cutAddressTail, normalizeEmail, normalizePhone } from '#utils/string.js';
+import {
+  cutAddressTail,
+  normalizeEmail,
+  normalizeEmailDomain,
+  normalizePhone,
+} from '#utils/string.js';
 import {
   isArray,
   isNonEmptyString,
@@ -10,8 +15,7 @@ import { BlockList, isIP, isIPv4 } from 'node:net';
 export const EMAIL_MAX_LENGTH = 254;
 // nodemailer reads quotes, comments and invisible characters out of the local part: a letter to "anna(1)@example.com"
 // goes to anna@example.com, past the caps of that mailbox. U+200C and U+200D stay: Persian and Indic words need them.
-// A label of the domain holds what a host takes, as the EHLO name is made of it, and no dot: the match is linear.
-const EMAIL_REGEXP = /^(?!\.)[^\s@\p{Cc}[\p{Cf}--[\u200C\u200D]]"\(\),:;<>\[\]\\]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
+const EMAIL_REGEXP = /^(?!\.)[^\s@\p{Cc}[\p{Cf}--[\u200C\u200D]]"\(\),:;<>\[\]\\]+@(?<domain>[^@]+)$/v;
 
 // The longest address that browsers, proxies and CDNs all take.
 export const URL_MAX_LENGTH = 2048;
@@ -180,8 +184,9 @@ export function isEmail(value) {
   }
 
   const email = normalizeEmail(value);
+  const domain = EMAIL_REGEXP.exec(email)?.groups.domain ?? null;
 
-  return email.length <= EMAIL_MAX_LENGTH && EMAIL_REGEXP.test(email);
+  return email.length <= EMAIL_MAX_LENGTH && domain !== null && normalizeEmailDomain(domain) === domain;
 }
 
 export function toValidEmail(value) {

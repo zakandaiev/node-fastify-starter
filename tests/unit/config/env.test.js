@@ -388,7 +388,7 @@ describe('parseEnv', () => {
   test('refuses an admin email list with an item that is no address, and does not print it', () => {
     const tooLong = `${'a'.repeat(EMAIL_MAX_LENGTH)}@example.com`;
 
-    ['anna', 'anna@example.com;borys@example.com', 'anna@example.com borys@example.com', 'anna@example.com,borys', `anna@example.com,${tooLong}`].forEach((value) => {
+    ['anna', 'anna@example.com;borys@example.com', 'anna@example.com borys@example.com', 'anna@example.com,borys', 'anna@example.com,borys@\u{FF45}xample.com', `anna@example.com,${tooLong}`].forEach((value) => {
       const lines = getErrorLines({ ...TEST_ENV, APP_ADMIN_EMAILS: value });
 
       assert.ok(lines.includes('  - APP_ADMIN_EMAILS must match format "email-list"'), value);
@@ -587,11 +587,11 @@ describe('parseEnv', () => {
   test('takes the From address of SMTP only as one email, and does not print it', () => {
     const tooLong = `${'a'.repeat(EMAIL_MAX_LENGTH)}@example.com`;
 
-    ['Info@Example.com', 'noreply@mail.example.com'].forEach((value) => {
+    ['Info@Example.com', 'noreply@mail.example.com', 'noreply@mail_relay.example.com', 'info@приклад.укр', 'info@xn--80aikifvh.xn--j1amh'].forEach((value) => {
       assert.equal(parseEnv({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_FROM: value }).APP_SMTP_FROM, value);
     });
 
-    ['info', 'info@', '@example.com', 'Example <info@example.com>', 'info@example.com,other@example.com', 'info@example.com other@example.com', tooLong].forEach((value) => {
+    ['info', 'info@', '@example.com', 'Example <info@example.com>', 'info@example.com,other@example.com', 'info@example.com other@example.com', 'info@\u{FF45}xample.com', tooLong].forEach((value) => {
       const lines = getErrorLines({ ...TEST_ENV, ...SMTP_ENV, APP_SMTP_FROM: value });
 
       assert.ok(lines.includes('  - APP_SMTP_FROM must match format "email"'), value);

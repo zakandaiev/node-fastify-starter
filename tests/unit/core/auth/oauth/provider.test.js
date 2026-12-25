@@ -1792,7 +1792,8 @@ describe('readProviderProfile: the rest of it', () => {
 
   test('reads an email in its normal form, and null for a value that is not one', () => {
     assert.equal(readProfile({ email: '  Anna.Petrenko@Example.COM ' }).email, 'anna.petrenko@example.com');
-    ['not-an-email', 'anna@example', '', 42, null, ['anna@example.com'], { email: 'anna@example.com' }, `${'a'.repeat(250)}@example.com`].forEach((email) => {
+    assert.equal(readProfile({ email: 'anna@xn--80aikifvh.xn--j1amh' }).email, 'anna@приклад.укр');
+    ['not-an-email', 'anna@example', 'anna@\u{FF45}xample.com', '', 42, null, ['anna@example.com'], { email: 'anna@example.com' }, `${'a'.repeat(250)}@example.com`].forEach((email) => {
       assert.equal(readProfile({ email, email_verified: true }).email, null, JSON.stringify(email));
     });
   });
@@ -1804,6 +1805,7 @@ describe('readProviderProfile: the rest of it', () => {
     assert.deepEqual(verified, [true, true]);
     assert.deepEqual(unverified, unverified.map(() => false));
     assert.equal(readProfile({ email: 'not-an-email', email_verified: true }).isEmailVerified, false);
+    assert.equal(readProfile({ email: 'anna@\u{FF45}xample.com', email_verified: true }).isEmailVerified, false);
     assert.equal(readProfile({ email_verified: true }).isEmailVerified, false);
   });
 

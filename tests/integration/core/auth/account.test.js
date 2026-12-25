@@ -787,6 +787,14 @@ describe('accounts', { skip: testRedis.skip || testDb.skip }, () => {
       assert.deepEqual([merged.first_name, merged.last_name], ['Anna', 'Kovalenko']);
     });
 
+    test('is merged into when one provider writes the domain in Unicode and the other in punycode', async () => {
+      const first = await signInByProvider(fastify, GOOGLE, verifiedProfileOf('merge@приклад.укр'));
+      const issued = await signInByProvider(fastify, TELEGRAM, verifiedProfileOf('merge@xn--80aikifvh.xn--j1amh'));
+
+      assert.equal(issued.userId, first.userId);
+      assert.equal((await readUser(first.userId)).email, 'merge@приклад.укр');
+    });
+
     test('refuses with CONTACT_TAKEN and writes nothing when that user holds it unverified', async () => {
       const holder = await insertUser(testDb, { email: 'pending@example.com' });
 

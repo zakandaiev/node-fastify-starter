@@ -551,14 +551,9 @@ describe('createEmailTransportOptions()', () => {
 
   test('names the domain of the From address in EHLO as the stored address writes it, in ASCII', () => {
     assert.equal(readSmtpOptions({ APP_SMTP_FROM: 'NoReply@Mail.App.Test' }).name, 'mail.app.test');
-    assert.equal(readSmtpOptions({ APP_SMTP_FROM: 'noreply@пошта.укр' }).name, 'xn--80a1acn3a.xn--j1amh');
-  });
-
-  test('names the domain of the From address in EHLO as it is written when the domain has no ASCII form', () => {
-    // A label that mixes a left-to-right and a right-to-left letter breaks the bidi rule of IDNA.
-    const domain = `relay${String.fromCharCode(0x05D0)}.test`;
-
-    assert.equal(readSmtpOptions({ APP_SMTP_FROM: `noreply@${domain}` }).name, domain);
+    ['noreply@пошта.укр', 'noreply@xn--80a1acn3a.xn--j1amh'].forEach((from) => {
+      assert.equal(readSmtpOptions({ APP_SMTP_FROM: from }).name, 'xn--80a1acn3a.xn--j1amh', from);
+    });
   });
 
   test('refuses settings that are no settings of SMTP', () => {
@@ -570,6 +565,7 @@ describe('createEmailTransportOptions()', () => {
       { ...settings, port: '587' },
       { ...settings, from: 'noreply' },
       { ...settings, from: null },
+      { ...settings, from: `noreply@relay${String.fromCharCode(0x05D0)}.test` },
     ];
 
     broken.forEach((value) => assert.throws(() => createEmailTransportOptions(value, SMTP_CONFIG), TypeError, JSON.stringify(value)));

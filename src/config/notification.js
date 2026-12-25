@@ -8,7 +8,7 @@ import {
 import { TELEGRAM_API_URL } from '#config/telegram.js';
 import { LOCALE } from '#enums/locale.js';
 import { NOTIFICATION_PROVIDER } from '#enums/notification-provider.js';
-import { normalizeEmail } from '#utils/string.js';
+import { normalizeEmail, toPunycodeEmail } from '#utils/string.js';
 import { isLoopbackHostname } from '#utils/validate.js';
 
 const TWILIO_API_URL = 'https://api.twilio.com/2010-04-01';
@@ -98,7 +98,8 @@ function readFcm(env) {
   });
 }
 
-// RFC 8292 asks for an https or a mailto: URL, and Apple refuses every push of an http or a loopback one.
+// RFC 8292 asks for an https or a mailto: URL, and Apple refuses every push of an http or a loopback one. A mailto: URL
+// takes a domain in punycode (RFC 6068).
 function readWebPushSubject(env) {
   const { url } = createAppConfig(env);
   const { protocol, hostname } = new URL(url);
@@ -108,7 +109,7 @@ function readWebPushSubject(env) {
     return url;
   }
 
-  return `${MAILTO_SCHEME}${normalizeEmail(adminEmail)}`;
+  return `${MAILTO_SCHEME}${toPunycodeEmail(adminEmail)}`;
 }
 
 export function readWebPushSettings(env) {

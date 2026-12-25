@@ -27,9 +27,12 @@ import {
 } from '#utils/validate.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { domainToASCII } from 'node:url';
+import { createTransport } from 'nodemailer';
 
 const INSTANT_MS = 500;
 const HOSTILE_LENGTH = 100000;
+const SAMPLE_SIZE = 10;
 
 const NUL = String.fromCharCode(0);
 const DEL = String.fromCharCode(0x7F);
@@ -43,9 +46,28 @@ const SOFT_HYPHEN = String.fromCharCode(0xAD);
 const ZERO_WIDTH_SPACE = String.fromCharCode(0x200B);
 const ZERO_WIDTH_NON_JOINER = String.fromCharCode(0x200C);
 const RIGHT_TO_LEFT_OVERRIDE = String.fromCharCode(0x202E);
+const GRAPHEME_JOINER = String.fromCharCode(0x34F);
+const HANGUL_FILLER = String.fromCharCode(0x3164);
+const VARIATION_SELECTOR = String.fromCharCode(0xFE0F);
+const IDEOGRAPHIC_FULL_STOP = String.fromCharCode(0x3002);
+const HEBREW_ALEF = String.fromCharCode(0x5D0);
+const FULLWIDTH_E = String.fromCharCode(0xFF45);
+const LIGATURE_FI = String.fromCharCode(0xFB01);
+const SANS_SERIF_M = String.fromCodePoint(0x1D5C6);
 const SCRIPT_URL = ['javascript', 'alert(1)'].join(':');
 
 const NOT_STRINGS = [null, undefined, 0, 1, true, {}, [], ['127.0.0.1'], { toString: () => '127.0.0.1' }];
+
+const MAPPED_RANGES = [
+  [0x80, 0x33FF],
+  [0xA640, 0xABFF],
+  [0xF900, 0xFFFF],
+  [0x10780, 0x107BA],
+  [0x1CCF0, 0x1CCF9],
+  [0x1D400, 0x1D7FF],
+  [0x1F100, 0x1F10A],
+  [0xE0100, 0xE01EF],
+];
 
 const NOT_CANONICAL_ADDRESSES = [
   '',
@@ -71,6 +93,16 @@ function assertAll(predicate, values, expected) {
   values.forEach((value) => {
     assert.equal(predicate(value), expected, `${predicate.name}(${JSON.stringify(value)})`);
   });
+}
+
+function listCharacters(ranges) {
+  return ranges.flatMap(([first, last]) => Array.from({ length: last - first + 1 }, (unused, index) => String.fromCodePoint(first + index)));
+}
+
+function toMailedForm(address) {
+  const domainIndex = address.lastIndexOf('@') + 1;
+
+  return `${address.slice(0, domainIndex)}${domainToASCII(address.slice(domainIndex).normalize('NFC'))}`;
 }
 
 function isInternationalPhone(value) {
@@ -114,7 +146,7 @@ describe('isEmail', () => {
   });
 
   test('takes in a domain the letters, digits, marks, hyphens and underscores a host takes, and nothing else', () => {
-    assertAll(isEmail, ['john@mail-relay.example.com', 'john@xn--80aikifvh.xn--j1amh', 'john@mail_relay.example.com'], true);
+    assertAll(isEmail, ['john@mail-relay.example.com', 'john@mail_relay.example.com', 'john@1.2.3.4'], true);
     assertAll(isEmail, [
       'john@app#mail.test',
       'john@mail%relay.test',
@@ -125,6 +157,40 @@ describe('isEmail', () => {
       'john@a!b.test',
       "john@o'brien.test",
     ], false);
+  });
+
+  test('takes a domain of any script in Unicode and in punycode, in any letter case', () => {
+    assertAll(isEmail, [
+      'john@приклад.укр',
+      'john@ПРИКЛАД.УКР',
+      'john@xn--80aikifvh.xn--j1amh',
+      'john@XN--80AIKIFVH.XN--J1AMH',
+      'john@приклад.xn--j1amh',
+      'john@straße.de',
+      'john@สำนักงาน.ไทย',
+      'john@xn--qei.example',
+    ], true);
+  });
+
+  test('rejects a domain that is mailed as another one: a character UTS-46 reads as ASCII, one it skips, punycode with a spare hyphen and a short form of an IPv4 address', () => {
+    assertAll(isEmail, [
+      `victim@${FULLWIDTH_E}xample.com`,
+      `victim@example.co${SANS_SERIF_M}`,
+      `victim@${LIGATURE_FI}eld.com`,
+      `victim@example${IDEOGRAPHIC_FULL_STOP}com`,
+      `victim@exam${VARIATION_SELECTOR}ple.com`,
+      `victim@exam${GRAPHEME_JOINER}ple.com`,
+      `victim@exam${HANGUL_FILLER}ple.com`,
+      `victim@exam${SOFT_HYPHEN}ple.com`,
+      `victim@приклад${VARIATION_SELECTOR}.укр`,
+      'victim@xn---80aikifvh.xn--j1amh',
+      'victim@127.1',
+      'victim@0x7f.0.0.1',
+    ], false);
+  });
+
+  test('rejects a domain that domainToASCII() refuses: Latin and Hebrew letters in one label, a number for the last label', () => {
+    assertAll(isEmail, [`john@relay${HEBREW_ALEF}.test`, 'john@example.123'], false);
   });
 
   test('rejects a local part that a mail server may read as the one of another mailbox: quotes, comments, the other specials of RFC 5322, a dot before it and invisible characters', () => {
@@ -206,6 +272,39 @@ describe('toValidEmail', () => {
   test('gives an email in the form it is stored and searched in: trimmed, in lower case and NFC', () => {
     assert.equal(toValidEmail('  Anna@Example.COM '), 'anna@example.com');
     assert.equal(toValidEmail('Ce\u0301line@example.com'), 'c\u00e9line@example.com');
+  });
+
+  test('gives one email for the Unicode and the punycode of a domain, the one in Unicode', () => {
+    ['anna@приклад.укр', 'Anna@ПРИКЛАД.УКР', 'anna@xn--80aikifvh.xn--j1amh', 'ANNA@XN--80AIKIFVH.XN--J1AMH'].forEach((value) => {
+      assert.equal(toValidEmail(value), 'anna@приклад.укр', value);
+    });
+  });
+
+  test('gives an email in NFC that nodemailer mails to itself, whatever character its domain holds and whatever hyphen its punycode has to spare: no two share a mailbox', async () => {
+    const characters = listCharacters(MAPPED_RANGES);
+    const typed = characters.map((character) => `exam${character}ple.com`);
+    const respelled = characters.map((character) => domainToASCII(`${character}.example`))
+      .filter((domain) => domain.startsWith('xn--'))
+      .map((domain) => domain.replace('xn--', 'xn---'));
+    const domains = [...typed, ...respelled, `vi${String.fromCharCode(0xEA, 0x323)}t.example`, 'xn--vit-gma95z.example'];
+    const emails = ['victim', 'віктим'].flatMap((name) => domains.map((domain) => toValidEmail(`${name}@${domain}`)));
+    const stored = [...new Set(emails.filter((email) => email !== null))];
+    const { envelope } = await createTransport({ streamTransport: true }).sendMail({
+      from: 'noreply@app.test',
+      to: stored.map((address) => ({ name: '', address })),
+      text: 'Your code',
+    });
+    const mailed = stored.map((email) => toMailedForm(email));
+    const uncomposed = stored.filter((email) => email !== email.normalize('NFC'));
+    const strays = envelope.to.filter((address, index) => toMailedForm(address) !== mailed[index]);
+
+    assert.ok(stored.length > characters.length / 2, `${stored.length} emails of ${characters.length} characters`);
+    assert.equal(stored.includes('victim@example.com'), false);
+    // A sample: the diff of two long lists that differ takes node:assert gigabytes of memory.
+    assert.deepEqual(uncomposed.slice(0, SAMPLE_SIZE), []);
+    assert.deepEqual(strays.slice(0, SAMPLE_SIZE), []);
+    assert.equal(envelope.to.length, stored.length);
+    assert.equal(new Set(mailed).size, mailed.length);
   });
 
   test('gives null for what is no email, a text that is not one included', () => {

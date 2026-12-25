@@ -512,13 +512,15 @@ describe('POST /api/v1/users/me/email/code', { skip: SKIP }, () => {
     assertIssued(await send(fastify, other, fromClient(postCodeRequest(toAddress('other')))), fastify.config);
   });
 
-  test('answers 422 to a body without an email, to a null email and to one that is no email, and writes nothing', async (t) => {
+  test('answers 422 to a body without an email, to a null email, to one that is no email and to one whose domain is mailed as another one, and writes nothing', async (t) => {
     const fastify = await openEmailApp(t);
     const device = await signInAs(fastify);
+    const respelled = ['\u{FF45}xample.com', 'exam\u{FE0F}ple.com', 'exam\u{34F}ple.com', 'example.co\u{1D5C6}'];
     const bodies = [
       [{}, [['email', 'required']]],
       [{ email: null }, [['email', 'type']]],
       [{ email: 'anna.example.com' }, [['email', 'format']]],
+      ...respelled.map((domain) => [{ email: `anna@${domain}` }, [['email', 'format']]]),
     ];
     const stateBefore = await readEmailState(fastify);
     const responses = await mapSeries(bodies, ([payload]) => send(fastify, device, { method: 'POST', url: CODE_URL, payload }));
@@ -651,6 +653,21 @@ describe('PUT /api/v1/users/me/email', { skip: SKIP }, () => {
     await readAppRows(fastify, FREE_EMAIL_SQL, { id: holder.userId });
 
     assert.equal(readData(await send(fastify, device, putEmailRequest(holder.email, code))).email, holder.email);
+  });
+
+  test('keeps an address sent with the punycode of its domain in Unicode, which is one address for both: the code confirms either, and another account that confirms the other form is answered 422 on email', async (t) => {
+    const fastify = await openEmailApp(t);
+    const [device, other] = await mapSeries([1, 2], () => signInAs(fastify));
+    const address = toAddress('person', 'приклад.укр');
+    const punycode = address.replace('приклад.укр', 'xn--80aikifvh.xn--j1amh');
+    const { code } = await sendCode(fastify, device, punycode);
+
+    assert.equal(readData(await send(fastify, device, putEmailRequest(address, code))).email, address);
+    assertNoChanges(await send(fastify, device, postCodeRequest(punycode)));
+
+    const { code: otherCode } = await sendCode(fastify, other, punycode);
+
+    assertTaken(await send(fastify, other, putEmailRequest(punycode, otherCode)), 'email', punycode);
   });
 
   test('answers 409 CONTACT_TAKEN to the confirmation of an address of APP_ADMIN_EMAILS that no provider identity of the user confirms, an unconfirmed identity of it too, and writes nothing, the code staying live; once a confirmed identity of the user holds the address, the same code confirms it', async (t) => {

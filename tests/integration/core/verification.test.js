@@ -116,6 +116,8 @@ const HELD_ALERT_RETURN_MS = 5000;
 const CAP_ALERT_TITLE = 'Verification codes reached their daily cap';
 
 const DOMAIN = '@mail.test';
+const UNICODE_DOMAIN = '@приклад.укр';
+const PUNYCODE_DOMAIN = '@xn--80aikifvh.xn--j1amh';
 const TAG = '+news';
 const CODE_KEY_PREFIX = 'verification-code:';
 const CODE_REGEXP = new RegExp(`^[0-9]{${VERIFICATION_CODE_LENGTH}}$`);
@@ -243,8 +245,8 @@ async function openPhonePool(t, { env, receiver = null, ...sections } = {}) {
   }, t);
 }
 
-function withTag(address) {
-  return address.replace(DOMAIN, `${TAG}${DOMAIN}`);
+function withTag(address, domain = DOMAIN) {
+  return address.replace(domain, `${TAG}${domain}`);
 }
 
 function toWrongCode(code) {
@@ -615,6 +617,32 @@ describe('sendVerificationCode', { skip: testDb.skip }, () => {
     await send(userId, createAddress());
 
     assert.equal((await readCodes(userId)).length, written + 1);
+  });
+
+  test('takes the Unicode and the punycode of a domain for one address: a code sent to either is confirmed by the other, and the codes of both count for one mailbox', async () => {
+    const mailbox = `${uuidv7()}${UNICODE_DOMAIN}`;
+    const punycode = mailbox.replace(UNICODE_DOMAIN, PUNYCODE_DOMAIN);
+    const [first, second, userId] = await mapSeries(Array.from({ length: 3 }), () => insertUser());
+
+    await mapSeries([[first, punycode, mailbox], [second, mailbox, punycode]], async ([id, sent, typed]) => {
+      await send(id, sent);
+
+      const { code } = await readLastCode(id);
+
+      assert.equal(await confirm({ userId: id, address: typed, code }), CONFIRMED);
+      assert.deepEqual((await readCodes(id)).map((row) => row.address_hash), [sha256(mailbox)]);
+    });
+    await insertPastCodes({
+      userId: first,
+      count: ADDRESS_DAILY_LIMIT - 2,
+      hours: HOURS_AGO.EARLIER,
+      mailbox,
+    });
+
+    const retryAfters = await mapSeries([mailbox, punycode, withTag(punycode, PUNYCODE_DOMAIN)], (address) => readRetryAfter(userId, address));
+
+    retryAfters.forEach((retryAfter) => assertAbout(retryAfter, DAY_S - HOURS_AGO.EARLIER * HOUR_S, 'Retry-After'));
+    assert.deepEqual(await readCodes(userId), []);
   });
 
   test('counts for its mailbox the codes of users deleted since: an account deleted and made again does not start the count of the mailbox anew', async () => {

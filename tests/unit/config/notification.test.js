@@ -360,6 +360,7 @@ describe('readWebPushSettings', () => {
       [{ APP_PROTOCOL: 'http', APP_HOST: 'example.com', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
       [{ APP_HOST: 'localhost:4173', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
       [{ APP_HOST: '127.0.0.1', APP_ADMIN_EMAILS: ADMIN_EMAIL }, ADMIN_MAILTO],
+      [{ APP_HOST: '127.0.0.1', APP_ADMIN_EMAILS: 'anna@приклад.укр' }, 'mailto:anna@xn--80aikifvh.xn--j1amh'],
       [{ APP_PROTOCOL: 'http', APP_HOST: 'localhost:4173' }, 'http://localhost:4173'],
       [{ APP_HOST: '127.0.0.1' }, 'https://127.0.0.1'],
     ];

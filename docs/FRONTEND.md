@@ -296,6 +296,9 @@ phone works the same way under `/api/v1/users/me/phone` with `{ "phone" }` while
   `409 CODE_INVALID` with `data.attemptsLeft` (`0`: used up); `409 CODE_EXPIRED` (send a new code); `422` on `email`
   (another account holds it); `409 CONTACT_TAKEN` (an admin address no sign-in identity of the user confirms).
 - A new code ends the one before it; the code is one string of digits, without spaces.
+- The email comes back in lower case and with its domain in Unicode, sent in punycode (`xn--…`) or not: both are one
+  address. Ask for it in an `<input type="text" inputmode="email">`: `type="email"` refuses such a domain in Safari, and
+  in Chrome and Edge when a script sets it.
 - A changed email is told in the inbox and the linked Telegram chat, and to the old address while it was confirmed and
   took mail; a provider sign-in with the new address then signs into this account.
 - `emailUndeliverableAt` of the user is set when the mail server refused the email for good, with a notice in the inbox:

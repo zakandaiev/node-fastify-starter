@@ -21,7 +21,7 @@ const NAME_RULE = `one word of letters of any script, a hyphen or an apostrophe 
 
 export const properties = freezeDeep({
   id: uuid('User id'),
-  email: nullable(email('Email, in lower case')),
+  email: nullable(email('Email, in lower case, its domain in Unicode')),
   emailVerifiedAt: nullable(dateTimeUtc('When the email was confirmed')),
   emailUndeliverableAt: nullable(dateTimeUtc('When the mail server refused the confirmed email for good; null once a delivery or a confirmation by code succeeds. Mail still goes there meanwhile')),
   phone: nullable(phone('Phone in E.164, such as +380001234567, confirmed by a code sent to it; null until one is confirmed', { maxLength: PHONE_E164_MAX_LENGTH })),
