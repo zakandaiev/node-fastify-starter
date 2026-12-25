@@ -790,8 +790,7 @@ describe('openEventStream: leaving and closing', () => {
     await waitFor(() => fastify.realtime.countConnections() === 0, 'the stream to leave the hub');
   });
 
-  // Over a socket: inject() has no connection to tear down, and its answer, gone before its head, never tells Fastify it
-  // has ended.
+  // Over a socket: inject() has no connection to tear down.
   test('a client that leaves while the first read of its stream waits in the limiter takes the stream out of the hub at once: the read never reaches the feed, and the handler does not hold the close', async (t) => {
     const { fastify, stub, sink } = await openFeedApp(t);
     const limiter = holdLimiter(t, fastify);

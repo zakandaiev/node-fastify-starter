@@ -85,7 +85,7 @@ describe('assertAuthConfig', () => {
     assertRefused(cross(DURATION_KEYS, NOT_ABOVE_ZERO), NOT_ABOVE_ZERO_MESSAGE);
   });
 
-  test('refuses a lifetime with a part of a second: its cookies could not be written after the rotation that made them', () => {
+  test('refuses a lifetime with a part of a second', () => {
     assertRefused(cross(LIFETIME_KEYS, NOT_WHOLE), NOT_WHOLE_MESSAGE);
   });
 

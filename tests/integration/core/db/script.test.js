@@ -127,6 +127,13 @@ const RESETTING_SCRIPTS = Object.freeze([
   `FLUSH SESSION STATUS;\n${'SELECT 1;\n'.repeat(STATEMENTS_AFTER_RESET)}SELECT missing FROM nowhere;\n`,
 ]);
 
+const CHARSET_SCRIPTS = Object.freeze([
+  '-- taken from a dump, without its SET NAMES utf8mb4\nSELECT 1;\nSELECT id FROM nowhere;',
+  "SELECT 'SET NAMES utf8mb4';\nSELECT id FROM nowhere;",
+  'SELECT 1;\nSELECT id FROM nowhere;\nSET NAMES utf8mb4;',
+  'SET NAMES utf8mb4;\nSELECT id FROM nowhere;',
+]);
+
 const SETTINGS_SQL = `
   SELECT
     @@session.time_zone AS timeZone,
@@ -609,6 +616,12 @@ describe('script: errors', { skip: testDb.skip }, () => {
     `));
 
     assert.equal(error.statementNumber, 5);
+  });
+
+  test('counts no statement mysql2 would send by itself for a text with SET NAMES in it: in a comment, in a literal, in a statement that was not reached or in one that has run', async () => {
+    const errors = await mapSeries(CHARSET_SCRIPTS, (text) => rejectionOf(runScript(text)));
+
+    assert.deepEqual(errors.map((error) => error.statementNumber), CHARSET_SCRIPTS.map(() => 2));
   });
 
   test('tells no number of a statement that fails after the script has reset the status of its session: counted from what the script has zeroed, it would point at another statement', async () => {

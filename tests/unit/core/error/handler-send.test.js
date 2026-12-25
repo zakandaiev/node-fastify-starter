@@ -56,7 +56,7 @@ const SERVER_ERROR_TITLE = 'Server error (5xx)';
 
 const HOOK_TEXT = 'inner text of a hook';
 const ROUTE_TEXT = 'inner text of a route';
-const BROKEN_MAX_AGE = 1.5;
+const BROKEN_MAX_AGE = Infinity;
 const COOKIE_TEXT = `cookie maxAge is invalid: ${BROKEN_MAX_AGE}`;
 
 // Node refuses it in a header.

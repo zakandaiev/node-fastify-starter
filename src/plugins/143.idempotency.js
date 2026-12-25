@@ -46,8 +46,7 @@ async function claimOrReplay(guard, request, reply, done) {
   return true;
 }
 
-// A callback hook that never hands its promise to Fastify: the handler runs only through done(), which a replay never
-// calls. An async hook returning the reply would let the handler run when the client cuts a replay it gets as a stream.
+// A callback hook that never hands its promise to Fastify: a replay never calls done(), so the handler does not run.
 function createClaimHook(guard) {
   return function claimKey(request, reply, done) {
     claimOrReplay(guard, request, reply, done);

@@ -45,6 +45,7 @@ const ERROR_CODE = Object.freeze({
 });
 
 const COMMAND = Object.freeze({
+  API: 'API',
   MAIL: 'MAIL FROM',
   RCPT: 'RCPT TO',
 });
@@ -145,11 +146,19 @@ function isRecipientReply({ response, rejected }) {
   return isRecipientStatus(response) && isAboutRefused(response, rejected);
 }
 
+// The command "API" is nodemailer itself: an address isEmail() takes may be none to it, as one with a fullwidth comma.
+function isOwnRefusal({ code, command }) {
+  return code === ERROR_CODE.ENVELOPE && command === COMMAND.API;
+}
+
 // An empty "rejected" of nodemailer means the server refused the MAIL FROM of the app, or the app itself by its address.
 function isRecipientRefusal(details) {
   const { code, responseCode, rejected } = details;
 
-  return code === ERROR_CODE.ENVELOPE && isPermanentReply(responseCode) && isNonEmptyArray(rejected) && isRecipientReply(details);
+  return code === ERROR_CODE.ENVELOPE
+    && (isPermanentReply(responseCode) || isOwnRefusal(details))
+    && isNonEmptyArray(rejected)
+    && isRecipientReply(details);
 }
 
 function isTlsRefusal({ code, originalCode }) {
@@ -165,6 +174,10 @@ function readAppRefusal(details) {
 
   if (isTlsRefusal(details)) {
     return EMAIL_FAILURE_REASON.TLS;
+  }
+
+  if (isOwnRefusal(details)) {
+    return EMAIL_FAILURE_REASON.SENDER;
   }
 
   if (responseCode === CLOSING_REPLY_CODE) {
@@ -215,7 +228,7 @@ function readTransport(config) {
 
 // One recipient for each message: nodemailer resolves a send that some of several recipients refused. An address as a
 // string is a list to nodemailer, and "anna,bob@example.com" would go to bob@example.com; as an object it is one
-// mailbox, its local part quoted.
+// mailbox or none.
 async function send(message, recipient) {
   const { config } = getContext();
   const info = await readTransport(config).sendMail({

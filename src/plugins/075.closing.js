@@ -33,19 +33,38 @@ async function watchHandler(state, settling) {
   }
 }
 
+// Fastify settles a reply once its answer is sent, and never when the response closes before its end. A handler that
+// has returned its reply, or awaits it, runs nothing meanwhile: it is watched again when the reply settles.
+function watchReply(reply, watchAgain) {
+  const { promise, resolve } = Promise.withResolvers();
+  const { then } = reply;
+
+  reply.then = function waitForAnswer(...callbacks) {
+    resolve(true);
+
+    return then.apply(reply, callbacks.map((callback) => function settleReply(...args) {
+      watchAgain();
+      callback(...args);
+    }));
+  };
+
+  return promise;
+}
+
 // A handler whose client has left runs on after server.close(): its next statement would meet a closed pool. A thenable
 // is taken up once, so one that starts its work in then() does not run a second time for the watch.
 function trackHandler(state, handler) {
   return function runTrackedHandler(request, reply) {
+    let settling = null;
+    const whenGiven = watchReply(reply, () => watchHandler(state, settling));
     const result = handler.call(this, request, reply);
 
     if (!isFunction(result?.then)) {
       return result;
     }
 
-    const settling = Promise.resolve(result);
-
-    watchHandler(state, settling);
+    settling = Promise.resolve(result);
+    watchHandler(state, Promise.race([settling, whenGiven]));
 
     return settling;
   };

@@ -12,6 +12,8 @@ import { openRawConnection, parseRawResponse, sendRawRequest } from '#root/tests
 import { convertStringToMs, convertStringToSeconds } from '#utils/date.js';
 import Fastify from 'fastify';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -44,6 +46,7 @@ const SERVED = Object.freeze({ isServed: true });
 const STAND_IN_CLOSED = 'the plugin before it closed';
 const HANDLER_RELEASED = 'the handler was released';
 const HANDLER_ENDED = 'the handler ended';
+const ANSWER_START = 'the answer begins';
 const ROUTE_TEXT = 'inner text of a route';
 const HOOK_TEXT = 'inner text of a hook';
 
@@ -318,6 +321,55 @@ describe('closing plugin: handlers still running', () => {
     await closing;
 
     assert.deepEqual(events, [HANDLER_RELEASED, HANDLER_ENDED, STAND_IN_CLOSED]);
+  });
+
+  test('waits for the work a handler does behind its reply once the answer is sent', async (t) => {
+    const events = [];
+    const fastify = await buildStandInApp(t, events);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+
+    fastify.get(ITEMS_URL, async (request, reply) => {
+      await reply.send(SERVED);
+      started.resolve(true);
+      await finish.promise;
+      events.push(HANDLER_ENDED);
+    });
+
+    const answer = await sendRawRequest(await listen(fastify), toRawRequest(ITEMS_URL, { headers: ['Connection: close'] }));
+
+    await started.promise;
+
+    const closing = fastify.close();
+
+    await sleep(SETTLE_MS);
+    events.push(HANDLER_RELEASED);
+    finish.resolve(true);
+    await closing;
+
+    assert.deepEqual(parseAnswer(answer).body, SERVED);
+    assert.deepEqual(events, [HANDLER_RELEASED, HANDLER_ENDED, STAND_IN_CLOSED]);
+  });
+
+  test('does not wait for a handler that has returned its reply with a stream whose client left before the end', async (t) => {
+    const { fastify, sink, gate } = await buildClosingApp(t);
+    const stream = new PassThrough();
+
+    fastify.get(ITEMS_URL, async (request, reply) => reply.send(stream));
+    stream.write(ANSWER_START);
+
+    const connection = await openRawConnection(await listen(fastify));
+
+    await connection.write(toRawRequest(ITEMS_URL));
+    await waitFor(() => connection.received.chunks.length > 0, 'the answer to begin');
+    connection.socket.destroy();
+    await once(stream, 'close');
+    gate.release();
+
+    const { durationMs } = await timeIt(() => fastify.close());
+
+    assert.ok(durationMs < DEFAULT_CLOSE_MS / 2, `the close took ${durationMs} ms`);
+    assert.deepEqual(findLogLines(sink, EXPIRED_MESSAGE), []);
   });
 
   test('gives up at closeTimeout on handlers that never end, one whose client has left and one whose connection it cuts, and names how many still run in a warn line', async (t) => {

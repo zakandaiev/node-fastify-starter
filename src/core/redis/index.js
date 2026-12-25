@@ -106,7 +106,7 @@ function toClientOptions(config) {
   };
 }
 
-// A reply error carries the arguments of its command: the password of HELLO ... AUTH, the value of a SET.
+// A reply error carries the arguments of its command, such as the value of a SET.
 function toLoggableError(error) {
   if (!(error instanceof Error)) {
     return error;

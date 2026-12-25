@@ -39,6 +39,10 @@ const CARRIAGE_RETURN = String.fromCharCode(13);
 const NO_BREAK_SPACE = String.fromCharCode(0xA0);
 const NEXT_LINE = String.fromCharCode(0x85);
 const BACKSLASH = String.fromCharCode(0x5C);
+const SOFT_HYPHEN = String.fromCharCode(0xAD);
+const ZERO_WIDTH_SPACE = String.fromCharCode(0x200B);
+const ZERO_WIDTH_NON_JOINER = String.fromCharCode(0x200C);
+const RIGHT_TO_LEFT_OVERRIDE = String.fromCharCode(0x202E);
 const SCRIPT_URL = ['javascript', 'alert(1)'].join(':');
 
 const NOT_STRINGS = [null, undefined, 0, 1, true, {}, [], ['127.0.0.1'], { toString: () => '127.0.0.1' }];
@@ -88,9 +92,12 @@ describe('isEmail', () => {
       'john.doe+tag@mail.example.co.uk',
       'user_name@example.io',
       "o'brien@example.com",
+      'anna..maria@example.com',
+      'anna.@example.com',
       'a@b.c',
       'josé@example.com',
       'іван@приклад.укр',
+      `می${ZERO_WIDTH_NON_JOINER}خواهم@example.com`,
     ], true);
   });
 
@@ -117,6 +124,26 @@ describe('isEmail', () => {
       'john@a:b.test',
       'john@a!b.test',
       "john@o'brien.test",
+    ], false);
+  });
+
+  test('rejects a local part that a mail server may read as the one of another mailbox: quotes, comments, the other specials of RFC 5322, a dot before it and invisible characters', () => {
+    assertAll(isEmail, [
+      '"anna"@example.com',
+      '"anna,maria"@example.com',
+      'anna(1)@example.com',
+      '(1)anna@example.com',
+      'anna,maria@example.com',
+      'anna;maria@example.com',
+      'anna:maria@example.com',
+      'anna<maria@example.com',
+      'anna>maria@example.com',
+      'anna[maria]@example.com',
+      `anna${BACKSLASH}maria@example.com`,
+      '.anna@example.com',
+      `${ZERO_WIDTH_SPACE}anna@example.com`,
+      `an${SOFT_HYPHEN}na@example.com`,
+      `anna${RIGHT_TO_LEFT_OVERRIDE}@example.com`,
     ], false);
   });
 

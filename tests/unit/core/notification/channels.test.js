@@ -592,6 +592,10 @@ describe('classifyEmailError(): permanent, a refusal of the recipient itself', (
       assert.deepEqual(classifyEmailError(refuseRecipient(response)), PERMANENT);
     });
   });
+
+  test('a recipient nodemailer refused itself', () => {
+    assert.deepEqual(classifyEmailError(createSmtpError({ code: 'EENVELOPE', command: 'API', rejected: [RECIPIENT] })), PERMANENT);
+  });
 });
 
 describe('classifyEmailError(): refused, a refusal of the app', () => {
@@ -707,6 +711,11 @@ describe('classifyEmailError(): refused, a refusal of the app', () => {
       reason: EMAIL_FAILURE_REASON.SENDER,
     },
     {
+      what: 'a sender nodemailer refused itself',
+      error: createSmtpError({ code: 'EENVELOPE', command: 'API' }),
+      reason: EMAIL_FAILURE_REASON.SENDER,
+    },
+    {
       what: 'a sender address refused on RCPT (X.1.7)',
       error: refuseRecipient('550 5.1.7 <noreply@app.test>: Sender address rejected: invalid address'),
       reason: EMAIL_FAILURE_REASON.SENDER,
@@ -787,7 +796,6 @@ describe('classifyEmailError(): temporary, everything else', () => {
     { what: 'a 5xx after the data', error: createSmtpError({ code: 'EMESSAGE', command: 'DATA', response: '550 5.7.1 Message rejected as spam' }) },
     { what: 'a refusal of the recipient that names no refused recipient', error: refuseRecipient('550 5.1.1 User unknown', []) },
     { what: 'a 450 on RCPT that names the sender', error: refuseRecipient('450 4.1.8 <noreply@app.test>: Sender address rejected: Domain not found') },
-    { what: 'a recipient nodemailer refused itself', error: createSmtpError({ code: 'EENVELOPE', command: 'API' }) },
     { what: 'an error of no session', error: new Error('Unexpected') },
     { what: 'null', error: null },
     { what: 'undefined', error: undefined },

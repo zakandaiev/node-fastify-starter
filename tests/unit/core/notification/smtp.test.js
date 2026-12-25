@@ -1,6 +1,11 @@
 import { createContext, runInContext } from '#core/context/index.js';
 import { createLogger } from '#core/logger/index.js';
-import { classifyEmailError, createEmailTransportOptions, emailChannel } from '#core/notification/channels/email.js';
+import {
+  classifyEmailError,
+  createEmailTransportOptions,
+  EMAIL_FAILURE_REASON,
+  emailChannel,
+} from '#core/notification/channels/email.js';
 import { CHANNEL_FAILURE } from '#core/notification/channels/failure.js';
 import { renderNotification } from '#core/notification/render.js';
 import { NOTIFICATION_TEMPLATES } from '#core/notification/templates/index.js';
@@ -23,7 +28,10 @@ const FOREIGN_HOST = 'localhost';
 const FROM = 'noreply@app.test';
 const FROM_DOMAIN = 'app.test';
 const RECIPIENT = 'anna@example.com';
-const SPLIT_RECIPIENT = 'bob@example.com';
+
+// isEmail() takes a fullwidth comma, and nodemailer reads a comma in it.
+const UNREADABLE_FROM = `no${String.fromCharCode(0xFF0C)}reply@app.test`;
+
 const SMTP_USER = 'mailer';
 const SMTP_PASSWORD = 'mailer-password';
 const IMPLICIT_TLS_PORT = 465;
@@ -38,12 +46,12 @@ const MESSAGE = Object.freeze({
 
 const CERTIFICATE = createCertificate(LOOPBACK);
 
-function openChannel(server, { user = null } = {}) {
+function openChannel(server, { from = FROM, user = null } = {}) {
   const config = createTestConfig({
     env: compact({
       APP_SMTP_HOST: server.host,
       APP_SMTP_PORT: String(server.port),
-      APP_SMTP_FROM: FROM,
+      APP_SMTP_FROM: from,
       APP_SMTP_USER: user,
       APP_SMTP_PASSWORD: user === null
         ? null
@@ -72,10 +80,6 @@ async function openTlsServer(t, options = {}) {
 
 function listVerbs(server) {
   return server.commands.map(({ verb }) => verb);
-}
-
-function listArguments(server, step) {
-  return server.commands.filter(({ verb }) => verb === step).map(({ argument }) => argument);
 }
 
 describe('emailChannel.send: TLS', () => {
@@ -246,25 +250,24 @@ describe('emailChannel.send: refusals of the server', () => {
   });
 });
 
-describe('emailChannel.send: the recipient', () => {
-  const SEPARATED = [
-    ['anna,bob@example.com', '"anna,bob"@example.com'],
-    ['anna;bob@example.com', '"anna;bob"@example.com'],
-    ['anna<bob@example.com>', '"anna bob"@example.com'],
-  ];
-
-  test('sends to the stored address as one mailbox, its local part quoted: no part of it becomes a recipient of its own', async (t) => {
+describe('emailChannel.send: an address that is none as a whole', () => {
+  test('is refused for good as a recipient before a connection opens: no part of it becomes a recipient of its own', async (t) => {
     const server = await openTlsServer(t);
     const { send } = openChannel(server);
+    const errors = await mapSeries(['anna,bob@example.com', 'anna;bob@example.com', 'anna<bob@example.com>'], (recipient) => rejectionOf(send(MESSAGE, recipient)));
 
-    await mapSeries(SEPARATED, ([recipient]) => send(MESSAGE, recipient));
+    errors.forEach((error) => {
+      assert.deepEqual(classifyEmailError(error), { kind: CHANNEL_FAILURE.PERMANENT, reason: EMAIL_FAILURE_REASON.INVALID_RECIPIENT });
+    });
+    assert.deepEqual(server.commands, []);
+  });
 
-    const mailboxes = SEPARATED.map(([, mailbox]) => mailbox);
+  test('is a refusal of the app as the sender: the settings need a person', async (t) => {
+    const server = await openTlsServer(t);
+    const { send } = openChannel(server, { from: UNREADABLE_FROM });
 
-    assert.deepEqual(listArguments(server, SMTP_STEP.RCPT), mailboxes.map((mailbox) => `TO:<${mailbox}>`));
-    assert.deepEqual(server.messages.map(({ to }) => to), mailboxes.map((mailbox) => [mailbox]));
-    assert.deepEqual(server.messages.map(({ data }) => readMessageHeader(data, 'To')), mailboxes.map((mailbox) => `<${mailbox}>`));
-    assert.equal(listArguments(server, SMTP_STEP.RCPT).includes(`TO:<${SPLIT_RECIPIENT}>`), false);
+    assert.deepEqual(classifyEmailError(await rejectionOf(send())), { kind: CHANNEL_FAILURE.REFUSED, reason: EMAIL_FAILURE_REASON.SENDER });
+    assert.deepEqual(server.commands, []);
   });
 });
 

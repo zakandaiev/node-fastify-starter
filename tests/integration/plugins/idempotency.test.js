@@ -214,8 +214,6 @@ async function openCutAndDirect(t, redis = IMPATIENT) {
   };
 }
 
-// Counted at the proxy, not with MONITOR: on a busy shared Redis the first MONITOR line may come in one chunk with its
-// OK, and ioredis takes that line for the reply to a command and fails.
 function isStore(bytes) {
   return bytes.includes(STORE_MARK);
 }

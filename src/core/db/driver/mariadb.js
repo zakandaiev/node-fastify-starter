@@ -26,7 +26,7 @@ import {
 import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
 import { compact } from '#utils/object.js';
 import { isArray, isFunction, isNonEmptyString } from '#utils/type.js';
-import { createConnection, createPool } from 'mysql2/promise';
+import { createConnection, createPool, raw } from 'mysql2/promise';
 import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 
@@ -124,9 +124,8 @@ const UNDO_SQL = `ROLLBACK TO SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 // text goes on.
 const KILL_SQL = 'KILL QUERY :id';
 
-// MariaDB keeps as JSON more than JSON.parse reads ("1.", "[1e]", "\d" in a string). Thrown in the row parser of
-// mysql2, the error would leave the rest of the result set to a connection with no statement to read it, and the
-// connection would be lost.
+// MariaDB keeps as JSON more than JSON.parse reads ("1.", "[1e]", "\d" in a string), and its error, thrown in the row
+// parser of mysql2, would name no column.
 function readJson(field, next, onUnreadable) {
   try {
     return next();
@@ -620,6 +619,12 @@ async function toScriptError(state, connection, error, script) {
   return Object.assign(dbError, compact({ statementNumber, isRolledBack }));
 }
 
+// As a raw value, which mysql2 does not read: behind a text that holds SET NAMES, were it in a comment, it asks for the
+// charset of the session with a statement of its own, and QUESTIONS would count that one too.
+function sendScript(connection, text) {
+  return connection.query('?', [raw(text)]);
+}
+
 async function runScript(state, session, text, { signal } = {}) {
   if (!isNonEmptyString(text)) {
     throw new TypeError('script.run(text) requires the text of the script');
@@ -642,7 +647,7 @@ async function runScript(state, session, text, { signal } = {}) {
   const start = await readScriptState(state, connection);
 
   try {
-    await runKillable(state, connection, () => connection.query(text), { signal });
+    await runKillable(state, connection, () => sendScript(connection, text), { signal });
   } catch (error) {
     throw signal?.aborted && error === signal.reason
       ? error

@@ -32,7 +32,8 @@ of the frontend's domain, or proxy `/api` and `/upload` from the frontend with `
 - `429`, `503` and `409 REQUEST_IN_PROGRESS` carry `Retry-After`; a `503` without the envelope is a proxy's.
 - Show `meta.requestId` (`X-Request-Id`) in an error report: it finds the request in the logs.
 - `PATCH`: a missing key keeps its value, `null` clears it where allowed, no field at all is `409 NO_CHANGES`.
-- Send no `Content-Type: application/json` without a body (`400`).
+- Send no `Content-Type: application/json` without a body (`400`), and none with a broken parameter, such as
+  `application/json; utf-8` (`415`).
 - Put only a lower-case UUID into a path: an id from the address bar or storage may hold `../` or `?`.
 
 ## Lists

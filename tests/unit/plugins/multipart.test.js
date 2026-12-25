@@ -71,6 +71,7 @@ const ITEMS_URL = '/items';
 const MAX_FILES_URL = '/items/max-files';
 const TOTAL_URL = '/items/total';
 const PLAIN_URL = '/plain';
+const BROKEN_FORM_TYPE = 'multipart/form-data; boundary=a=b';
 const LOST_URL = '/items/lost';
 const FAILED_URL = '/items/failed';
 const UNKNOWN_URL = '/nowhere';
@@ -168,13 +169,14 @@ function sendForm(fastify, parts, { method = 'PATCH', url = ITEMS_URL, headers =
 function toRawHead({
   method = 'PATCH',
   url = ITEMS_URL,
+  type = FORM_TYPE,
   contentLength,
   headers = [],
 }) {
   return Buffer.from([
     `${method} ${url} HTTP/1.1`,
     'Host: localhost',
-    `Content-Type: ${FORM_TYPE}`,
+    `Content-Type: ${type}`,
     `Content-Length: ${contentLength}`,
     'Connection: close',
     ...headers,
@@ -784,11 +786,11 @@ describe('multipart plugin: an answer that comes before the end of a form', () =
     return Array.from({ length: Math.ceil(bytes.length / SLICE_BYTES) }, (unused, index) => bytes.subarray(index * SLICE_BYTES, (index + 1) * SLICE_BYTES));
   }
 
-  async function sendInSlices(port, { method, url }, body) {
+  async function sendInSlices(port, target, body) {
     const connection = await openRawConnection(port, { timeoutMs: SLOW_DEADLINE_MS });
     const sent = { lastAt: null };
 
-    await connection.write(toRawHead({ method, url, contentLength: body.length }));
+    await connection.write(toRawHead({ ...target, contentLength: body.length }));
     await mapSeries(toSlices(body), async (slice) => {
       await sleep(SLICE_PAUSE_MS);
       sent.lastAt = performance.now();
@@ -810,12 +812,21 @@ describe('multipart plugin: an answer that comes before the end of a form', () =
     });
   }
 
-  test('holds a refusal of the guard and of a route without files until the form has ended: over a connection the client closes, each answer comes whole', { timeout: SLOW_DEADLINE_MS * 2 }, async (t) => {
+  test('holds a refusal of the guard, of a route without files and of Fastify itself, for a broken boundary, until the form has ended: over a connection the client closes, each answer comes whole', { timeout: SLOW_DEADLINE_MS * 3 }, async (t) => {
     const { port, root } = await listenGuarded(t);
     const body = createForm([filePart('scans', createPdf(LARGE_FORM_BYTES), { filename: 'large.pdf', type: PDF })]);
-    const answers = await mapSeries([{ method: 'PATCH', url: ITEMS_URL }, { method: 'POST', url: PLAIN_URL }], (target) => sendInSlices(port, target, body));
+    const targets = [
+      { method: 'PATCH', url: ITEMS_URL },
+      { method: 'POST', url: PLAIN_URL },
+      { method: 'POST', url: PLAIN_URL, type: BROKEN_FORM_TYPE },
+    ];
+    const answers = await mapSeries(targets, (target) => sendInSlices(port, target, body));
 
-    assert.deepEqual(answers.map(({ status, body: answer }) => [status, answer.code]), [[401, 'AUTHENTICATION_ERROR'], [415, 'UNSUPPORTED_MEDIA_TYPE_ERROR']]);
+    assert.deepEqual(answers.map(({ status, body: answer }) => [status, answer.code]), [
+      [401, 'AUTHENTICATION_ERROR'],
+      [415, 'UNSUPPORTED_MEDIA_TYPE_ERROR'],
+      [415, 'UNSUPPORTED_MEDIA_TYPE_ERROR'],
+    ]);
     answers.forEach(({ answeredAt, lastSentAt }) => assert.ok(answeredAt >= lastSentAt, `the answer came at ${answeredAt}, before the last slice at ${lastSentAt}`));
     assert.equal(existsSync(root), false);
   });

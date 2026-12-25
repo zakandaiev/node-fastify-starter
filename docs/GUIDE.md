@@ -1371,21 +1371,21 @@ installs.
 
 | Package | Version | Why |
 |---|---|---|
-| `fastify`, `fastify-plugin`, `@fastify/autoload` | 5.12.8, 6.0.1, 6.6.0 | the framework; plugins that reach every route; loading plugins and routes by name |
+| `fastify`, `fastify-plugin`, `@fastify/autoload` | 5.12.10, 6.0.1, 6.6.0 | the framework; plugins that reach every route; loading plugins and routes by name |
 | `pino`, `pino-pretty` | 10.4.0, 13.2.0 | logs; pretty in dev mode, which the image may run |
 | `ajv`, `ajv-formats` | 8.20.0, 3.0.1 | env validation before Fastify starts; route validators |
-| `mysql2` | 3.26.1 | the MariaDB driver |
-| `ioredis` | 6.1.1 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
-| `@fastify/swagger`, `@fastify/swagger-ui` | 9.9.5, 6.1.5 | OpenAPI 3.1 and its UI, dev mode only |
-| `@fastify/cookie`, `@fastify/jwt` | 11.1.5, 10.2.9 | `Set-Cookie` with `SameSite`; HS256 with a pinned algorithm |
+| `mysql2` | 3.27.0 | the MariaDB driver |
+| `ioredis` | 6.2.0 | the Redis client: RESP3, pub/sub, `MULTI`, reconnects |
+| `@fastify/swagger`, `@fastify/swagger-ui` | 9.10.0, 6.1.5 | OpenAPI 3.1 and its UI, dev mode only |
+| `@fastify/cookie`, `@fastify/jwt` | 11.1.6, 10.2.10 | `Set-Cookie` with `SameSite`; HS256 with a pinned algorithm |
 | `@fastify/helmet`, `@fastify/cors` | 13.2.1, 11.4.3 | security headers that follow the browsers; CORS with cached preflights |
-| `@fastify/compress`, `@fastify/rate-limit` | 9.3.1, 11.3.0 | br, gzip, deflate; an atomic Redis script with a memory fallback |
-| `@fastify/multipart`, `@fastify/static` | 10.1.9, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
+| `@fastify/compress`, `@fastify/rate-limit` | 9.4.3, 11.3.1 | br, gzip, deflate; an atomic Redis script with a memory fallback |
+| `@fastify/multipart`, `@fastify/static` | 10.1.10, 11.0.0 | forms under limits (`Request.formData()` buffers everything); files with ETag and ranges |
 | `@fastify/websocket`, `ws` through it | 11.3.8, 8.23.1 | Node has no WebSocket server; the upgrade runs through Fastify's hooks; `ws` 8.23.0 or newer for the ping-flood fix |
 | `sharp` | 0.35.6 | JPEG, PNG and WebP under a pixel cap |
-| `nodemailer` | 10.6.4 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
-| `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.16.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
-| `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.15.0 | import rules, the `#…` aliases, Node globals (dev) |
+| `nodemailer` | 11.1.0 | SMTP with TLS, STARTTLS and AUTH; no dependencies |
+| `eslint`, `@eslint/js`, `@eslint/eslintrc`, `eslint-config-airbnb-base` | 10.17.0, 10.0.1, 3.3.7, 15.0.0 | lint and style (dev); airbnb's peer range stops before ESLint 10, hence `overrides.eslint` |
+| `eslint-plugin-import`, `eslint-import-resolver-alias`, `globals` | 2.32.0, 1.1.2, 17.15.1 | import rules, the `#…` aliases, Node globals (dev) |
 
 ## 28. Known limits
 
@@ -1418,8 +1418,8 @@ Left as they are on purpose; each is worth a change once it matters. Security tr
 - The daily cap of an address cuts a `+tag` only: dot variants of a Gmail address count as other mailboxes. Sends to
   one mailbox that run at the same moment each see the count before the others, so the cap may pass by their number,
   and `typeDailyLimits` by the transactions in flight (at most the pool connections of the API processes).
-- `isEmail()` is minimal: an unquoted local part may hold `,;:<>()`; a domain takes only letters, marks, digits, `-`
-  and `_`. Delivery is the real check.
+- `isEmail()` takes no quoted local part, such as `"anna maria"@example.com`; a domain takes only letters, marks,
+  digits, `-` and `_`. Delivery is the real check.
 - An SMS provider takes no idempotency key: a deadline after it took the message makes the retry send it again, unless
   its delivery report came first.
 - A delivery report is posted once: one lost (the app or its database down, a refused signature) leaves the state

@@ -8,8 +8,10 @@ import {
 import { BlockList, isIP, isIPv4 } from 'node:net';
 
 export const EMAIL_MAX_LENGTH = 254;
+// nodemailer reads quotes, comments and invisible characters out of the local part: a letter to "anna(1)@example.com"
+// goes to anna@example.com, past the caps of that mailbox. U+200C and U+200D stay: Persian and Indic words need them.
 // A label of the domain holds what a host takes, as the EHLO name is made of it, and no dot: the match is linear.
-const EMAIL_REGEXP = /^[^\s@\p{Cc}]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
+const EMAIL_REGEXP = /^(?!\.)[^\s@\p{Cc}[\p{Cf}--[\u200C\u200D]]"\(\),:;<>\[\]\\]+@[\p{L}\p{M}\p{N}_\-]+(?:\.[\p{L}\p{M}\p{N}_\-]+)+$/v;
 
 // The longest address that browsers, proxies and CDNs all take.
 export const URL_MAX_LENGTH = 2048;

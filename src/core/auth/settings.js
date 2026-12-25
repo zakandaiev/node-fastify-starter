@@ -15,7 +15,6 @@ export function readLifetimes(authConfig) {
   };
 }
 
-// A part of a second would only show itself after a rotation is committed, when its cookies are written.
 export function assertAuthConfig(authConfig) {
   assertDurations(authConfig, DURATION_KEYS, 'config.auth');
 
