@@ -1,6 +1,8 @@
 import { createContext, runInContext } from '#core/context/index.js';
 import { createDb } from '#core/db/index.js';
+import { withTransaction } from '#core/db/transaction.js';
 import { createLogger } from '#core/logger/index.js';
+import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
 import { buildTestApp } from '#root/tests/helper/app.js';
 import { waitFor } from '#root/tests/helper/async.js';
 import { createTestConfig, createTestEnv } from '#root/tests/helper/config.js';
@@ -50,6 +52,8 @@ const GATE_PREFIX = 'nfs-test-gate:';
 const GATE_WAIT_SECONDS = 10;
 const LOCK_WAIT_STATE = 'User lock';
 const SLEEP_STATE = 'User sleep';
+
+const SHORT_STATEMENT_COUNT = 10000;
 
 // A database that a session still holds locked is left for the next run instead of being waited for:
 // the server would wait a day.
@@ -202,7 +206,7 @@ export function findSessionId(pool, mark, database) {
   return findSession(pool, { mark, database }, `a session that runs "${mark}"`);
 }
 
-// "mark" must be in the only SLEEP() of its script: the server lists the whole rest of a script against its session
+// "mark" must be in no other SLEEP() of its script: the server lists the whole rest of a script against its session
 // before it has reached the statement, so the session is told by its state. Unlike a gate, KILL QUERY fails a SELECT
 // that sleeps, and the rest of its script is not run.
 export function findSleepingSessionId(pool, mark, database) {
@@ -216,6 +220,27 @@ export function waitForBlockedSessions(pool, mark, count, { blockedMs = BLOCKED_
     database,
     blockedMs,
   }, `${count} sessions to wait in a statement with "${mark}"`);
+}
+
+// Sleeps in a condition: a kill that comes before the wait of "SELECT SLEEP(60)" ends it with a row and no error, and a
+// KILL of one sleeping session may keep every other SLEEP() of the server from its wait for 2 seconds.
+export function createSleep(mark = 'slept') {
+  return `SELECT seq AS ${mark} FROM seq_1_to_2 WHERE SLEEP(60) = 0`;
+}
+
+export function createShortStatements(table) {
+  const inserts = Array.from({ length: SHORT_STATEMENT_COUNT }, (unused, index) => `INSERT INTO ${table} (id) VALUES (${index + 1});\n`);
+
+  return `${inserts.join('')}${createSleep()};\n`;
+}
+
+// Committed or not: a script writes inside its transaction.
+export function waitForFirstRow(pool, table) {
+  return waitFor(() => pool.run(() => withTransaction(async () => {
+    const { rows } = await pool.db.query(`SELECT id FROM ${table} LIMIT 1`);
+
+    return rows.length > 0;
+  }, { isolation: ISOLATION_LEVEL.READ_UNCOMMITTED })), `the first row of "${table}"`);
 }
 
 export function killSession(pool, id, { isQueryOnly = false } = {}) {

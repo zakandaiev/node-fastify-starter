@@ -21,6 +21,7 @@ import {
   assertSignal,
   isTimeoutError,
   pLimit,
+  sleep,
   withTimeout,
 } from '#utils/async.js';
 import { convertStringToMs, convertStringToSeconds, convertStringToWholeSeconds } from '#utils/date.js';
@@ -70,6 +71,7 @@ const CLOSE_TIMEOUT_CODE = 'CLOSE_TIMEOUT';
 const ABORT_EVENT = 'abort';
 const CONNECTION_EVENT = 'connection';
 const CLOSE_EVENT = 'close';
+const DATA_EVENT = 'data';
 const REJECTED = 'rejected';
 
 const UNREADABLE_JSON_CODE = 'UNREADABLE_JSON';
@@ -119,10 +121,23 @@ const SCRIPT_SAVEPOINT = 'script_start';
 const SAVEPOINT_SQL = `SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 const UNDO_SQL = `ROLLBACK TO SAVEPOINT ${SCRIPT_SAVEPOINT}`;
 
-// The server answers a killed statement with "Query execution was interrupted" and runs no statement of its text after
-// it, unless the statement takes the kill for its answer: GET_LOCK() ends with NULL, DO SLEEP() with no error, and the
-// text goes on.
+// One kill is not enough for a text. The server drops one that finds its statement done, and GET_LOCK() and DO SLEEP()
+// take it for their answer: the text goes on. One that falls between two statements ends the text without its last
+// packet, and the client waits for that packet for ever.
 const KILL_SQL = 'KILL QUERY :id';
+
+// A session with a kill pending is listed as "Killed", idle or not; one listed as "Busy" is at work and shows no text.
+const IDLE_SESSION_SQL = `
+  SELECT id
+  FROM information_schema.processlist
+  WHERE id = :id AND command IN ('Sleep', 'Killed') AND info IS NULL
+`;
+
+// The packet the server has not sent: the mark of an error, 1317 (ER_QUERY_INTERRUPTED) in two bytes, SQLSTATE, text.
+const INTERRUPTED_PAYLOAD = Buffer.concat([
+  Buffer.from([0xff, 0x25, 0x05]),
+  Buffer.from('#70100Query execution was interrupted'),
+]);
 
 // MariaDB keeps as JSON more than JSON.parse reads ("1.", "[1e]", "\d" in a string), and its error, thrown in the row
 // parser of mysql2, would name no column.
@@ -509,25 +524,82 @@ async function connectAlone(options) {
   }
 }
 
+async function killAndLook(state, killer, binding) {
+  await run(killer, prepare(state, KILL_SQL, binding).text);
+
+  const { rows } = await execute(state, killer, prepare(state, IDLE_SESSION_SQL, binding));
+
+  await killer.end();
+
+  return { isIdle: rows.length > 0 };
+}
+
 // On the server, never by a cut socket: the server goes on with a statement whose client is gone. Through a connection
-// of its own, with no database, which a dropped one would refuse: one of the pool may be the caller's only one.
+// of its own, with no database, which a dropped one would refuse: one of the pool may be the caller's only one. With a
+// deadline: the run waits for the kill, also once its text has ended.
 async function killStatement(state, connection) {
+  const { connectionOptions } = state;
+
   try {
-    const killer = await connectAlone({ ...state.connectionOptions, database: undefined });
+    const killer = await connectAlone({ ...connectionOptions, database: undefined });
 
     try {
-      await run(killer, prepare(state, KILL_SQL, { id: connection.threadId }).text);
-    } finally {
-      await killer.end();
-    }
+      return await withTimeout(() => killAndLook(state, killer, { id: connection.threadId }), connectionOptions.connectTimeout);
+    } catch (error) {
+      abort(killer);
 
-    return true;
+      throw error;
+    }
   } catch {
-    return false;
+    return { isIdle: false };
   }
 }
 
-// The kill is waited for: one that arrives while the session runs its next statement would stop that one.
+// mysql2 sends nothing while it waits for an answer, and has no way to give the wait up: it is handed the answer here.
+// QUESTIONS counts the ping in the place of the statement the kill has kept from starting.
+async function answerForServer(state, connection) {
+  const { stream, sequenceId } = connection.connection;
+  const header = Buffer.from([INTERRUPTED_PAYLOAD.length, 0, 0, sequenceId]);
+
+  stream.emit(DATA_EVENT, Buffer.concat([header, INTERRUPTED_PAYLOAD]));
+
+  try {
+    await withTimeout(() => run(connection, PING_SQL), state.killIntervalMs);
+  } catch {
+    abort(connection);
+  }
+}
+
+// An idle session alone proves nothing: its answer may be on the way to the client or, with no byte come back yet, the
+// text on the way to the server. The answer is missing once two looks in a row find it idle with nothing come between.
+// Inside a packet the connection is cut: mysql2 would read what it is handed as the rest of that packet.
+async function stopStatement(state, connection, { settled, bytesBefore, quietAt = null }) {
+  const { isIdle } = await killStatement(state, connection);
+  const { stream: { bytesRead }, packetParser } = connection.connection;
+
+  if (isIdle && bytesRead === quietAt) {
+    return packetParser.hasPendingData()
+      ? abort(connection)
+      : answerForServer(state, connection);
+  }
+
+  try {
+    await sleep(state.killIntervalMs, { signal: settled });
+  } catch {
+    return false;
+  }
+
+  return stopStatement(state, connection, {
+    settled,
+    bytesBefore,
+    quietAt: isIdle && bytesRead > bytesBefore
+      ? bytesRead
+      : null,
+  });
+}
+
+// The kill is waited for: one that arrives while the session runs its next statement would stop that one. fn sends one
+// text: between two of them an idle session would pass for one that has lost its answer.
 async function runKillable(state, connection, fn, { signal } = {}) {
   if (!isFunction(fn)) {
     throw new TypeError('runKillable(connection, fn) requires a function');
@@ -536,10 +608,12 @@ async function runKillable(state, connection, fn, { signal } = {}) {
   assertSignal(signal, 'runKillable(connection, fn, { signal })');
   signal?.throwIfAborted();
 
-  const kill = { pending: null };
+  const { bytesRead: bytesBefore } = connection.connection.stream;
+  const settled = new AbortController();
+  const stop = { pending: null };
 
   function onAbort() {
-    kill.pending = killStatement(state, connection);
+    stop.pending = stopStatement(state, connection, { settled: settled.signal, bytesBefore });
   }
 
   signal?.addEventListener(ABORT_EVENT, onAbort, { once: true });
@@ -548,7 +622,8 @@ async function runKillable(state, connection, fn, { signal } = {}) {
     return await fn();
   } finally {
     signal?.removeEventListener(ABORT_EVENT, onAbort);
-    await kill.pending;
+    settled.abort();
+    await stop.pending;
   }
 }
 
@@ -580,11 +655,11 @@ async function readScriptState(state, connection) {
 async function readFailedStatement(state, connection, { start, text }) {
   try {
     const { questionCount, receivedByteCount } = await readScriptState(state, connection);
-    const isReset = Number(receivedByteCount) < Number(start.receivedByteCount) + Buffer.byteLength(text);
+    const isCounted = Number(receivedByteCount) >= Number(start.receivedByteCount) + Buffer.byteLength(text);
 
-    return isReset
-      ? null
-      : Number(questionCount) - Number(start.questionCount) - 1;
+    return isCounted
+      ? Number(questionCount) - Number(start.questionCount) - 1
+      : null;
   } catch {
     return null;
   }
@@ -823,6 +898,7 @@ export function createMariadbDriver(config) {
     connectionLimit: config.connectionLimit,
     queueLimit: config.queueLimit,
     timeLimitPrefix: `SET STATEMENT max_statement_time=${convertStringToSeconds(config.statementTimeout)} FOR `,
+    killIntervalMs: convertStringToMs(config.killInterval),
     verifyTimeoutMs: convertStringToMs(config.verifyTimeout),
     closeTimeoutMs: convertStringToMs(config.closeTimeout),
     abandonedCount: 0,

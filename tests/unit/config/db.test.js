@@ -15,6 +15,7 @@ const DURATION_KEYS = [
   'slowQueryThreshold',
   'lockWaitTimeout',
   'transactionTimeout',
+  'killInterval',
   'verifyTimeout',
   'closeTimeout',
   'keepAliveDelay',

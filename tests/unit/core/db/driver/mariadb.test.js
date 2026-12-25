@@ -45,7 +45,7 @@ function createConnection(failure = null) {
 
   return {
     calls,
-    connection: {},
+    connection: { stream: { bytesRead: 0 } },
     query(sql) {
       calls.push(sql);
 

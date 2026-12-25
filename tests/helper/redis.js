@@ -254,14 +254,20 @@ function trackSocket(proxy, socket) {
   return socket;
 }
 
-function takeCut(proxy, bytes) {
-  if (!proxy.pickCut?.(bytes)) {
+const PICK = Object.freeze({ CUT: 'pickCut', HELD: 'pickHeld', LOST: 'pickLost' });
+
+function arm(proxy, name, pickSent) {
+  proxy[name] = pickSent;
+
+  return true;
+}
+
+function takePicked(proxy, name, bytes) {
+  if (!proxy[name]?.(bytes)) {
     return false;
   }
 
-  proxy.pickCut = null;
-
-  return true;
+  return arm(proxy, name, null);
 }
 
 // The cut waits for the first byte of the answer, not a moment after the request: by then the server has done what the
@@ -269,6 +275,8 @@ function takeCut(proxy, bytes) {
 function joinThroughProxy(proxy, client, target) {
   const upstream = trackSocket(proxy, net.connect(target));
   let isCut = false;
+
+  proxy.upstreams.add(upstream);
 
   function cut() {
     client.destroy();
@@ -278,22 +286,39 @@ function joinThroughProxy(proxy, client, target) {
   trackSocket(proxy, client);
   client.on('data', (bytes) => {
     proxy.sent.push(bytes);
-    isCut = isCut || takeCut(proxy, bytes);
+    isCut = isCut || takePicked(proxy, PICK.CUT, bytes);
+
+    if (takePicked(proxy, PICK.HELD, bytes)) {
+      upstream.cork();
+    }
+
     upstream.write(bytes);
   });
-  upstream.on('data', (bytes) => (isCut
-    ? cut()
-    : client.write(bytes)));
+  upstream.on('data', (bytes) => {
+    if (isCut) {
+      cut();
+    } else if (!takePicked(proxy, PICK.LOST, bytes)) {
+      client.write(bytes);
+    }
+  });
   client.once('close', () => upstream.destroy());
-  upstream.once('close', () => client.destroy());
+  upstream.once('close', () => {
+    proxy.upstreams.delete(upstream);
+    client.destroy();
+  });
 
   return true;
 }
 
-function armCut(proxy, pickCut) {
-  proxy.pickCut = pickCut;
+function holdAnswers(proxy) {
+  proxy.upstreams.forEach((socket) => socket.pause());
 
   return true;
+}
+
+// read() of a paused socket emits what it returns as "data" too.
+function passHeld(proxy, byteCount) {
+  return [...proxy.upstreams].filter((socket) => socket.isPaused() && socket.read(byteCount)).length > 0;
 }
 
 function killProxied(proxy) {
@@ -306,21 +331,28 @@ function killProxied(proxy) {
 
 function setFrozen(proxy, isFrozen) {
   proxy.isFrozen = isFrozen;
-  proxy.sockets.forEach((socket) => (isFrozen
-    ? socket.pause()
-    : socket.resume()));
+  proxy.sockets.forEach((socket) => {
+    if (isFrozen) {
+      socket.pause();
+    } else {
+      socket.uncork();
+      socket.resume();
+    }
+  });
 
   return true;
 }
 
 // Frozen, the proxy holds the bytes as TCP does and passes them on in order once thawed; a connection torn down
-// meanwhile takes what it held with it. countSent(pickSent) counts chunks, not commands: a pipeline may send several
-// commands in one.
+// meanwhile takes what it held with it. A pick sees chunks, not commands: a pipeline may send several commands in one.
 export async function createTcpProxy(t, target) {
   const proxy = {
     isFrozen: false,
     sockets: new Set(),
+    upstreams: new Set(),
     pickCut: null,
+    pickHeld: null,
+    pickLost: null,
     sent: [],
   };
   const server = net.createServer((client) => joinThroughProxy(proxy, client, target));
@@ -342,7 +374,11 @@ export async function createTcpProxy(t, target) {
     freeze: () => setFrozen(proxy, true),
     thaw: () => setFrozen(proxy, false),
     kill: () => killProxied(proxy),
-    cutAnswerTo: (pickCut) => armCut(proxy, pickCut),
+    cutAnswerTo: (pickCut) => arm(proxy, PICK.CUT, pickCut),
+    loseAnswer: (pickAnswer) => arm(proxy, PICK.LOST, pickAnswer),
+    holdAnswers: () => holdAnswers(proxy),
+    passHeld: (byteCount) => passHeld(proxy, byteCount),
+    holdFrom: (pickSent) => arm(proxy, PICK.HELD, pickSent),
     countSent: (pickSent) => proxy.sent.filter((bytes) => pickSent(bytes)).length,
     countConnections: () => proxy.sockets.size / 2,
   };

@@ -42,6 +42,7 @@ const DURATION_KEYS = Object.freeze([
   'slowQueryThreshold',
   'lockWaitTimeout',
   'transactionTimeout',
+  'killInterval',
   'verifyTimeout',
   'closeTimeout',
   'keepAliveDelay',

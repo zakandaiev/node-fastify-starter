@@ -22,6 +22,7 @@ const DURATION_KEYS = Object.freeze([
   'slowQueryThreshold',
   'lockWaitTimeout',
   'transactionTimeout',
+  'killInterval',
   'verifyTimeout',
   'closeTimeout',
   'keepAliveDelay',
@@ -55,7 +56,7 @@ describe('createDb', () => {
   });
 
   test('refuses a duration that is zero, below zero or not a duration, each of them: one read on a rare path only would fail on the day that path is taken', () => {
-    const refusal = /config\.db requires connectTimeout, statementTimeout, slowQueryThreshold, lockWaitTimeout, transactionTimeout, verifyTimeout, closeTimeout, keepAliveDelay, migrationLockTimeout, migrationTableLockTimeout, migrationIdleTimeout, migrationReferenceStaleAfter to be above zero/;
+    const refusal = /config\.db requires connectTimeout, statementTimeout, slowQueryThreshold, lockWaitTimeout, transactionTimeout, killInterval, verifyTimeout, closeTimeout, keepAliveDelay, migrationLockTimeout, migrationTableLockTimeout, migrationIdleTimeout, migrationReferenceStaleAfter to be above zero/;
 
     DURATION_KEYS.forEach((key) => {
       assert.throws(() => createDb({ ...DB_CONFIG, [key]: '0s' }), refusal, key);

@@ -44,6 +44,7 @@ const TEST_CONFIG = Object.freeze({
     migrationTableLockTimeout: '2s',
     lockWaitTimeout: '3s',
     transactionTimeout: '10s',
+    killInterval: '0.1s',
   },
   redis: { keyPrefix: PROCESS_KEY_PREFIX },
   upload: { storage: { ...createUploadConfig().storage, root: PROCESS_UPLOAD_ROOT } },

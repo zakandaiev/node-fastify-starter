@@ -2,20 +2,25 @@ import { DbError } from '#core/db/error.js';
 import { withTransaction } from '#core/db/transaction.js';
 import { DB_ERROR_KIND } from '#enums/db-error-kind.js';
 import { ERROR_CODE } from '#enums/error-code.js';
-import { ISOLATION_LEVEL } from '#enums/isolation-level.js';
 import { rejectionOf, waitFor } from '#root/tests/helper/async.js';
 import {
   ACCOUNT_HOST,
   countSessionsLeft,
   createDatabaseName,
   createGate,
+  createShortStatements,
+  createSleep,
   createTestDb,
   findSessionId,
   findSleepingSessionId,
   killSession,
+  waitForFirstRow,
 } from '#root/tests/helper/db.js';
 import { listTableNames } from '#root/tests/helper/migration.js';
-import { mapSeries } from '#utils/async.js';
+import { createTcpProxy } from '#root/tests/helper/redis.js';
+import { getServiceAddress } from '#root/tests/helper/service.js';
+import { mapSeries, sleep } from '#utils/async.js';
+import { convertStringToMs } from '#utils/date.js';
 import { pick } from '#utils/object.js';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
@@ -193,6 +198,35 @@ const KILLED_MARK = 'awaits_the_signal';
 const KILLED_SCRIPT = `INSERT INTO entries (id) VALUES (1);\nSELECT SLEEP(60) AS ${KILLED_MARK};\nINSERT INTO entries (id) VALUES (2);\n`;
 const HANG_TIMEOUT_MS = 10000;
 
+const INTERRUPTED_MESSAGE = 'Query execution was interrupted';
+const INTERRUPTED = Object.freeze({ code: 'ER_QUERY_INTERRUPTED', errno: 1317, sqlState: '70100' });
+
+const UNDONE_STOPS = 10;
+const COMMITTED_STOPS = 4;
+const TWO_CONNECTIONS_LIMIT = 'MAX_USER_CONNECTIONS 2';
+const KILLS_MISSED = 4;
+const LONG_KILL_INTERVAL = '3s';
+const KILLER_TIMEOUT = '1s';
+
+const COMMITTING = 'COMMIT;\n';
+const PING = 'SELECT 1';
+
+const KILL_TAKEN_LAST_SCRIPT = `INSERT INTO entries (id) VALUES (1);\nDO SLEEP(60), '${KILLED_MARK}';\n`;
+const KILL_TAKEN_SCRIPT = `${KILL_TAKEN_LAST_SCRIPT}${createSleep()};\n`;
+const LATE_SCRIPT = `INSERT INTO entries (id) VALUES (1);\n${createSleep(KILLED_MARK)};\n`;
+
+const UNDONE_ROWS = 300000;
+const LONG_UNDO_SCRIPT = `
+  INSERT INTO entries (id) VALUES (0);
+  INSERT INTO entries (id) SELECT seq + SLEEP(IF(seq = ${UNDONE_ROWS}, 60, 0)) AS ${KILLED_MARK} FROM seq_1_to_${UNDONE_ROWS};
+`;
+
+// The first statement gives the test time to hold the answers before one has come. The packet of an OK takes 11 bytes.
+const OK_BYTES = 11;
+const ANSWER_PART_BYTES = 10;
+const OK_STATEMENTS = Object.freeze(['DO SLEEP(0.2)', ...[1, 2, 3].map((id) => `INSERT INTO entries (id) VALUES (${id})`)]);
+const SLOWLY_ANSWERED_SCRIPT = `${OK_STATEMENTS.join(';\n')};\nSELECT SLEEP(60) AS ${KILLED_MARK};\n`;
+
 const testDb = await createTestDb();
 
 const TOLD_BY_SERVER = Object.freeze([
@@ -232,14 +266,6 @@ async function readTotals(ids) {
   return rows.map((row) => row.total);
 }
 
-function readUncommittedIds() {
-  return testDb.run(() => withTransaction(async () => {
-    const { rows } = await testDb.db.query('SELECT id FROM entries ORDER BY id');
-
-    return rows.map((row) => row.id);
-  }, { isolation: ISOLATION_LEVEL.READ_UNCOMMITTED }));
-}
-
 // A transaction that has read "entries" holds it: a statement that needs the table to itself waits until it ends.
 function withEntriesHeld(fn) {
   return testDb.run(() => withTransaction(async () => {
@@ -254,13 +280,62 @@ async function settleOvertaken(t, ending = '') {
   const running = Promise.allSettled([runScript(`${READING_STEPS}${gate.statement};\n${WRITING_STEP}\n${ending}`)]);
 
   t.after(() => running);
-  await waitFor(async () => (await readUncommittedIds()).length === 1, 'the script to note what it has read');
+  await waitForFirstRow(testDb, 'entries');
   await testDb.readRows('UPDATE counters SET total = :total WHERE id = 1', { total: OTHER_TOTAL });
   await gate.open();
 
   const [outcome] = await running;
 
   return outcome;
+}
+
+// A script that a failed test leaves asleep holds the tables the next test drops. Its session is ended from outside:
+// its own kill needs the account and the proxy, which the hooks made before this one have taken away by then.
+function startScript(t, text, options) {
+  const controller = new AbortController();
+  const session = { id: null };
+
+  async function runNoted(script) {
+    const { rows: [{ id }] } = await script.query('SELECT CONNECTION_ID() AS id');
+
+    session.id = id;
+
+    return script.run(text, { signal: controller.signal });
+  }
+
+  const running = rejectionOf(withScript(runNoted, options));
+
+  t.after(() => Promise.allSettled([killSession(testDb, session.id), running]));
+
+  return function stop() {
+    controller.abort();
+
+    return running;
+  };
+}
+
+async function stopMidway(t, table, { head = '', pool } = {}) {
+  await testDb.readRows(`CREATE TABLE ${table} (id INT PRIMARY KEY) ENGINE=InnoDB`);
+
+  const stop = startScript(t, `${head}${createShortStatements(table)}`, { pool });
+
+  await waitForFirstRow(testDb, table);
+
+  return { error: await stop(), ids: await readIds(table) };
+}
+
+function stopEach(t, count, options) {
+  return Promise.all(Array.from({ length: count }, (unused, index) => stopMidway(t, `entries_${index + 1}`, options)));
+}
+
+function waitForKills(count) {
+  return sleep(count * convertStringToMs(testDb.config.db.killInterval));
+}
+
+async function isIdle(sessionId) {
+  const rows = await testDb.readRows('SELECT id FROM information_schema.processlist WHERE id = :id AND info IS NULL', { id: sessionId });
+
+  return rows.length > 0;
 }
 
 async function findDatabasesOf(table, databases) {
@@ -424,7 +499,7 @@ describe('script: transaction', { skip: testDb.skip }, () => {
     const running = runScript(`INSERT INTO entries (id) VALUES (1);\n${gate.statement};\nINSERT INTO entries (id) VALUES (2);\n`);
 
     t.after(() => Promise.allSettled([running]));
-    await waitFor(async () => (await readUncommittedIds()).length === 1, 'the first row of the script');
+    await waitForFirstRow(testDb, 'entries');
 
     assert.deepEqual(await readIds(), []);
 
@@ -950,27 +1025,261 @@ describe('script: a signal', { skip: testDb.skip }, () => {
   beforeEach(() => testDb.reset());
 
   test('kills on the server the statement the script is at when its signal aborts: the rest of the text is not run, what the script wrote is undone, and the error names the statement', { timeout: HANG_TIMEOUT_MS }, async (t) => {
-    const controller = new AbortController();
+    await createEntries();
+
+    const stop = startScript(t, KILLED_SCRIPT);
+
+    await findSleepingSessionId(testDb, KILLED_MARK);
+
+    const error = await stop();
+
+    assert.ok(error instanceof DbError);
+    assert.equal(error.message, INTERRUPTED_MESSAGE);
+    assert.deepEqual({ ...error }, { ...INTERRUPTED, statementNumber: 2, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('stops a text of many short statements wherever the signal finds it, for an account that owns only its database: every run ends as a killed one, and all of it is undone', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const owner = testDb.open({ env: await testDb.createOwner(t) }, t);
+    const stops = await stopEach(t, UNDONE_STOPS, { pool: owner });
+
+    stops.forEach(({ error, ids }) => {
+      const { statementNumber, ...details } = { ...error };
+
+      assert.ok(error instanceof DbError);
+      assert.equal(error.message, INTERRUPTED_MESSAGE);
+      assert.ok(Number.isInteger(statementNumber), String(statementNumber));
+      assert.deepEqual(details, { ...INTERRUPTED, isRolledBack: true });
+      assert.deepEqual(ids, []);
+    });
+  });
+
+  test('names the first statement that has not run when such a text commits as it goes, which a kill most often finds between two statements: each one before it has kept its row', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const warn = t.mock.method(console, 'error', () => {});
+    const stops = await stopEach(t, COMMITTED_STOPS, { head: COMMITTING });
+
+    stops.forEach(({ error, ids }) => {
+      assert.equal(error.message, INTERRUPTED_MESSAGE);
+      assert.deepEqual({ ...error }, { ...INTERRUPTED, statementNumber: ids.length + 2 });
+      assert.equal(ids.at(-1), ids.length);
+    });
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  test('kills a text again whose statement has taken the kill for its answer: DO SLEEP() ends with no error, and the statement after it is stopped', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    await createEntries();
+
+    const stop = startScript(t, KILL_TAKEN_SCRIPT);
+
+    await findSleepingSessionId(testDb, KILLED_MARK);
+
+    assert.deepEqual({ ...await stop() }, { ...INTERRUPTED, statementNumber: 3, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('sends the kill again until the server takes it: with no connection left for the account the text runs on, and stops once there is one', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const account = await testDb.createOwner(t, [], { limit: TWO_CONNECTIONS_LIMIT });
+    const owner = testDb.open({ env: account, db: { connectionLimit: ONE_CONNECTION } }, t);
+
+    await createEntries();
+    await owner.db.ping();
+
+    const stop = startScript(t, KILLED_SCRIPT, { pool: owner });
+    const sessionId = await findSleepingSessionId(testDb, KILLED_MARK);
+    const stopping = stop();
+
+    await waitForKills(KILLS_MISSED);
+
+    assert.equal(await findSleepingSessionId(testDb, KILLED_MARK), sessionId);
+
+    await owner.db.close();
+
+    assert.deepEqual({ ...await stopping }, { ...INTERRUPTED, statementNumber: 2, isRolledBack: true });
+  });
+
+  test('sends the kill again when the connection of the last one has gone silent: it is cut after connectTimeout, not waited for', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv, db: { connectTimeout: KILLER_TIMEOUT } }, t);
+
+    function isKill(bytes) {
+      return bytes.includes('KILL QUERY');
+    }
+
+    await createEntries();
+    proxy.holdFrom(isKill);
+
+    const stop = startScript(t, KILLED_SCRIPT, { pool });
+
+    await findSleepingSessionId(testDb, KILLED_MARK);
+
+    assert.deepEqual({ ...await stop() }, { ...INTERRUPTED, statementNumber: 2, isRolledBack: true });
+    assert.equal(proxy.countSent(isKill), 2);
+  });
+
+  test('waits for a text that is still on its way to the server when its signal aborts, though the session stands idle, and stops it there', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
+
+    function isText(bytes) {
+      return bytes.includes(KILLED_MARK);
+    }
+
+    await createEntries();
+    proxy.holdFrom(isText);
+
+    const stop = startScript(t, LATE_SCRIPT, { pool });
+
+    await waitFor(() => proxy.countSent(isText) === 1, 'the text to leave the client');
+
+    const stopping = stop();
+
+    assert.equal(await Promise.race([stopping, waitForKills(KILLS_MISSED)]), undefined);
+
+    proxy.thaw();
+
+    const { errno, isRolledBack } = await stopping;
+
+    assert.deepEqual({ errno, isRolledBack }, { errno: INTERRUPTED.errno, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('goes on with a session that has ended its text without an answer, as after a kill between two statements: the text fails as a killed one, and the session itself proves that all of it is undone', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
 
     await createEntries();
 
-    const running = rejectionOf(withScript((script) => script.run(KILLED_SCRIPT, { signal: controller.signal })));
+    const stop = startScript(t, KILLED_SCRIPT, { pool });
 
-    t.after(() => Promise.allSettled([running]));
     await findSleepingSessionId(testDb, KILLED_MARK);
-    controller.abort();
+    proxy.loseAnswer((bytes) => bytes.includes(INTERRUPTED_MESSAGE));
 
-    const error = await running;
+    const error = await stop();
 
-    assert.ok(error instanceof DbError);
-    assert.equal(error.message, 'Query execution was interrupted');
-    assert.deepEqual({ ...error }, {
-      code: 'ER_QUERY_INTERRUPTED',
-      errno: 1317,
-      sqlState: '70100',
-      statementNumber: 2,
-      isRolledBack: true,
+    assert.equal(error.message, INTERRUPTED_MESSAGE);
+    assert.deepEqual({ ...error }, { ...INTERRUPTED, statementNumber: 3, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('waits for the server to undo a killed statement, however many looks that takes: a session at work owes its answer still', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    await createEntries();
+
+    const stop = startScript(t, LONG_UNDO_SCRIPT);
+
+    await findSleepingSessionId(testDb, KILLED_MARK);
+
+    assert.deepEqual({ ...await stop() }, { ...INTERRUPTED, statementNumber: 2, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('waits for an answer that comes slowly, a packet between two looks, and takes it for what it says', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
+
+    await createEntries();
+
+    const stop = startScript(t, SLOWLY_ANSWERED_SCRIPT, { pool });
+
+    await waitFor(() => proxy.countSent((bytes) => bytes.includes(KILLED_MARK)) === 1, 'the text to leave the client');
+    proxy.holdAnswers();
+    await findSleepingSessionId(testDb, KILLED_MARK);
+
+    const stopping = stop();
+    const passed = await mapSeries(OK_STATEMENTS, async () => {
+      await waitForKills(0.5);
+
+      return proxy.passHeld(OK_BYTES);
     });
+
+    proxy.thaw();
+
+    assert.deepEqual(passed, OK_STATEMENTS.map(() => true));
+    assert.deepEqual({ ...await stopping }, { ...INTERRUPTED, statementNumber: OK_STATEMENTS.length + 1, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('cuts the connection when the answer has stopped inside a packet: the script fails as on a lost connection, and claims nothing', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
+
+    await createEntries();
+
+    const stop = startScript(t, KILLED_SCRIPT, { pool });
+    const sessionId = await findSleepingSessionId(testDb, KILLED_MARK);
+
+    proxy.holdAnswers();
+
+    const stopping = stop();
+
+    await waitFor(() => proxy.passHeld(ANSWER_PART_BYTES), 'the answer to the kill');
+
+    const error = await stopping;
+
+    assert.equal(error.message, 'The connection was closed with a statement in flight');
+    assert.deepEqual({ ...error }, { isFatal: true });
+    assert.equal(await countSessionsLeft(testDb, [sessionId]), 0);
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('takes an answer that is still on its way when the session already stands idle for what it says, as long as it comes before the second look', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv, db: { killInterval: LONG_KILL_INTERVAL } }, t);
+
+    await createEntries();
+
+    const stop = startScript(t, KILLED_SCRIPT, { pool });
+    const sessionId = await findSleepingSessionId(testDb, KILLED_MARK);
+
+    proxy.holdAnswers();
+
+    const stopping = stop();
+
+    await waitFor(() => isIdle(sessionId), 'the session to stand idle after the kill');
+    await waitFor(() => proxy.countConnections() === 1, 'the connection of the kill to close');
+    proxy.thaw();
+
+    assert.deepEqual({ ...await stopping }, { ...INTERRUPTED, statementNumber: 2, isRolledBack: true });
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('ends also when the answer to the kill does not come through: the connection is cut, and with no word from the session neither a rollback nor a statement is named', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
+
+    await createEntries();
+
+    const stop = startScript(t, KILLED_SCRIPT, { pool });
+    const sessionId = await findSleepingSessionId(testDb, KILLED_MARK);
+
+    proxy.holdAnswers();
+
+    const error = await stop();
+
+    assert.equal(error.message, INTERRUPTED_MESSAGE);
+    assert.deepEqual({ ...error }, INTERRUPTED);
+    assert.equal(await countSessionsLeft(testDb, [sessionId]), 0);
+    assert.deepEqual(await readIds(), []);
+  });
+
+  test('proves nothing by the answers of a session that is one behind: the answer it has given up on comes after all, to the next statement, and neither a rollback nor a statement is named', { timeout: HANG_TIMEOUT_MS }, async (t) => {
+    const proxy = await createTcpProxy(t, getServiceAddress('mariadb'));
+    const pool = testDb.open({ env: proxy.databaseEnv }, t);
+
+    // mysql2 tells of an answer that is one behind on the console.
+    t.mock.method(console, 'error', () => {});
+    await createEntries();
+
+    const stop = startScript(t, KILL_TAKEN_LAST_SCRIPT, { pool });
+
+    await findSleepingSessionId(testDb, KILLED_MARK);
+    proxy.holdAnswers();
+
+    const stopping = stop();
+
+    await waitFor(() => proxy.countSent((bytes) => bytes.includes(PING)) === 1, 'the driver to ask the session again');
+    proxy.thaw();
+
+    assert.deepEqual({ ...await stopping }, INTERRUPTED);
     assert.deepEqual(await readIds(), []);
   });
 

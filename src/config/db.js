@@ -21,6 +21,10 @@ export function createDbConfig(env) {
 
     transactionTimeout: '30s',
 
+    // Between two kills of a statement that a signal stops. Above the time an answer of the server is on its way: when
+    // an idle session has brought none from one kill to the next, the driver takes it that the server has sent none.
+    killInterval: '0.5s',
+
     verifyTimeout: '10s',
     closeTimeout: '5s',
 

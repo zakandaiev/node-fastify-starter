@@ -1,6 +1,12 @@
 import { migrateFresh } from '#core/db/migrator.js';
 import { rejectionOf, timeIt, waitFor } from '#root/tests/helper/async.js';
-import { createTestDb, findSleepingSessionId, waitForBlockedSessions } from '#root/tests/helper/db.js';
+import {
+  createShortStatements,
+  createTestDb,
+  findSleepingSessionId,
+  waitForBlockedSessions,
+  waitForFirstRow,
+} from '#root/tests/helper/db.js';
 import {
   bindMigrator,
   createMigrationDir,
@@ -13,11 +19,13 @@ import {
   readMigratorLockHolder,
   writeMigrationFiles,
 } from '#root/tests/helper/migration.js';
+import { mapSeries } from '#utils/async.js';
 import { convertStringToMs } from '#utils/date.js';
 import { sha256 } from '#utils/hash.js';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
+const SEED = 'seed';
 const DEV = Object.freeze({ APP_MODE: 'dev' });
 
 const LOCK_WAIT_STATE = 'User lock';
@@ -52,6 +60,16 @@ const HELD_SQL = `CREATE TABLE held (id INT PRIMARY KEY);\n${SLEEP_SQL};\nINSERT
 const HELD = Object.freeze({ '0002_held.up.sql': HELD_SQL });
 
 const SLOW_SQL = 'CREATE TABLE slow (id INT PRIMARY KEY);\n';
+
+const UNDONE_STOPS = 8;
+const COMMITTED_STOPS = 3;
+const SERIES_TIMEOUT_MS = 30000;
+
+const SHORT_SEED = Object.freeze({ 'seed/0001_short.up.sql': createShortStatements('users') });
+const SHORT_AFTER_DDL = Object.freeze({
+  '0002_short.up.sql': `CREATE TABLE extras (id INT PRIMARY KEY);\n${createShortStatements('users')}`,
+});
+const STOPPED_REGEXP = /^Stopped by a signal: \d+_short\.up\.sql: statement (\d+) failed: Query execution was interrupted; (.+)$/;
 
 const testDb = await createTestDb();
 const FRESH_DROP = `DROP DATABASE \`${testDb.name}\``;
@@ -92,6 +110,28 @@ async function readUserIds() {
   const rows = await testDb.readRows('SELECT id FROM users ORDER BY id');
 
   return rows.map((row) => row.id);
+}
+
+async function stopMidway(t, options) {
+  const controller = new AbortController();
+  const running = up({ ...options, signal: controller.signal });
+
+  t.after(() => {
+    controller.abort();
+
+    return Promise.allSettled([running]);
+  });
+  await waitForFirstRow(testDb, 'users');
+
+  const { result: error } = await abortAndWait(controller, running);
+  const [, statementNumber, outcome] = STOPPED_REGEXP.exec(error.message) ?? [null, null, error.message];
+
+  return {
+    statementNumber: Number(statementNumber),
+    outcome,
+    ids: await readUserIds(),
+    states: await readStates(options),
+  };
 }
 
 async function readLockWaiterIds() {
@@ -136,6 +176,39 @@ describe('migrator: a signal', { skip: testDb.skip }, () => {
     assert.deepEqual(await testDb.readRows('SELECT id FROM held'), []);
     await assert.rejects(up({ directory }), {
       message: describeDirtyRefusal({ id: '0002_held', version: 2, checksum: sha256(HELD_SQL) }),
+    });
+  });
+
+  test('takes back a seed of many short writes wherever the signal finds it: every run ends, nothing of the file is there, and the next run starts it anew', { timeout: SERIES_TIMEOUT_MS }, async (t) => {
+    const directory = await createMigrationDir(t, { ...USERS, ...SHORT_SEED });
+
+    await up({ directory });
+
+    const stops = await mapSeries(Array(UNDONE_STOPS).fill({ directory, type: SEED }), (options) => stopMidway(t, options));
+
+    stops.forEach(({ outcome, ids, states }) => {
+      assert.equal(outcome, 'nothing of the file was applied');
+      assert.deepEqual(ids, []);
+      assert.deepEqual(states, [['0001_short', 'pending']]);
+    });
+  });
+
+  test('leaves such a file dirty when its DDL has committed before, and names the first statement that has not run: each write before it is there', { timeout: SERIES_TIMEOUT_MS }, async (t) => {
+    const directory = await createMigrationDir(t, { ...USERS, ...SHORT_AFTER_DDL });
+    const stops = await mapSeries(Array(COMMITTED_STOPS).fill({ directory }), async (options) => {
+      await testDb.reset();
+      await up({ ...options, names: ['users'] });
+
+      return stopMidway(t, options);
+    });
+
+    stops.forEach(({
+      statementNumber, outcome, ids, states,
+    }) => {
+      assert.equal(outcome, 'the migration is left dirty');
+      assert.equal(statementNumber, ids.length + 2);
+      assert.equal(ids.at(-1), ids.length);
+      assert.deepEqual(states, [['0001_users', 'applied'], ['0002_short', 'dirty']]);
     });
   });
 
