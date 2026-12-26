@@ -407,7 +407,7 @@ describe('fetchUpstream: the ceiling of the body', () => {
   });
 
   test('reads a body that comes byte by byte in a heap which a list of its chunks would not fit', async (t) => {
-    const { code, isWhole, stderr } = await readByteByByte(t, 'upstream');
+    const { code, isWhole, stderr } = await readByteByByte(t);
 
     assert.deepEqual([code, isWhole], [0, true], stderr.slice(0, 500));
   });

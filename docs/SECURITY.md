@@ -96,8 +96,8 @@ The app trusts its environment, database, Redis and upload folder or bucket; not
   wait for the pool.
 - **[Container](GUIDE.md#23-docker-and-deploy):** the image runs as `node`, holds no `.env` or keys and skips install
   scripts; compose runs it read-only, without capabilities, ports on `127.0.0.1`. Its MariaDB `root` and Redis
-  `default` users are for development and CI: production makes its own [accounts](GUIDE.md#the-database-account). CI
-  runs `npm audit --omit=dev`.
+  `default` users are for development and CI: production makes its own [accounts](GUIDE.md#the-database-account).
+  Rebuild with `--pull` after each release of Node 26: the older ones get no fixes. CI runs `npm audit --omit=dev`.
 
 ## What is not protected
 
@@ -235,10 +235,9 @@ sharp decodes images in the API and the worker, beside their secrets: the limits
 
 ### Database and Redis traffic is plain by default
 
-MariaDB uses TLS only with `APP_DATABASE_CA`, and then `APP_DATABASE_HOST` must be a name, not an IP; Redis has no
-TLS; alert channels and `APP_S3_ENDPOINT` may be `http://`. **Do:** keep both on a private network, set
-`APP_DATABASE_CA` across one you do not own, tunnel to a remote Redis, use https for alerts and for S3 beyond a private
-network.
+MariaDB uses TLS only with `APP_DATABASE_CA`; Redis has no TLS; alert channels and `APP_S3_ENDPOINT` may be `http://`.
+**Do:** keep both on a private network, set `APP_DATABASE_CA` across one you do not own, tunnel to a remote Redis, use
+https for alerts and for S3 beyond a private network.
 
 ### An email a manager sets is trusted
 

@@ -1,5 +1,7 @@
-# The major of Node follows .nvmrc; the minor of Node and the release of Alpine are pinned, their patches are not.
-ARG NODE_IMAGE=node:26.13-alpine3.24
+# The major of Node follows .nvmrc and nothing else is pinned: a security fix may come as a new minor, the older ones
+# get none, and a tag that names Alpine stays at an old Node without an error once two newer Alpines are out. Build
+# with --pull, or the Node this machine has pulled before is taken.
+ARG NODE_IMAGE=node:26-alpine
 
 FROM ${NODE_IMAGE} AS deps
 

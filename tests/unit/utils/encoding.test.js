@@ -23,7 +23,7 @@ const EVERY_BYTE = Uint8Array.from({ length: 256 }, (unused, index) => index);
 const BYTE_SAMPLES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 256].map((length) => EVERY_BYTE.subarray(0, length));
 const NUL = String.fromCharCode(0);
 
-// Characters above U+00FF whose low bytes spell "YQ" and "01": Buffer.from() has read such a text by its low bytes.
+// Characters above U+00FF whose low bytes spell "YQ" and "01".
 const LOW_BYTE_BASE64URL = String.fromCharCode(0x0159, 0x0151);
 const LOW_BYTE_HEX = String.fromCharCode(0x0130, 0x0131);
 const FULLWIDTH_DIGITS = String.fromCharCode(0xff11, 0xff12);

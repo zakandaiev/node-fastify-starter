@@ -7,7 +7,7 @@ import { createLogger, serializeError } from '#core/logger/index.js';
 import { rejectionOf, timeIt } from '#root/tests/helper/async.js';
 import { createTestConfig } from '#root/tests/helper/config.js';
 import { createLogSink, findLogLines, LOG_LEVEL } from '#root/tests/helper/log.js';
-import { createRawServer, readByteByByte } from '#root/tests/helper/net.js';
+import { createRawServer } from '#root/tests/helper/net.js';
 import { getFreePort } from '#root/tests/helper/process.js';
 import { createCertificate, trustCertificate } from '#root/tests/helper/tls.js';
 import { pick } from '#utils/object.js';
@@ -42,6 +42,7 @@ const HTTP_DEFAULTS = createHttpConfig();
 const MAX_BYTES = 64;
 const STREAM_CHUNK = Buffer.alloc(16);
 const STREAM_INTERVAL_MS = 5;
+const LARGE_BODY_BYTES = 256 * 1024;
 
 const SHORT_TIMEOUT = '0.3s';
 const SHORT_TIMEOUT_MS = 300;
@@ -452,10 +453,17 @@ describe('fetchExternal: the answer', () => {
     assert.ok(durationMs < QUICK_MS, `${durationMs} ms`);
   });
 
-  test('reads a body that comes byte by byte in a heap which a list of its chunks would not fit', async (t) => {
-    const { code, isWhole, stderr } = await readByteByByte(t, 'external');
+  test('keeps every byte of a body of exactly maxBytes that comes in many chunks', async (t) => {
+    const { run } = openContext();
+    const body = randomBytes(LARGE_BODY_BYTES);
+    const upstream = await createUpstream(t, (request, response) => {
+      response.writeHead(200, { 'content-type': PNG_TYPE });
+      response.end(body);
+    });
+    const { bytes } = await fetchFrom(run, `${upstream.url}/avatars/1.png`, { maxBytes: LARGE_BODY_BYTES });
 
-    assert.deepEqual([code, isWhole], [0, true], stderr.slice(0, 500));
+    assert.equal(bytes.length, LARGE_BODY_BYTES);
+    assert.equal(bytes.equals(body), true);
   });
 
   test('takes config.http.external.maxBytes and maxRedirects when the call names none', async (t) => {

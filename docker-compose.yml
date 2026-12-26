@@ -16,7 +16,10 @@ x-app-environment: &app-environment
   APP_REDIS_PORT: 6379
 
 x-app: &app
-  build: .
+  # The tag of the base image floats: without the pull a build takes the Node this machine has pulled before.
+  build:
+    context: .
+    pull: true
   env_file: .env
   init: true
   read_only: true

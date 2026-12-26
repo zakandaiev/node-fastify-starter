@@ -25,7 +25,7 @@ Left out on purpose:
 
 ## Quick start
 
-Needs [Node.js](https://nodejs.org/) 26.13+ and [Docker](https://docs.docker.com/get-started/get-docker/) Engine 25+
+Needs [Node.js](https://nodejs.org/) 26.15.1+ and [Docker](https://docs.docker.com/get-started/get-docker/) Engine 25+
 with Compose (on Windows: Docker in WSL, or [wdt](https://github.com/zakandaiev/wsl-dev-tools) for MariaDB and Redis).
 No account at a provider: the dev sign-in makes you the admin.
 

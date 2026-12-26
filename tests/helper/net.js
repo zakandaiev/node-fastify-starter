@@ -38,10 +38,10 @@ export async function createRawServer(t, readAnswer) {
   return { url: `http://${LOOPBACK}:${port}`, port };
 }
 
-export async function readByteByByte(t, client) {
-  const headers = ['HTTP/1.1 200 OK', 'Content-Type: image/png', 'Transfer-Encoding: chunked', '', ''].join(CRLF);
+export async function readByteByByte(t) {
+  const headers = ['HTTP/1.1 200 OK', 'Content-Type: text/plain', 'Transfer-Encoding: chunked', '', ''].join(CRLF);
   const server = await createRawServer(t, () => `${headers}${BYTE_CHUNK.repeat(BODY_BYTES)}${LAST_CHUNK}`);
-  const { code, stdout, stderr } = await runNode(READ_BYTE_BY_BYTE, { args: [client, server.url, String(BODY_BYTES)], env: SMALL_HEAP });
+  const { code, stdout, stderr } = await runNode(READ_BYTE_BY_BYTE, { args: [server.url, String(BODY_BYTES)], env: SMALL_HEAP });
 
   return { code, isWhole: stdout === String(BODY_BYTES), stderr };
 }

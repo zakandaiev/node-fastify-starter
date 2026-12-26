@@ -1120,9 +1120,12 @@ describe('normalizeEmailDomain', () => {
     assert.equal(normalizeEmailDomain('xn--cole-9oa.example'), '\u{E9}cole.example');
   });
 
-  test('composes what domainToASCII() leaves apart: a Vietnamese letter typed in two keys, a Hangul syllable before its final consonant', () => {
+  test('reads the spellings of one text as one domain: a Vietnamese letter typed in two keys, a Hangul syllable before its final consonant, a Greek iota below a letter with an accent', () => {
     assert.equal(normalizeEmailDomain('vi\u{EA}\u{323}t.example'), 'vi\u{1EC7}t.example');
     assert.equal(normalizeEmailDomain('\u{D558}\u{11AB}\u{AD6C}\u{11A8}.example'), '\u{D55C}\u{AD6D}.example');
+    ['\u{1FB2}.gr', '\u{1FB3}\u{300}.gr', '\u{1F70}\u{345}.gr'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), '\u{1F70}\u{3B9}.gr', domain);
+    });
   });
 
   test('takes a domain of which one label is in Unicode and another in punycode', () => {
@@ -1158,16 +1161,16 @@ describe('normalizeEmailDomain', () => {
     assert.equal(normalizeEmailDomain('\u{2764}.example'), null);
   });
 
-  test('gives null for punycode whose Unicode has another punycode or none: nodemailer mails that Unicode for a local part that is not ASCII', () => {
-    ['xn---80aikifvh.xn--j1amh', 'xn--80aikifvh.xn---j1amh', 'xn--80aikifvh.xn--a'].forEach((domain) => {
-      assert.equal(normalizeEmailDomain(domain), null, domain);
+  test('keeps punycode that Node cannot read beside labels of ASCII: its Unicode is not in NFC, or it has a hyphen to spare', () => {
+    ['xn--vit-gma95z.example', 'xn---80aikifvh.example'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), domain);
     });
   });
 
-  test('never writes a domain outside NFC for its punycode: gives null, or the punycode where Node does not decode it', () => {
-    const punycode = 'xn--vit-gma95z.example';
-
-    assert.ok([null, punycode].includes(normalizeEmailDomain(punycode)));
+  test('gives null for punycode that Node cannot read beside a label that it can: the Unicode of such a domain has no punycode to mail to', () => {
+    ['xn---80aikifvh.xn--j1amh', 'xn--80aikifvh.xn---j1amh', 'xn--80aikifvh.xn--a'].forEach((domain) => {
+      assert.equal(normalizeEmailDomain(domain), null, domain);
+    });
   });
 
   test('gives null for a domain that reads as another one: a character read as ASCII, one that is skipped, a short form of an IPv4 address', () => {

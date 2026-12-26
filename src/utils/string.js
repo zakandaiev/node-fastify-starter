@@ -475,13 +475,13 @@ export function normalizeEmailDomain(value) {
     return null;
   }
 
-  // domainToASCII() of Node 26.13 leaves some letters uncomposed, "ê" before U+0323 and Hangul before a final consonant.
+  // UTS-46 maps U+0345 to a letter where it stands: composed first, the spellings of one text read as one domain.
   const ascii = domainToASCII(domain.normalize(UNICODE_FORM));
   const unicode = domainToUnicode(ascii);
   const typed = decodeLabels(toLowerCaseForm(domain), ascii, unicode);
 
-  // Its domainToUnicode() reads "xn---80ak" as "xn--80ak", which nodemailer mails for a local part that is not ASCII.
-  if (pickAscii(typed) !== pickAscii(unicode) || domainToASCII(unicode.normalize(UNICODE_FORM)) !== ascii) {
+  // Punycode that domainToUnicode() cannot read stays beside the labels it can: such a mix has no ASCII form to mail to.
+  if (pickAscii(typed) !== pickAscii(unicode) || domainToASCII(unicode) !== ascii) {
     return null;
   }
 

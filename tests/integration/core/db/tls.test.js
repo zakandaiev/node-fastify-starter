@@ -1,7 +1,5 @@
 import { DbError } from '#core/db/error.js';
-import { createDb } from '#core/db/index.js';
 import { rejectionOf } from '#root/tests/helper/async.js';
-import { createTestConfig } from '#root/tests/helper/config.js';
 import { createTestDb } from '#root/tests/helper/db.js';
 import { bindMigrator, createMigrationDir } from '#root/tests/helper/migration.js';
 import { createWorkDir } from '#root/tests/helper/process.js';
@@ -16,8 +14,6 @@ import { describe, test } from 'node:test';
 import tls from 'node:tls';
 
 const LOOPBACK = '127.0.0.1';
-
-// mysql2 gives TLS no name for an IP address: the proxy is reached by a name, as a server with a certificate must be.
 const HOST_NAME = 'localhost';
 const OTHER_HOST_NAME = 'db.example.test';
 
@@ -28,7 +24,6 @@ const SSL_REQUEST_BYTES = 32;
 
 const TLS_FAILURE_CODE = 'HANDSHAKE_SSL_ERROR';
 const SELF_SIGNED_REGEXP = /^self-signed certificate/;
-const IP_HOST_REFUSAL_REGEXP = /^config\.db\.caFile requires config\.db\.host to be a host name, not an IP address/;
 
 const NOTES_MIGRATION = Object.freeze({
   '0001_notes.up.sql': 'CREATE TABLE notes (id INT PRIMARY KEY);\n',
@@ -155,7 +150,7 @@ async function serve(proxy, client) {
   }
 }
 
-async function createTlsProxy(t, certificate) {
+async function createTlsProxy(t, certificate, host = HOST_NAME) {
   const proxy = {
     target: getServiceAddress('mariadb'),
     certificate,
@@ -175,7 +170,7 @@ async function createTlsProxy(t, certificate) {
   await once(server, 'listening');
 
   return {
-    env: { APP_DATABASE_HOST: HOST_NAME, APP_DATABASE_PORT: String(server.address().port) },
+    env: { APP_DATABASE_HOST: host, APP_DATABASE_PORT: String(server.address().port) },
     countSecured: () => proxy.securedCount,
     countRelayedBytes: () => proxy.relayedByteCount,
     countPlainLogins: () => proxy.plainLoginCount,
@@ -250,16 +245,27 @@ describe('db: TLS to the server', { skip: testDb.skip }, () => {
     assert.equal(error.isConnectFailure, true);
     assert.equal(proxy.countRelayedBytes(), 0);
   });
-});
 
-describe('db: the CA of TLS', () => {
-  test('is refused with a host that is an IP address before the pool is made: mysql2 would check the certificate against "localhost"', async (t) => {
-    const caFile = await writeCaFile(t, createCertificate(LOOPBACK).cert);
+  test('takes a server set by its IP address when the certificate names that address', async (t) => {
+    const certificate = createCertificate(LOOPBACK);
+    const proxy = await createTlsProxy(t, certificate, LOOPBACK);
+    const pool = await openTrusting(t, proxy, certificate.cert);
 
-    [LOOPBACK, '::1'].forEach((host) => {
-      const config = createTestConfig({ env: { APP_DATABASE_HOST: host, APP_DATABASE_CA: caFile } });
+    assert.match(await pool.db.verify(), /MariaDB/);
+    assert.ok(proxy.countSecured() > 0);
+  });
 
-      assert.throws(() => createDb(config.db), { name: 'TypeError', message: IP_HOST_REFUSAL_REGEXP }, host);
-    });
+  // mysql2 gives TLS no name for an IP address: Node takes the address of the socket, and "localhost" when it has none.
+  test('refuses for an IP address a certificate the CA has signed for "localhost", and sends the server nothing', async (t) => {
+    const certificate = createCertificate(HOST_NAME);
+    const proxy = await createTlsProxy(t, certificate, LOOPBACK);
+    const pool = await openTrusting(t, proxy, certificate.cert);
+    const error = await rejectionOf(pool.db.verify());
+
+    assert.ok(error instanceof DbError);
+    assert.equal(error.code, TLS_FAILURE_CODE);
+    assert.ok(error.message.includes(`IP: ${LOOPBACK} is not in the cert's list`), error.message);
+    assert.equal(error.isConnectFailure, true);
+    assert.equal(proxy.countRelayedBytes(), 0);
   });
 });

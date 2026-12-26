@@ -172,7 +172,7 @@ describe('isEmail', () => {
     ], true);
   });
 
-  test('rejects a domain that is mailed as another one: a character UTS-46 reads as ASCII, one it skips, punycode with a spare hyphen and a short form of an IPv4 address', () => {
+  test('rejects a domain that reads as another one or as none: a character UTS-46 reads as ASCII, one it skips, punycode it cannot read beside a label it can and a short form of an IPv4 address', () => {
     assertAll(isEmail, [
       `victim@${FULLWIDTH_E}xample.com`,
       `victim@example.co${SANS_SERIF_M}`,

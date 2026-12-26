@@ -18,9 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The Node 26 the runner holds may be older than "engines" and the image: check-latest takes the newest.
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          check-latest: true
           cache: npm
 
       - run: npm ci
@@ -69,6 +71,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          check-latest: true
           cache: npm
 
       # A service container takes no command: the password is set the way docker-compose.yml starts Redis.
@@ -97,6 +100,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          check-latest: true
 
       - run: npm audit --omit=dev
 

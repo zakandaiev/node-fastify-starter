@@ -24,9 +24,10 @@ How the core works: its concepts, conventions and defaults with their reasons, a
 
 ## 2. Stack
 
-Node.js 26 (`>=26.13`), ESM, no build step · Fastify 5 · MariaDB 12.3+ through `mysql2` (native `UUID`, `UUID_v7()`;
-MySQL and PostgreSQL are not supported) · Redis 8 through `ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 ·
-pino · ESLint 10 with `airbnb-base` · `node:test`. Packages and reasons: [§27].
+Node.js 26 (`>=26.15.1`: a JSON body can crash an older one, CVE-2026-143945), ESM, no build step · Fastify 5 ·
+MariaDB 12.3+ through `mysql2` (native `UUID`, `UUID_v7()`; MySQL and PostgreSQL are not supported) · Redis 8 through
+`ioredis` · JSON Schema draft-07 in `.js` modules, AJV 8 · pino · ESLint 10 with `airbnb-base` · `node:test`.
+Packages and reasons: [§27].
 
 One database: the core leans on what MariaDB has (a native `UUID`, `INSERT … RETURNING`, `SKIP LOCKED`, a time limit
 per statement, a collation that ignores case and accents), and a second dialect would double its SQL, migrations and
@@ -107,8 +108,7 @@ production.
 - Set together: the cache Redis host and port; the SMTP host, port and `APP_SMTP_FROM`, and its user with its password
   (without them, no AUTH; port 465 is TLS at once, others require STARTTLS); the alert bot's token and chat id; the
   channel bot's token and username; a provider's id and secret; Apple's team, key id and key, which its client id and
-  bundle ids need; an SMS provider's credentials and sender; all five `APP_S3_*`. With `APP_DATABASE_CA`,
-  `APP_DATABASE_HOST` must be a name, not an IP.
+  bundle ids need; an SMS provider's credentials and sender; all five `APP_S3_*`.
 - `APP_SITE_HOST` (`app.example.com` beside `api.example.com`) takes the sign-in landings, the notification links and
   the host of the `@<host> #<code>` line of a phone code, joins the allowed origins and gives the markers a `Domain`
   ([§9.2]). A browser keeps the cookies of two sites apart: a host that shares no domain with `APP_HOST` (an IP
@@ -1183,10 +1183,14 @@ route, its happy path and main refusal.
 
 ## 23. Docker and deploy
 
-**`Dockerfile`**: two stages on `node:26.13-alpine3.24`, `npm ci --omit=dev --ignore-scripts`, `NODE_ENV=production`,
+**`Dockerfile`**: two stages on `node:26-alpine`, `npm ci --omit=dev --ignore-scripts`, `NODE_ENV=production`,
 `TZ=UTC`, `USER node`, port 4173, `node src/server.js --host=0.0.0.0`. `upload/` is owned by `node`, so a named volume
 there is writable. `.dockerignore` is an allow-list: `.env*`, keys, `docs/` and `tests/` never reach the image. No
 `HEALTHCHECK` (every process of the image would inherit it): compose has the checks.
+
+Rebuild with `--pull` after each release of Node 26: a security fix may come in any of them, and the older ones get
+none. `docker-compose.yml` asks for the pull itself (`pull: true`). Do not pin Alpine in the tag: images of Node are
+built on its two newest releases only, and the tag of an older one stays at an old Node without an error.
 
 **`docker-compose.yml`**, for local development and CI: `mariadb:12.3.4`, `redis:8.12.0-alpine3.23`, and `migrate`,
 `seed`, `api` and `worker` from the image; `minio` (profile `test`) for the tests alone.
@@ -1204,7 +1208,7 @@ there is writable. `.dockerignore` is an allow-list: `.env*`, keys, `docs/` and 
 (a service container takes no command, so a step sets the Redis password with `redis-cli CONFIG SET requirepass`, and
 another starts MinIO);
 `npm audit --omit=dev`; then the image: build, `docker compose up --wait`, `/health/ready`, a stop of `api` and
-`worker` that must exit `0`.
+`worker` that must exit `0`. Node is the newest 26 (`check-latest`), not the one the runner holds.
 
 ## 24. What the starter does not do
 
@@ -1274,8 +1278,8 @@ GRANT ALL PRIVILEGES ON `migration\_verify\_%`.* TO 'app'@'%';
 
 `APP_DATABASE_CA` names the PEM file of the CA that signed the server's certificate (relative to the working
 directory; `/etc/ssl/certs/ca-certificates.crt` for a public CA). The pool and the scripts then check the chain and
-the name: the certificate must name `APP_DATABASE_HOST`, a host name, never an IP. Without it the connection is plain
-TCP. Mount the file: `.dockerignore` keeps `*.pem` out of the image.
+the name: the certificate must name `APP_DATABASE_HOST`, an IP address in an IP entry of its `subjectAltName`. Without
+`APP_DATABASE_CA` the connection is plain TCP. Mount the file: `.dockerignore` keeps `*.pem` out of the image.
 
 ### The Redis account
 

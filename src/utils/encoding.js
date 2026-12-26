@@ -20,10 +20,6 @@ const STRICT_ESCAPES = Object.freeze({
 });
 const STRICT_ESCAPE_REGEXP = /[!'()*]/g;
 
-const QUERY_MARK = '?';
-const PAIR_SEPARATOR = '&';
-const VALUE_SEPARATOR = '=';
-
 const URL_PATH_BASE = 'http://path.invalid';
 
 // The alphabet alone: decodeBase64Url() also checks that a text is the one spelling of its bytes.
@@ -67,7 +63,7 @@ export function encodeHex(value) {
   return toBytes(value, 'encodeHex').toHex();
 }
 
-// Buffer.from() stops at the first pair that is not hex and reads a character above U+00FF by its low byte.
+// Buffer.from() stops at the first pair that is not hex.
 export function decodeHex(text) {
   return isString(text) && HEX_REGEXP.test(text)
     ? Buffer.from(text, HEX)
@@ -135,23 +131,6 @@ export function decodeFormValue(text) {
     : null;
 }
 
-function writeEmptyValue(pair) {
-  return pair.includes(VALUE_SEPARATOR)
-    ? pair
-    : `${pair}${VALUE_SEPARATOR}`;
-}
-
-// URLSearchParams of Node looks for the "=" of a pair past its "&": a body of many pairs without one would take
-// quadratic time, and a limiter keyed by the body reads it before it counts.
-function toLinearForm(text) {
-  const body = text.startsWith(QUERY_MARK)
-    ? text.slice(QUERY_MARK.length)
-    : text;
-  const pairs = body.split(PAIR_SEPARATOR).filter((pair) => pair !== '').map((pair) => writeEmptyValue(pair));
-
-  return `${QUERY_MARK}${pairs.join(PAIR_SEPARATOR)}`;
-}
-
 // As Fastify gives a query: an object without a prototype, so "__proto__" is one more name, and a name given twice holds
 // the list of its values.
 export function parseFormText(text) {
@@ -161,8 +140,8 @@ export function parseFormText(text) {
 
   const params = Object.create(null);
 
-  // The list grows in place: a copy of it for each value would take quadratic time too.
-  new URLSearchParams(toLinearForm(text)).forEach((value, name) => {
+  // The list grows in place: a copy of it for each value would take quadratic time.
+  new URLSearchParams(text).forEach((value, name) => {
     const held = params[name];
 
     if (isArray(held)) {

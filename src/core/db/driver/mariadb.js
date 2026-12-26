@@ -29,7 +29,6 @@ import { compact } from '#utils/object.js';
 import { isArray, isFunction, isNonEmptyString } from '#utils/type.js';
 import { createConnection, createPool, raw } from 'mysql2/promise';
 import { readFileSync } from 'node:fs';
-import { isIP } from 'node:net';
 
 const CLIENT_TIME_ZONE = 'Z';
 const SESSION_TIME_ZONE = '+00:00';
@@ -174,15 +173,9 @@ function castField(field, next, onUnreadableJson) {
 
 // Without verifyIdentity mysql2 takes any certificate the CA has signed, and with the system bundle any public site.
 function toSslOptions(config) {
-  if (!isNonEmptyString(config.caFile)) {
-    return false;
-  }
-
-  if (isIP(config.host)) {
-    throw new TypeError('config.db.caFile requires config.db.host to be a host name, not an IP address: mysql2 gives TLS no name for an address, and the certificate of the server would be checked against "localhost"');
-  }
-
-  return { ca: readFileSync(config.caFile, 'utf8'), rejectUnauthorized: true, verifyIdentity: true };
+  return isNonEmptyString(config.caFile)
+    ? { ca: readFileSync(config.caFile, 'utf8'), rejectUnauthorized: true, verifyIdentity: true }
+    : false;
 }
 
 function toConnectionOptions(config) {
